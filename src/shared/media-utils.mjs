@@ -16,7 +16,7 @@ export function isAllowedCorsOrigin(origin, extraOriginsCsv = '') {
   if (
     /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(clean) ||
     /^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(clean) ||
-    /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/.test(clean)
+    /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)?\.workers\.dev$/.test(clean)
   ) {
     return true;
   }

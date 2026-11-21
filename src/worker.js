@@ -481,7 +481,7 @@ async function fetchMetadataByTitleWorker(title, year, driveFileId, env) {
       category: 'Filmes do Google Drive',
       poster: `/media_cache/${driveFileId}/poster_fallback.jpg`,
       backdrop: `/media_cache/${driveFileId}/poster_fallback.jpg`,
-      overview: `Filme disponível no catálogo CINE POMPEIA (${title}).`,
+      overview: `Filme disponível no catálogo POMPEIA (${title}).`,
       posterSource: 'ffmpeg_frame_fallback',
       matchScore: 0.6,
       needsReview: true
@@ -2878,6 +2878,9 @@ export class WatchTogetherRoomDO {
     if (request.method === 'POST') {
       const body = await request.json().catch(() => ({}));
       const targetId = this.roomId || normalizeWatchTogetherRoomId(body.roomId);
+      if (!this.roomId && targetId) {
+        this.roomId = targetId;
+      }
 
       if (path === '/join') {
         const joined = this.manager.joinRoom(targetId, body);
@@ -2890,9 +2893,11 @@ export class WatchTogetherRoomDO {
       if (path === '/command') {
         const result = this.manager.applyCommand(targetId, body);
         if (!result.ok) return jsonResponse(result, result.status || 400);
-        if (!result.heartbeat && !result.duplicate && !result.staleIgnored && result.state) {
+        if (!result.duplicate && !result.staleIgnored && result.state) {
           await this.persistRoom();
-          this.broadcastState(result.state, { closeAllAfter: Boolean(result.closed || result.state.closed) });
+          if (!result.heartbeat) {
+            this.broadcastState(result.state, { closeAllAfter: Boolean(result.closed || result.state.closed) });
+          }
         }
         return jsonResponse(result);
       }

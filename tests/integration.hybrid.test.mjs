@@ -61,6 +61,11 @@ test('Vercel & Cloudflare hybrid configs are valid and prevent media_cache dupli
   });
   const envStagingJs = fs.readFileSync(path.join(process.cwd(), 'public/env-config.js'), 'utf8');
   assert.ok(envStagingJs.includes('cine-pomp-staging.cz-santosf.workers.dev'));
+
+  // Restaura env-config.js para o estado padrão de produção após o teste
+  execFileSync(process.execPath, [path.join(process.cwd(), 'scripts/prepare-vercel.js')], {
+    env: { ...process.env, VERCEL_ENV: 'production', CLOUDFLARE_BACKEND_URL: '' }
+  });
 });
 
 test('Worker CORS allowlist allows Vercel/Cloudflare/localhost/custom origins and blocks unknown origins', async () => {

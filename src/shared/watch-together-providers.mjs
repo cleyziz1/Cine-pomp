@@ -266,7 +266,7 @@ export const SUPPORTED_EXTERNAL_PROVIDERS = Object.freeze({
   direct_media: {
     id: 'direct_media',
     label: 'Vídeo Direto (HTML5/HLS)',
-    badge: 'Player Nativo Cine Pompeia',
+    badge: 'Player Nativo Pompeia',
     embedApi: 'html5_hls_native',
     capabilities: {
       embed: true,

@@ -954,6 +954,8 @@
         window.CineWatchTogether.leaveView();
       }
       document.body.classList.add('portal-active');
+      document.body.classList.remove('experience-movies', 'experience-watch-together');
+      document.title = 'Pompeia — O que vamos assistir hoje?';
       if (entryPortalView) entryPortalView.classList.remove('hidden');
       streamingHomeView.classList.add('hidden');
       cinemaRoomView.classList.add('hidden');
@@ -974,6 +976,9 @@
     if (view === 'watch-together') {
       // Ao abrir "Assistir outros conteúdos", pausa qualquer filme próprio para evitar áudio duplo
       stopMoviePlaybackQuietly();
+      document.body.classList.remove('experience-movies');
+      document.body.classList.add('experience-watch-together');
+      document.title = 'Pompeia — Assistir Outros Conteúdos';
 
       streamingHomeView.classList.add('hidden');
       cinemaRoomView.classList.add('hidden');
@@ -989,6 +994,10 @@
       }
       return;
     }
+
+    document.body.classList.remove('experience-watch-together');
+    document.body.classList.add('experience-movies');
+    document.title = 'Pompeia — Filmes';
 
     if (window.CineWatchTogether) {
       window.CineWatchTogether.leaveView();
@@ -1040,6 +1049,8 @@
     }
   });
   if (navPortalBtn) navPortalBtn.addEventListener('click', navigateToPortal);
+  const wtBackToPortalBtn = document.getElementById('wtBackToPortalBtn');
+  if (wtBackToPortalBtn) wtBackToPortalBtn.addEventListener('click', navigateToPortal);
   navCatalogBtn.addEventListener('click', () => switchMainView('catalog', { pushUrl: true }));
   navCinemaRoomBtn.addEventListener('click', () => switchMainView('cinema', { pushUrl: true }));
   if (navWatchTogetherBtn) {
@@ -4732,7 +4743,14 @@
   }
 
   copyInviteBtn.addEventListener('click', () => {
-    const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(
+    const host = (window.location.hostname || '').toLowerCase();
+    const publicOrigin =
+      host.endsWith('.vercel.app') && host !== 'cine-pomp.vercel.app' && host !== 'pompeia2gether.vercel.app'
+        ? host.startsWith('pompeia2gether-')
+          ? 'https://pompeia2gether.vercel.app'
+          : 'https://cine-pomp.vercel.app'
+        : window.location.origin;
+    const inviteUrl = `${publicOrigin}${window.location.pathname}?room=${encodeURIComponent(
       roomState ? roomState.id : roomIdInput.value
     )}`;
     navigator.clipboard.writeText(inviteUrl).then(() => {

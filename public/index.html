@@ -3,7 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CINE POMPEIA — Cinema Privado em Sincronia</title>
+  <title>Pompeia — Streaming &amp; Sessões Sincronizadas</title>
+  <meta name="description" content="Pompeia — Catálogo cinematográfico e sessões sincronizadas para assistir junto." />
+  <meta name="application-name" content="Pompeia" />
+  <meta name="apple-mobile-web-app-title" content="Pompeia" />
+  <meta name="theme-color" content="#09090d" />
+  <meta property="og:site_name" content="Pompeia" />
+  <meta property="og:title" content="Pompeia — Streaming &amp; Sessões Sincronizadas" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="shortcut icon" href="/favicon.svg" />
+  <link rel="apple-touch-icon" href="/assets/pompeia-logo.svg" />
+  <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800&family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
@@ -26,7 +36,7 @@
     <div class="clapper-box">
       <div class="clapper-top"></div>
       <div class="clapper-body">
-        <div class="clapper-label">SINCRONIA CINE POMPEIA</div>
+        <div class="clapper-label">SINCRONIA POMPEIA</div>
         <div id="clapperCount" class="clapper-count">3</div>
         <div id="clapperSub" class="clapper-sub">Iniciando reprodução sincronizada para todos!</div>
       </div>
@@ -38,7 +48,7 @@
     <div class="lobby-card">
       <div class="lobby-header">
         <span class="cinema-badge">STREAMING PRIVADO • GOOGLE DRIVE 5TB • 12 POLTRONAS</span>
-        <h1 class="brand-title">🍿 CINE POMPEIA</h1>
+        <h1 class="brand-title">🍿 POMPEIA</h1>
         <p class="lobby-subtitle">Seu cinema particular alimentado pelo Google Drive com sincronia em tempo real</p>
       </div>
 
@@ -80,7 +90,7 @@
         <div id="lobbyError" class="error-banner hidden"></div>
 
         <button type="submit" class="btn-primary btn-large">
-          🎟️ Entrar no Cine Pompeia
+          🎟️ Entrar no Pompeia
         </button>
       </form>
 
@@ -144,7 +154,7 @@
                 <p>
                   1. Crie uma pasta no seu Google Drive e coloque seus filmes lá.<br/>
                   2. Clique com botão direito na pasta → <strong>Compartilhar</strong> → <strong>"Qualquer pessoa com o link"</strong>.<br/>
-                  3. Cole o link da pasta abaixo: o Cine Pompeia importa os novos vídeos e remove os que foram excluídos!
+                  3. Cole o link da pasta abaixo: o Pompeia importa os novos vídeos e remove os que foram excluídos!
                 </p>
               </div>
             </div>
@@ -328,11 +338,14 @@
        ========================================== -->
   <header class="cinema-topbar">
     <div class="topbar-left">
-      <div class="logo-mark" id="logoHomeBtn" style="cursor:pointer;" role="button" tabindex="0" aria-label="Ir para o início do Cine Pompeia"><span>CINE POMPEIA</span></div>
+      <div class="logo-mark" id="logoHomeBtn" style="cursor:pointer;" role="button" tabindex="0" aria-label="Ir para o portal inicial do Pompeia">
+        <img src="/assets/pompeia-logo.svg" alt="Logotipo Pompeia" class="brand-logo-svg" width="28" height="28" />
+        <span class="brand-logo-wordmark">POMPEIA</span>
+      </div>
 
       <nav class="main-nav-tabs" aria-label="Navegação principal">
-        <button id="navPortalBtn" class="nav-tab" title="Voltar ao portal de escolha">
-          Início
+        <button id="navPortalBtn" class="nav-tab nav-portal-return" title="Voltar ao portal de seleção">
+          ← Portal
         </button>
         <button id="navCatalogBtn" class="nav-tab active">
           Filmes
@@ -378,10 +391,10 @@
   <!-- ==========================================
        VISÃO 0: PORTAL DE ENTRADA (/) — DUAS EXPERIÊNCIAS
        ========================================== -->
-  <section id="entryPortalView" class="portal-view" aria-label="Portal de entrada do Cine Pompeia">
+  <section id="entryPortalView" class="portal-view" aria-label="Portal de entrada do Pompeia">
     <div class="portal-container">
       <div class="portal-header">
-        <span class="portal-welcome">BEM-VINDO AO CINE POMPEIA</span>
+        <span class="portal-welcome">BEM-VINDO AO POMPEIA</span>
         <h1 class="portal-title">O que vamos assistir hoje?</h1>
         <p class="portal-subtitle">Escolha sua experiência.</p>
       </div>
@@ -490,7 +503,7 @@
           <span id="heroRating" class="hero-rating">★ 8.5</span>
           <span id="heroYear" class="hero-year">2026</span>
         </div>
-        <h1 id="heroTitle" class="hero-title">Cine Pompeia</h1>
+        <h1 id="heroTitle" class="hero-title">Pompeia</h1>
         <p id="heroOverview" class="hero-overview">
           Cinema particular em sincronia para até 12 amigos, com áudio compatível e catálogo atualizado automaticamente.
         </p>
@@ -539,7 +552,7 @@
       <div class="player-subtoolbar">
         <div class="toolbar-group">
           <button id="useNativeStreamBtn" class="shield-badge" title="Reprodução direta no Player Personalizado com conversão automática de áudio AAC-LC Estéreo e sincronia em tempo real">
-            ⚡ Player Personalizado Cine Pompeia (Auto-Sync &amp; Áudio AAC)
+            ⚡ Player Personalizado Pompeia (Auto-Sync &amp; Áudio AAC)
           </button>
           <button id="useDrivePreviewBtn" class="btn-secondary btn-sm hidden" aria-hidden="true" tabindex="-1">
             ☁️ Fallback Nuvem
@@ -842,6 +855,11 @@
        VISÃO 3: ASSISTIR OUTROS CONTEÚDOS (/assistir-junto)
        ========================================== -->
   <section id="watchTogetherView" class="wt-view hidden" aria-label="Assistir outros conteúdos">
+    <div class="wt-portal-return-row">
+      <button type="button" id="wtBackToPortalBtn" class="wt-back-portal-btn" title="Retornar ao portal de escolha de experiências">
+        ← Voltar ao portal de seleção
+      </button>
+    </div>
     <!-- STAGE 1: TELA INICIAL MINIMALISTA (COLAR LINK -> SALA AUTOMÁTICA) -->
     <div id="wtEntryStage" class="wt-entry-stage">
       <span class="wt-entry-badge">✨ Sessão Compartilhada • Provedores Oficiais</span>

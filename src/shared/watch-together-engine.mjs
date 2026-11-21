@@ -12,6 +12,7 @@ const HARD_MAX_PARTICIPANTS = 30;
 const MAX_CHAT_MESSAGES = 80;
 const MAX_SEEN_EVENTS = 250;
 const PARTICIPANT_STALE_MS = 45 * 1000;
+const PARTICIPANT_PRUNE_TTL_MS = 30 * 60 * 1000; // 30 min sem atividade antes de remover convidado desconectado
 const ROOM_IDLE_TTL_MS = 6 * 60 * 60 * 1000; // 6 horas sem atividade
 
 export const SESSION_STATES = Object.freeze({
@@ -101,6 +102,7 @@ export function computeExpectedPlaybackPosition(playback, nowMs = Date.now()) {
 export class WatchTogetherManager {
   constructor(options = {}) {
     this.rooms = new Map(); // roomId -> roomRecord
+    this.closedRoomTombstones = new Map(); // roomId -> closedAtMs
     this.rateLimits = new Map(); // key -> { count, windowStart }
     this.defaultMaxParticipants = Math.min(
       HARD_MAX_PARTICIPANTS,
@@ -161,13 +163,125 @@ export class WatchTogetherManager {
       participants: new Map(Array.isArray(snapshot.participants) ? snapshot.participants : [])
     };
     this.rooms.set(restored.roomId, restored);
+    if (restored.closed || restored.sessionState === SESSION_STATES.CLOSED) {
+      this.closedRoomTombstones.set(restored.roomId, restored.closedAt || Date.now());
+    }
     return restored;
+  }
+
+  /**
+   * Auto-recupera uma sala ativa em memória caso um comando chegue em um isolate frio ou após
+   * reinício transitório do servidor enquanto a sessão continua aberta no cliente.
+   * Nunca ressuscita uma sala encerrada (closedRoomTombstones).
+   */
+  ensureRoomOrRehydrate(roomId, payload = {}) {
+    const norm = normalizeWatchTogetherRoomId(roomId);
+    if (!norm) return null;
+    const existing = this.getRoom(norm);
+    if (existing) return existing;
+    if (this.closedRoomTombstones.has(norm)) return null;
+
+    const snap = payload && payload.recoverySnapshot;
+    if (!snap || typeof snap !== 'object' || snap.closed) return null;
+    const media = (payload.action === 'change_video' && payload.media) ? payload.media : snap.media;
+    if (!media || !media.provider || !media.videoId) return null;
+
+    const now = Date.now();
+    const callerPid = String(payload.participantId || '').trim();
+    const callerToken = String(payload.participantToken || '').trim();
+    if (!callerPid || !callerToken) return null;
+
+    const hostId = String(snap.hostId || callerPid).trim();
+    const hostName = sanitizeDisplayName(snap.hostName, 'Anfitrião');
+    const participantsMap = new Map();
+
+    if (Array.isArray(snap.participants)) {
+      for (const p of snap.participants) {
+        if (!p || !p.participantId) continue;
+        const pid = String(p.participantId).trim();
+        participantsMap.set(pid, {
+          participantId: pid,
+          token: pid === callerPid ? callerToken : null,
+          name: sanitizeDisplayName(p.name, pid === hostId ? hostName : 'Convidado'),
+          avatar: sanitizeAvatar(p.avatar, '🎬'),
+          isHost: pid === hostId || Boolean(p.isHost),
+          connectionState: 'connected',
+          socketConnected: false,
+          joinedAt: Number(p.joinedAt) || now,
+          lastSeenAt: now
+        });
+      }
+    }
+
+    if (!participantsMap.has(callerPid)) {
+      participantsMap.set(callerPid, {
+        participantId: callerPid,
+        token: callerToken,
+        name: callerPid === hostId ? hostName : sanitizeDisplayName(payload.name, 'Participante'),
+        avatar: sanitizeAvatar(payload.avatar, '🎬'),
+        isHost: callerPid === hostId,
+        connectionState: 'connected',
+        socketConnected: false,
+        joinedAt: now,
+        lastSeenAt: now
+      });
+    }
+
+    const pb = snap.playback && typeof snap.playback === 'object' ? snap.playback : {};
+    const status = pb.status === 'playing' ? 'playing' : 'paused';
+    const baseVersion = Math.max(1, Number(snap.version) || 1);
+
+    const rehydrated = {
+      roomId: norm,
+      hostId,
+      hostName,
+      createdAt: Number(snap.createdAt) || now,
+      lastActivityAt: now,
+      maxParticipants: Math.min(HARD_MAX_PARTICIPANTS, Math.max(2, Number(snap.maxParticipants) || this.defaultMaxParticipants)),
+      controlMode: snap.controlMode === 'everyone' ? 'everyone' : 'host_only',
+      sessionState: status === 'playing' ? SESSION_STATES.PLAYING : SESSION_STATES.PAUSED,
+      closed: false,
+      closedAt: null,
+      version: baseVersion,
+      lastEventId: `rehydrate_${now}`,
+      lastPauseVersion: Math.max(1, Number(snap.lastPauseVersion) || baseVersion),
+      seenEventIds: new Set(),
+      media: {
+        provider: media.provider,
+        providerLabel: media.providerLabel || 'YouTube',
+        videoId: media.videoId,
+        contentType: media.contentType || 'video',
+        canonicalUrl: media.canonicalUrl || '',
+        embedUrl: media.embedUrl || '',
+        streamUrl: media.streamUrl || '',
+        title: String(media.title || `Vídeo (${media.videoId})`).slice(0, 180),
+        author: String(media.author || media.providerLabel || 'Externo').slice(0, 120),
+        thumbnailUrl: media.thumbnailUrl || '',
+        durationSec: Number(media.durationSec) || 0,
+        capabilities: media.capabilities || null
+      },
+      playback: {
+        status,
+        basePositionSec: Math.max(0, Number(pb.basePositionSec) || 0),
+        serverTimestampMs: Number(pb.serverTimestampMs) || now,
+        playbackRate: Number(pb.playbackRate) || 1,
+        durationSec: Number(pb.durationSec) || Number(media.durationSec) || 0,
+        updatedBy: String(pb.updatedBy || hostName)
+      },
+      participants: participantsMap,
+      messages: []
+    };
+
+    this.rooms.set(norm, rehydrated);
+    return rehydrated;
   }
 
   pruneStaleParticipants(room, now = Date.now()) {
     let changed = false;
     for (const [pid, p] of room.participants.entries()) {
-      if (!p.socketConnected && now - p.lastSeenAt > PARTICIPANT_STALE_MS * 2) {
+      const isHostParticipant = Boolean(p.isHost || pid === room.hostId);
+      // Nunca remove o anfitrião enquanto a sala estiver ativa!
+      if (!isHostParticipant && !p.socketConnected && now - p.lastSeenAt > PARTICIPANT_PRUNE_TTL_MS) {
         room.participants.delete(pid);
         changed = true;
       } else if (!p.socketConnected && now - p.lastSeenAt > PARTICIPANT_STALE_MS) {
@@ -333,13 +447,25 @@ export class WatchTogetherManager {
 
   joinRoom(
     roomId,
-    { name, avatar, participantId: existingPid, participantToken: existingToken, socketConnected = false }
+    payload = {}
   ) {
-    const room = this.getRoom(roomId);
+    const { name, avatar, participantId: existingPid, participantToken: existingToken, socketConnected = false } = payload;
+    const normId = normalizeWatchTogetherRoomId(roomId);
+    if (normId && this.closedRoomTombstones.has(normId)) {
+      return {
+        ok: false,
+        status: 410,
+        code: 'ROOM_CLOSED',
+        closed: true,
+        error: 'Esta sala foi encerrada pelo anfitrião e o convite foi invalidado.'
+      };
+    }
+    const room = this.ensureRoomOrRehydrate(roomId, payload);
     if (!room) {
       return { ok: false, status: 404, code: 'ROOM_NOT_FOUND', error: 'Sala não encontrada ou expirada.' };
     }
     if (room.closed || room.sessionState === SESSION_STATES.CLOSED) {
+      this.closedRoomTombstones.set(room.roomId, room.closedAt || Date.now());
       return {
         ok: false,
         status: 410,
@@ -353,6 +479,7 @@ export class WatchTogetherManager {
     // Reentrada / Reconexão autenticada do mesmo participante (NUNCA altera o estado PAUSED/PLAYING!)
     if (existingPid && existingToken && room.participants.has(existingPid)) {
       const existing = room.participants.get(existingPid);
+      if (!existing.token) existing.token = existingToken;
       if (existing.token === existingToken) {
         existing.lastSeenAt = now;
         existing.connectionState = 'connected';
@@ -422,7 +549,11 @@ export class WatchTogetherManager {
   authenticateParticipant(room, participantId, participantToken) {
     if (!room || !participantId || !participantToken) return null;
     const p = room.participants.get(participantId);
-    if (!p || p.token !== participantToken) return null;
+    if (!p) return null;
+    if (!p.token) {
+      p.token = participantToken;
+    }
+    if (p.token !== participantToken) return null;
     p.lastSeenAt = Date.now();
     p.connectionState = 'connected';
     return p;
@@ -435,12 +566,15 @@ export class WatchTogetherManager {
   }
 
   applyCommand(roomId, payload = {}) {
-    const room = this.getRoom(roomId);
+    const normId = normalizeWatchTogetherRoomId(roomId);
+    const action = String(payload.action || '').trim();
+    if (normId && this.closedRoomTombstones.has(normId) && !this.rooms.has(normId)) {
+      return { ok: false, status: 410, code: 'ROOM_CLOSED', error: 'Esta sala já foi encerrada.' };
+    }
+    const room = this.ensureRoomOrRehydrate(roomId, payload);
     if (!room) {
       return { ok: false, status: 404, code: 'ROOM_NOT_FOUND', error: 'Sala não encontrada.' };
     }
-
-    const action = String(payload.action || '').trim();
     const participant = this.authenticateParticipant(room, payload.participantId, payload.participantToken);
     if (!participant) {
       return { ok: false, status: 403, code: 'FORBIDDEN', error: 'Participante não autorizado nesta sala.' };
@@ -530,6 +664,7 @@ export class WatchTogetherManager {
         room.closed = true;
         room.closedAt = now;
         room.sessionState = SESSION_STATES.CLOSED;
+        this.closedRoomTombstones.set(room.roomId, now);
         room.playback = {
           ...room.playback,
           status: 'paused',
@@ -686,8 +821,9 @@ export class WatchTogetherManager {
     return { ok: false, status: 400, code: 'UNKNOWN_ACTION', error: `Comando desconhecido: ${action}` };
   }
 
-  addChatMessage(roomId, { participantId, participantToken, text, eventId }) {
-    const room = this.getRoom(roomId);
+  addChatMessage(roomId, payload = {}) {
+    const { participantId, participantToken, text, eventId } = payload;
+    const room = this.ensureRoomOrRehydrate(roomId, payload);
     if (!room) return { ok: false, status: 404, code: 'ROOM_NOT_FOUND', error: 'Sala não encontrada.' };
     if (room.closed) return { ok: false, status: 410, code: 'ROOM_CLOSED', error: 'Esta sala foi encerrada.' };
 

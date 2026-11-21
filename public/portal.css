@@ -13,8 +13,74 @@ body.portal-active .main-nav-tabs,
 body.portal-active .topbar-search,
 body.portal-active #openDriveManagerBtn,
 body.portal-active .room-pill,
-body.portal-active #copyInviteBtn {
+body.portal-active #copyInviteBtn,
+body.portal-active #adminAuthBtn {
   display: none !important;
+}
+
+/* Separação estrita da experiência FILMES (/filmes) */
+body.experience-movies #navWatchTogetherBtn {
+  display: none !important;
+}
+
+/* Separação estrita da experiência ASSISTIR OUTROS CONTEÚDOS (/assistir-junto) */
+body.experience-watch-together #navCatalogBtn,
+body.experience-watch-together #navCinemaRoomBtn,
+body.experience-watch-together .topbar-search,
+body.experience-watch-together #openDriveManagerBtn,
+body.experience-watch-together .room-pill,
+body.experience-watch-together #copyInviteBtn,
+body.experience-watch-together #adminAuthBtn {
+  display: none !important;
+}
+
+/* Logotipo Pompeia com emblema SVG cinematográfico */
+.logo-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  user-select: none;
+}
+
+.brand-logo-svg {
+  width: 28px;
+  height: 28px;
+  display: block;
+  flex-shrink: 0;
+  border-radius: 7px;
+  box-shadow: 0 2px 10px rgba(229, 169, 60, 0.22);
+}
+
+.brand-logo-wordmark {
+  letter-spacing: 0.12em;
+  font-weight: 800;
+}
+
+.wt-portal-return-row {
+  max-width: 1180px;
+  margin: 0 auto 0.65rem;
+  padding: 0 1.25rem;
+  display: flex;
+  align-items: center;
+}
+
+.wt-back-portal-btn {
+  appearance: none;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 0.36rem 0.75rem;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+
+.wt-back-portal-btn:hover {
+  background: rgba(229, 169, 60, 0.14);
+  border-color: rgba(229, 169, 60, 0.42);
+  color: #fff;
 }
 
 .portal-view {

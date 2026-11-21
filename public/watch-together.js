@@ -1094,8 +1094,17 @@
       }
     }
 
+    function resolvePublicShareOrigin() {
+      const host = (window.location.hostname || '').toLowerCase();
+      if (host.endsWith('.vercel.app') && host !== 'cine-pomp.vercel.app' && host !== 'pompeia2gether.vercel.app') {
+        if (host.startsWith('pompeia2gether-')) return 'https://pompeia2gether.vercel.app';
+        return (window.__CINE_ENV__ && window.__CINE_ENV__.publicProductionOrigin) || 'https://cine-pomp.vercel.app';
+      }
+      return window.location.origin;
+    }
+
     function getShareInviteUrl(roomId) {
-      return `${window.location.origin}/assistir-junto/${encodeURIComponent(roomId)}`;
+      return `${resolvePublicShareOrigin()}/assistir-junto/${encodeURIComponent(roomId)}`;
     }
 
     function stopAllTransportsAndTimers() {
@@ -1350,9 +1359,32 @@
       if (mediaChanged && state.media) {
         showPlayerError(null);
         if (unmuteSyncBtn) unmuteSyncBtn.classList.add('hidden');
+        setRemoteGuard(2200);
+
+        // Fast-path para troca repetida de vídeos do mesmo provedor YouTube sem recriar o iframe
+        if (adapter && adapter.ready && prevProvider === 'youtube' && state.media.provider === 'youtube') {
+          try {
+            const shouldPlay = Boolean(state.playback && state.playback.status === 'playing');
+            sessionState = shouldPlay ? 'PLAYING' : 'PAUSED';
+            if (!shouldPlay) {
+              enforcePausedUntil = Date.now() + 2600;
+            }
+            await adapter.load(state.media, {
+              startSeconds: expectedSec,
+              autoplay: shouldPlay
+            });
+            if (!shouldPlay) {
+              schedulePauseEnforcement(2600);
+            }
+            updateDebugSnapshot();
+            return;
+          } catch (_) {
+            // Se falhar o fast-path, recria o adaptador completo abaixo
+          }
+        }
+
         destroyAdapter();
         sessionState = 'INITIALIZING';
-        setRemoteGuard(2200);
         try {
           adapter = createProviderAdapter(state.media.provider, playerMount, {
             onReady: () => {
@@ -1535,17 +1567,42 @@
     }
 
     async function sendRoomCommand(action, extra = {}) {
+      const resolvedRoomId = normalizeRoomId(
+        activeRoomId || (roomState && roomState.roomId) || parseWatchTogetherRoute().roomId
+      );
+      if (resolvedRoomId && !activeRoomId) {
+        activeRoomId = resolvedRoomId;
+      }
       if (!activeRoomId || !myParticipantId || !myParticipantToken) return { ok: false };
       if (roomClosedPermanently && action !== 'close_room') {
         return { ok: false, error: 'Esta sala já foi encerrada.' };
       }
 
+      const recoverySnapshot =
+        roomState && !roomState.closed
+          ? {
+              roomId: activeRoomId,
+              hostId: roomState.hostId || myParticipantId,
+              hostName: roomState.hostName || 'Anfitrião',
+              controlMode: roomState.controlMode || 'host_only',
+              maxParticipants: roomState.maxParticipants || 12,
+              version: roomState.version || lastAppliedVersion || 1,
+              lastPauseVersion: roomState.lastPauseVersion || 1,
+              sessionState: roomState.sessionState || sessionState || 'PAUSED',
+              media: roomState.media || null,
+              playback: roomState.playback || null,
+              participants: Array.isArray(roomState.participants) ? roomState.participants : []
+            }
+          : null;
+
       const payload = {
         action,
+        roomId: activeRoomId,
         participantId: myParticipantId,
         participantToken: myParticipantToken,
         baseVersion: lastAppliedVersion,
         eventId: genEventId(action),
+        recoverySnapshot,
         ...extra
       };
 
@@ -1812,7 +1869,14 @@
       }
 
       // Transporte 2: WebSocket nativo Cloudflare Worker + fallback HTTP adaptativo
-      const envBackend = (window.__CINE_ENV__ && window.__CINE_ENV__.backendOrigin) || window.location.origin;
+      const currentHost = (window.location.hostname || '').toLowerCase();
+      let envBackend = window.location.origin;
+      if (!currentHost.endsWith('.workers.dev') && window.__CINE_ENV__ && window.__CINE_ENV__.backendOrigin) {
+        envBackend = window.__CINE_ENV__.backendOrigin;
+        if (!currentHost.includes('-staging') && envBackend.includes('-staging.')) {
+          envBackend = envBackend.replace('-staging.', '.');
+        }
+      }
       const wsBase = envBackend.replace(/^http/i, 'ws').replace(/\/+$/, '');
       const wsUrl = `${wsBase}/api/watch-together/rooms/${encodeURIComponent(roomId)}/ws`;
 

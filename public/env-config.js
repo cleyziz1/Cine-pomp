@@ -1,8 +1,8 @@
 // Gerado automaticamente em build por scripts/prepare-vercel.js (sem segredos)
 window.__CINE_ENV__ = Object.freeze({
-  environment: "preview",
+  environment: "production",
   architecture: 'hybrid-vercel-cloudflare',
-  backendOrigin: "https://cine-pomp-staging.cz-santosf.workers.dev",
+  backendOrigin: "https://cine-pomp.cz-santosf.workers.dev",
   useSameOriginProxy: true,
-  builtAt: "2026-11-20T21:59:32.088Z"
+  builtAt: "2026-11-21T22:46:47.763Z"
 });

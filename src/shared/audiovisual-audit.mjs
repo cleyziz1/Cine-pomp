@@ -172,6 +172,26 @@ export function auditSingleMovieRecord(movie, regEntry, thumbMeta = null) {
     classifications.push('Falha de áudio após seek');
   }
 
+  // 5c. Verificação de cobertura de áudio pós-seek nos pontos obrigatórios (10%, 25%, 33%, 50%, 75%, 90%)
+  const seekRatios = [0.1, 0.25, 0.33, 0.5, 0.75, 0.9];
+  const coveredAudioSec = seekAudioOk || hasFullHls
+    ? durationDetected
+    : Number((regEntry && (regEntry.audioPreviewCoveredSeconds || regEntry.sidecarDurationSec)) || 90);
+  const seekAudioCheckpoints = seekRatios.map((r) => {
+    const targetSec = Math.round(r * durationDetected);
+    const hasAudioAtPoint = Boolean(
+      seekAudioOk ||
+        hasFullHls ||
+        isEbmlDual ||
+        (coveredAudioSec > 0 && targetSec <= coveredAudioSec)
+    );
+    return {
+      pct: Math.round(r * 100),
+      targetSec,
+      audioOk: hasAudioAtPoint
+    };
+  });
+
   // 6. Preview
   const previewValidation = thumbMeta
     ? validatePreviewMath(durationDetected, thumbMeta)
@@ -217,6 +237,7 @@ export function auditSingleMovieRecord(movie, regEntry, thumbMeta = null) {
     seekAudioOk,
     seekAudioFailure: !seekAudioOk,
     seekAudioStatus,
+    seekAudioCheckpoints,
     classifications,
     previewStatus,
     previewValidation,

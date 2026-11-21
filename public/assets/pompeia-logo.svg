@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Logotipo Pompeia">
+  <defs>
+    <linearGradient id="pBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#151523" />
+      <stop offset="100%" stop-color="#09090f" />
+    </linearGradient>
+    <linearGradient id="pGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F8DC8B" />
+      <stop offset="50%" stop-color="#E5A93C" />
+      <stop offset="100%" stop-color="#B87B1C" />
+    </linearGradient>
+    <linearGradient id="pBeam" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#F8DC8B" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#E5A93C" stop-opacity="0.12" />
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#pBg)" stroke="url(#pGold)" stroke-width="2.5" />
+  <path d="M27 22 L52 14 L52 40 L27 32 Z" fill="url(#pBeam)" />
+  <path d="M16 14 H30 C37.732 14 44 19.82 44 27 C44 34.18 37.732 40 30 40 H23 V50 H16 V14 Z M23 20.5 V33.5 H29.5 C33.642 33.5 37 30.59 37 27 C37 23.41 33.642 20.5 29.5 20.5 H23 Z" fill="url(#pGold)" />
+  <circle cx="29.5" cy="27" r="3.6" fill="#FFF6D6" />
+</svg>

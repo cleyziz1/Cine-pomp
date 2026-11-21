@@ -18,6 +18,8 @@ import {
   generateWatchTogetherRoomId
 } from '../src/shared/watch-together-engine.mjs';
 
+import { isAllowedCorsOrigin } from '../src/shared/media-utils.mjs';
+import { auditSingleMovieRecord } from '../src/shared/audiovisual-audit.mjs';
 import worker, { WatchTogetherRoomDO } from '../src/worker.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -476,3 +478,154 @@ test('Streaming 5.0: wrangler.jsonc, vercel.json, watch-together.js and domain a
   assert.ok(Array.isArray(parsed.auditedReferences) && parsed.auditedReferences.length >= 5);
   assert.ok(parsed.fileUpdates.every((u) => u.applied === false));
 });
+
+// ============================================================================
+// 6. POMPEIA2GETHER 6.0 — REPEATED VIDEO SWITCH, SELF-HEALING & BRAND/UX SEPARATION
+// ============================================================================
+
+test('Pompeia2gether 6.0: repeated change_video preserves room, participants, invite, and self-heals on cold isolate without Sala não encontrada', () => {
+  const mgr = new WatchTogetherManager();
+  const created = mgr.createRoom({
+    hostName: 'Anfitrião 6.0',
+    media: makeMedia({ videoId: 'M7lc1UVf-VE', title: 'Vídeo 1' })
+  });
+  const guest = mgr.joinRoom(created.roomId, { name: 'Convidado 6.0' });
+  assert.equal(guest.ok, true);
+  assert.equal(guest.state.participantCount, 2);
+
+  // Switch #1: YouTube -> YouTube #2
+  const sw1 = mgr.applyCommand(created.roomId, {
+    participantId: created.participantId,
+    participantToken: created.participantToken,
+    action: 'change_video',
+    media: makeMedia({ videoId: 'aqz-KE-bpKQ', title: 'Big Buck Bunny 60fps' })
+  });
+  assert.equal(sw1.ok, true);
+  assert.equal(sw1.state.roomId, created.roomId);
+  assert.equal(sw1.state.media.videoId, 'aqz-KE-bpKQ');
+  assert.equal(sw1.state.participantCount, 2);
+
+  // Switch #2: Cold isolate simulation! Brand-new manager without room in memory,
+  // receiving change_video with recoverySnapshot from active client session -> MUST NOT return 404!
+  const coldMgr = new WatchTogetherManager();
+  const sw2 = coldMgr.applyCommand(created.roomId, {
+    participantId: created.participantId,
+    participantToken: created.participantToken,
+    action: 'change_video',
+    media: makeMedia({
+      provider: 'vimeo',
+      providerLabel: 'Vimeo',
+      videoId: '76979871',
+      title: 'The New Vimeo Player'
+    }),
+    recoverySnapshot: {
+      roomId: created.roomId,
+      hostId: created.participantId,
+      hostName: 'Anfitrião 6.0',
+      controlMode: 'host_only',
+      version: sw1.state.version,
+      lastPauseVersion: sw1.state.lastPauseVersion,
+      media: sw1.state.media,
+      playback: sw1.state.playback,
+      participants: sw1.state.participants
+    }
+  });
+  assert.equal(sw2.ok, true, 'change_video on cold isolate must self-heal from recoverySnapshot');
+  assert.equal(sw2.state.roomId, created.roomId);
+  assert.equal(sw2.state.media.provider, 'vimeo');
+  assert.equal(sw2.state.media.videoId, '76979871');
+  assert.equal(sw2.state.participantCount, 2);
+
+  // Guest token re-binds seamlessly on the self-healed room and invite remains valid for a 3rd participant
+  const guestChat = coldMgr.addChatMessage(created.roomId, {
+    participantId: guest.participantId,
+    participantToken: guest.participantToken,
+    text: 'Recebi o novo vídeo!'
+  });
+  assert.equal(guestChat.ok, true);
+
+  const guest3 = coldMgr.joinRoom(created.roomId, { name: 'Convidado 3' });
+  assert.equal(guest3.ok, true);
+  assert.equal(guest3.state.participantCount, 3);
+
+  // Once explicitly closed, recoverySnapshot MUST NOT resurrect a closed room (410 ROOM_CLOSED)
+  const closed = coldMgr.applyCommand(created.roomId, {
+    participantId: created.participantId,
+    participantToken: created.participantToken,
+    action: 'close_room'
+  });
+  assert.equal(closed.ok, true);
+  coldMgr.rooms.delete(created.roomId); // even if evicted from rooms map, tombstone blocks resurrection
+  const blockedResurrect = coldMgr.applyCommand(created.roomId, {
+    participantId: created.participantId,
+    participantToken: created.participantToken,
+    action: 'change_video',
+    media: makeMedia(),
+    recoverySnapshot: sw2.state
+  });
+  assert.equal(blockedResurrect.ok, false);
+  assert.equal(blockedResurrect.status, 410);
+});
+
+test('Pompeia2gether 6.0: Pompeia visual identity, favicon/logo assets, experience separation, CORS domains, and 33% seek audit', () => {
+  // 1. Visual identity assets exist
+  assert.equal(fs.existsSync(path.join(ROOT, 'public', 'favicon.svg')), true);
+  assert.equal(fs.existsSync(path.join(ROOT, 'public', 'assets', 'pompeia-logo.svg')), true);
+  assert.equal(fs.existsSync(path.join(ROOT, 'public', 'manifest.webmanifest')), true);
+
+  const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+  assert.match(html, /<title>Pompeia — Streaming &amp; Sessões Sincronizadas<\/title>/);
+  assert.match(html, /rel="icon" type="image\/svg\+xml" href="\/favicon\.svg"/);
+  assert.match(html, /src="\/assets\/pompeia-logo\.svg"/);
+  assert.match(html, /<span class="brand-logo-wordmark">POMPEIA<\/span>/);
+  assert.match(html, /BEM-VINDO AO POMPEIA/);
+  assert.match(html, /id="wtBackToPortalBtn"/);
+
+  // 2. Experience separation rules in portal.css and app.js
+  const portalCss = fs.readFileSync(path.join(ROOT, 'public', 'portal.css'), 'utf8');
+  assert.match(portalCss, /body\.experience-movies #navWatchTogetherBtn/);
+  assert.match(portalCss, /body\.experience-watch-together #navCatalogBtn/);
+  assert.match(portalCss, /body\.experience-watch-together \.topbar-search/);
+  assert.match(portalCss, /body\.experience-watch-together \.room-pill/);
+
+  const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
+  assert.match(appJs, /experience-watch-together/);
+  assert.match(appJs, /experience-movies/);
+
+  // 3. CORS supports pompeia2gether.vercel.app & api.pompeia2gether.workers.dev alongside current domains
+  assert.equal(isAllowedCorsOrigin('https://pompeia2gether.vercel.app'), true);
+  assert.equal(isAllowedCorsOrigin('https://api.pompeia2gether.workers.dev'), true);
+  assert.equal(isAllowedCorsOrigin('https://pompeia2gether.workers.dev'), true);
+  assert.equal(isAllowedCorsOrigin('https://cine-pomp.vercel.app'), true);
+
+  // 4. Audiovisual audit tests 10%, 25%, 33%, 50%, 75%, 90% timeline seek checkpoints
+  const audited = auditSingleMovieRecord(
+    { driveFileId: '1XOa5GObpQn2urVO8EeTl2o7omZCTpwXN', title: 'Teste', duration: 6000 },
+    {
+      fileId: '1XOa5GObpQn2urVO8EeTl2o7omZCTpwXN',
+      size: 500_000_000,
+      durationSec: 6000,
+      primaryTrackCompat: true,
+      audioCodecs: ['AAC']
+    }
+  );
+  assert.deepEqual(
+    audited.seekAudioCheckpoints.map((c) => c.pct),
+    [10, 25, 33, 50, 75, 90]
+  );
+  assert.ok(audited.seekAudioCheckpoints.every((c) => c.audioOk === true));
+
+  const auditedPartial = auditSingleMovieRecord(
+    { driveFileId: '1XOa5GObpQn2urVO8EeTl2o7omZCTpwXN', title: 'Parcial', duration: 6000 },
+    {
+      fileId: '1XOa5GObpQn2urVO8EeTl2o7omZCTpwXN',
+      size: 500_000_000,
+      durationSec: 6000,
+      primaryTrackCompat: false,
+      audioCodecs: ['AC-3']
+    }
+  );
+  assert.equal(auditedPartial.seekAudioOk, false);
+  assert.ok(auditedPartial.seekAudioCheckpoints.every((c) => c.audioOk === false));
+});
+
