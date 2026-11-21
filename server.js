@@ -282,8 +282,17 @@ app.post('/api/auth/login', (req, res) => {
 
 app.get('/api/health', (_req, res) => {
   res.json({
+    ok: true,
     status: 'ok',
     service: 'cine-pompeia-node-server',
+    apiVersion: '3.2.0',
+    capabilities: {
+      streaming3: true,
+      entryPortal: true,
+      watchTogether: true,
+      watchTogetherWebSocket: true,
+      audiovisualAudit: true
+    },
     environment: process.env.NODE_ENV || 'development',
     officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
     totalMovies: Array.isArray(driveCatalog.movies) ? driveCatalog.movies.length : 0,
@@ -4577,6 +4586,38 @@ wtIo.on('connection', (socket) => {
     const state = watchTogether.markSocketState(boundRoomId, boundParticipantId, false);
     if (state) broadcastWtRoomState(boundRoomId, state);
   });
+});
+
+// Preflight OPTIONS em /api/* retorna 204 padronizado antes do fallback 404 JSON
+app.options('/api/*', (_req, res) => {
+  res.status(204).end();
+});
+
+// Garantia de contrato JSON para qualquer rota /api/* inexistente ou erro interno no Express
+app.all('/api/*', (req, res) => {
+  res.status(404).json({
+    ok: false,
+    code: 'API_NOT_FOUND',
+    error: `Endpoint não encontrado na API (${req.method} ${req.path}).`,
+    requestId: req.requestId
+  });
+});
+
+app.use((err, req, res, next) => {
+  if (!err) return next();
+  if (req.path && req.path.startsWith('/api/')) {
+    const status = err.status === 400 && err.type === 'entity.parse.failed' ? 400 : 500;
+    return res.status(status).json({
+      ok: false,
+      code: status === 400 ? 'INVALID_JSON_PAYLOAD' : 'INTERNAL_SERVER_ERROR',
+      error:
+        status === 400
+          ? 'Corpo JSON inválido enviado na requisição.'
+          : 'Erro interno no servidor de API. Tente novamente.',
+      requestId: req.requestId
+    });
+  }
+  return next(err);
 });
 
 // Rotas SPA internas para /filmes e /assistir-junto sem recarregar nem quebrar assets

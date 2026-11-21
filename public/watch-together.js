@@ -15,6 +15,156 @@
   const HEARTBEAT_INTERVAL_MS = 12000;
   const POLL_FALLBACK_INTERVAL_MS = 1500;
   const REMOTE_GUARD_WINDOW_MS = 950;
+  const API_REQUEST_TIMEOUT_MS = 12000;
+
+  /**
+   * Cliente HTTP robusto para os endpoints REST de /api/watch-together/*.
+   * Nunca presume que toda resposta contém JSON válido: valida status HTTP,
+   * 204 No Content, corpo vazio, Content-Type, HTML inesperado, timeout e erros de rede.
+   */
+  async function safeApiJsonRequest(url, options = {}) {
+    const timeoutMs = Number(options.timeoutMs) || API_REQUEST_TIMEOUT_MS;
+    const method = (options.method || 'GET').toUpperCase();
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+    let res;
+    try {
+      res = await fetch(url, {
+        method,
+        headers: {
+          Accept: 'application/json',
+          ...(options.headers || {})
+        },
+        body: options.body,
+        cache: options.cache || 'no-store',
+        signal: controller ? controller.signal : undefined
+      });
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      const isTimeout = err && err.name === 'AbortError';
+      console.warn('[WT_API] Falha de rede/timeout:', { method, url, isTimeout });
+      return {
+        ok: false,
+        status: 0,
+        code: isTimeout ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR',
+        error: isTimeout
+          ? 'O servidor demorou demais para responder. Verifique sua conexão e tente novamente.'
+          : 'Não foi possível conectar ao servidor de salas. Verifique sua internet ou tente novamente.'
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    const status = res.status;
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+
+    if (status === 204 || status === 205) {
+      return { ok: true, status, noContent: true, data: null };
+    }
+
+    let rawText = '';
+    try {
+      rawText = await res.text();
+    } catch (_) {
+      console.warn('[WT_API] Falha ao ler corpo HTTP:', { method, url, status });
+      return {
+        ok: false,
+        status,
+        code: 'BODY_READ_ERROR',
+        error: `Não foi possível ler a resposta do servidor (HTTP ${status}).`
+      };
+    }
+
+    const trimmed = rawText.trim();
+    const looksLikeHtml = contentType.includes('text/html') || /^<!doctype html|^<html/i.test(trimmed);
+    const isJsonContentType = contentType.includes('application/json') || contentType.includes('+json');
+
+    let parsed = null;
+    let jsonParseFailed = false;
+    if (trimmed.length > 0 && !looksLikeHtml) {
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch (_) {
+        jsonParseFailed = true;
+      }
+    }
+
+    if (res.ok) {
+      if (!trimmed) {
+        console.warn('[WT_API] Resposta 2xx vazia inesperada:', { method, url, status });
+        return {
+          ok: false,
+          status,
+          code: 'EMPTY_RESPONSE',
+          error: 'O servidor respondeu sem conteúdo ao processar a solicitação.'
+        };
+      }
+      if (looksLikeHtml || jsonParseFailed || !parsed || typeof parsed !== 'object') {
+        console.warn('[WT_API] Resposta 2xx não-JSON inesperada:', {
+          method,
+          url,
+          status,
+          contentType,
+          looksLikeHtml
+        });
+        return {
+          ok: false,
+          status,
+          code: looksLikeHtml ? 'UNEXPECTED_HTML_RESPONSE' : 'INVALID_JSON_RESPONSE',
+          error: 'O servidor retornou um formato inesperado em vez de JSON. Verifique se a API está atualizada.'
+        };
+      }
+      return { ok: parsed.ok !== false, status, data: parsed };
+    }
+
+    // Tratamento estruturado de erros HTTP 4xx / 5xx (incluindo respostas vazias ou HTML do proxy/CDN)
+    const serverMsg = parsed && typeof parsed.error === 'string' && parsed.error.trim() ? parsed.error.trim() : '';
+    const serverCode = parsed && typeof parsed.code === 'string' ? parsed.code : '';
+    console.warn('[WT_API] Erro HTTP:', {
+      method,
+      url,
+      status,
+      contentType: contentType || 'none',
+      bodyLen: rawText.length,
+      isJsonContentType,
+      code: serverCode || 'HTTP_ERROR'
+    });
+
+    let friendlyError = serverMsg;
+    if (!friendlyError) {
+      if (status === 404 && url.includes('/api/watch-together/rooms') && !trimmed) {
+        friendlyError =
+          'O serviço de salas compartilhadas ainda não está ativo no back-end publicado (HTTP 404 sem corpo). Atualize o deploy da Cloudflare para sincronizar com esta versão.';
+      } else if (status === 404) {
+        friendlyError = 'Sala ou endpoint não encontrado no servidor (HTTP 404).';
+      } else if (status === 400 || status === 422) {
+        friendlyError = 'Dados inválidos ou vídeo não disponível para incorporação.';
+      } else if (status === 401 || status === 403) {
+        friendlyError = 'Sem permissão para executar esta ação na sala (HTTP ' + status + ').';
+      } else if (status === 405) {
+        friendlyError = 'Método HTTP não suportado pelo endpoint da sala (HTTP 405).';
+      } else if (status === 409) {
+        friendlyError = 'A sala atingiu o limite máximo de participantes.';
+      } else if (status === 410) {
+        friendlyError = 'Esta sala foi encerrada pelo anfitrião.';
+      } else if (status === 429) {
+        friendlyError = 'Muitas solicitações em sequência. Aguarde alguns segundos e tente novamente.';
+      } else if (status >= 500) {
+        friendlyError = `O servidor encontrou um erro temporário (HTTP ${status}). Tente novamente em instantes.`;
+      } else {
+        friendlyError = `Não foi possível concluir a solicitação (HTTP ${status}).`;
+      }
+    }
+
+    return {
+      ok: false,
+      status,
+      code: serverCode || `HTTP_${status}`,
+      error: friendlyError,
+      data: parsed
+    };
+  }
 
   function escapeHtml(str) {
     return String(str || '')
@@ -872,20 +1022,19 @@
       }
 
       // 3. Fallback HTTP REST autoritativo (funciona sempre via Vercel Rewrite -> Cloudflare Worker)
-      try {
-        const res = await fetch(`/api/watch-together/rooms/${encodeURIComponent(activeRoomId)}/command`, {
+      const apiRes = await safeApiJsonRequest(
+        `/api/watch-together/rooms/${encodeURIComponent(activeRoomId)}/command`,
+        {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
-        });
-        const data = await res.json();
-        if (data && data.state) {
-          applyAuthoritativeRoomState(data.state);
         }
-        return data;
-      } catch (err) {
-        return { ok: false, error: err.message };
+      );
+      if (apiRes.ok && apiRes.data && apiRes.data.state) {
+        applyAuthoritativeRoomState(apiRes.data.state);
+        return apiRes.data;
       }
+      return { ok: false, error: apiRes.error || 'Falha ao enviar comando à sala.' };
     }
 
     async function sendChat(text) {
@@ -908,15 +1057,14 @@
           return;
         } catch (_) {}
       }
-      try {
-        const res = await fetch(`/api/watch-together/rooms/${encodeURIComponent(activeRoomId)}/chat`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-        const data = await res.json();
-        if (data && data.state) applyAuthoritativeRoomState(data.state);
-      } catch (_) {}
+      const apiRes = await safeApiJsonRequest(`/api/watch-together/rooms/${encodeURIComponent(activeRoomId)}/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (apiRes.ok && apiRes.data && apiRes.data.state) {
+        applyAuthoritativeRoomState(apiRes.data.state);
+      }
     }
 
     function startSyncLoops() {
@@ -968,30 +1116,28 @@
         if (!activeRoomId) return;
         if (wtSocket && wtSocket.connected) return;
         if (wtWebSocket && wtWebSocket.readyState === WebSocket.OPEN) return;
-        try {
-          const reqSentAt = Date.now();
-          const res = await fetch(
-            `/api/watch-together/rooms/${encodeURIComponent(activeRoomId)}?sinceVersion=${lastAppliedVersion}`,
-            { cache: 'no-store' }
-          );
-          if (!res.ok) {
-            if (res.status === 404) {
-              setSyncBadge('error', 'Sala expirada');
-            }
-            return;
+        const reqSentAt = Date.now();
+        const apiRes = await safeApiJsonRequest(
+          `/api/watch-together/rooms/${encodeURIComponent(activeRoomId)}?sinceVersion=${lastAppliedVersion}`,
+          { cache: 'no-store', timeoutMs: 6000 }
+        );
+        if (!apiRes.ok) {
+          if (apiRes.status === 404) {
+            setSyncBadge('error', 'Sala expirada');
+          } else {
+            setSyncBadge('reconnecting', 'Reconectando...');
           }
-          const data = await res.json();
-          const rtt = Date.now() - reqSentAt;
-          if (data.serverNowMs) {
-            const sample = Number(data.serverNowMs) + rtt / 2 - Date.now();
-            serverClockOffsetMs = serverClockOffsetMs === 0 ? sample : serverClockOffsetMs * 0.7 + sample * 0.3;
-          }
-          setSyncBadge('connected', 'Sincronizado (HTTP)');
-          if (data.state) {
-            applyAuthoritativeRoomState(data.state);
-          }
-        } catch (_) {
-          setSyncBadge('reconnecting', 'Reconectando...');
+          return;
+        }
+        const data = apiRes.data || {};
+        const rtt = Date.now() - reqSentAt;
+        if (data.serverNowMs) {
+          const sample = Number(data.serverNowMs) + rtt / 2 - Date.now();
+          serverClockOffsetMs = serverClockOffsetMs === 0 ? sample : serverClockOffsetMs * 0.7 + sample * 0.3;
+        }
+        setSyncBadge('connected', 'Sincronizado (HTTP)');
+        if (data.state) {
+          applyAuthoritativeRoomState(data.state);
         }
       }, POLL_FALLBACK_INTERVAL_MS);
     }
@@ -1141,34 +1287,26 @@
 
       // Se ainda não temos credenciais da sala, fazemos o join REST primeiro para obter estado imediato
       if (!initialState || !myParticipantId) {
-        try {
-          const res = await fetch(`/api/watch-together/rooms/${encodeURIComponent(roomId)}/join`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              name: displayName,
-              avatar: displayAvatar,
-              participantId: myParticipantId,
-              participantToken: myParticipantToken
-            })
-          });
-          const data = await res.json();
-          if (!res.ok || !data.ok) {
-            activeRoomId = '';
-            renderStageVisibility('entry');
-            showEntryError(data.error || 'Não foi possível entrar nesta sala.');
-            updateUrlPath('');
-            return false;
-          }
-          myParticipantId = data.participantId;
-          myParticipantToken = data.participantToken;
-          initialState = data.state;
-        } catch (err) {
+        const apiRes = await safeApiJsonRequest(`/api/watch-together/rooms/${encodeURIComponent(roomId)}/join`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: displayName,
+            avatar: displayAvatar,
+            participantId: myParticipantId,
+            participantToken: myParticipantToken
+          })
+        });
+        if (!apiRes.ok || !apiRes.data || !apiRes.data.ok) {
           activeRoomId = '';
           renderStageVisibility('entry');
-          showEntryError(`Falha de conexão ao entrar na sala: ${err.message}`);
+          showEntryError(apiRes.error || 'Não foi possível entrar nesta sala.');
+          updateUrlPath('');
           return false;
         }
+        myParticipantId = apiRes.data.participantId;
+        myParticipantToken = apiRes.data.participantToken;
+        initialState = apiRes.data.state;
       }
 
       saveWtSession(roomId, myParticipantId, myParticipantToken, displayName);
@@ -1244,7 +1382,7 @@
           submitBtn.textContent = 'Validando vídeo...';
         }
         try {
-          const res = await fetch('/api/watch-together/rooms', {
+          const apiRes = await safeApiJsonRequest('/api/watch-together/rooms', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1253,11 +1391,11 @@
               hostAvatar: profile.avatar || '🎬'
             })
           });
-          const data = await res.json();
-          if (!res.ok || !data.ok) {
-            showEntryError(data.error || 'Link inválido ou vídeo não incorporável.');
+          if (!apiRes.ok || !apiRes.data || !apiRes.data.ok) {
+            showEntryError(apiRes.error || 'Link inválido ou vídeo não incorporável.');
             return;
           }
+          const data = apiRes.data;
 
           // Transição suave do formulário inicial para a sala
           if (entryStage) entryStage.classList.add('wt-collapsing');
@@ -1369,15 +1507,14 @@
       resyncBtn.addEventListener('click', async () => {
         if (!activeRoomId) return;
         setSyncBadge('reconnecting', 'Sincronizando...');
-        try {
-          const res = await fetch(`/api/watch-together/rooms/${encodeURIComponent(activeRoomId)}`, { cache: 'no-store' });
-          const data = await res.json();
-          if (data && data.state) {
-            await applyAuthoritativeRoomState(data.state, { forceApply: true });
-            setSyncBadge('connected', 'Sincronizado');
-          }
-        } catch (_) {
-          setSyncBadge('reconnecting', 'Reconectando...');
+        const apiRes = await safeApiJsonRequest(`/api/watch-together/rooms/${encodeURIComponent(activeRoomId)}`, {
+          cache: 'no-store'
+        });
+        if (apiRes.ok && apiRes.data && apiRes.data.state) {
+          await applyAuthoritativeRoomState(apiRes.data.state, { forceApply: true });
+          setSyncBadge('connected', 'Sincronizado');
+        } else {
+          setSyncBadge('reconnecting', apiRes.status === 404 ? 'Sala expirada' : 'Reconectando...');
         }
       });
     }

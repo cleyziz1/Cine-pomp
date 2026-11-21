@@ -1580,7 +1580,41 @@ export default {
       });
     }
 
-    const res = await this._handleRequest(request, env, ctx, requestId);
+    let res;
+    try {
+      res = await this._handleRequest(request, env, ctx, requestId);
+    } catch (err) {
+      console.error('[WORKER_UNHANDLED_ERROR]', requestId, err && err.message ? err.message : String(err));
+      const urlPath = (() => {
+        try {
+          return new URL(request.url).pathname;
+        } catch (_) {
+          return '';
+        }
+      })();
+      if (urlPath.startsWith('/api/')) {
+        res = jsonResponse(
+          {
+            ok: false,
+            code: 'INTERNAL_SERVER_ERROR',
+            error: 'Erro interno no servidor de API. Tente novamente em instantes.',
+            requestId
+          },
+          500
+        );
+      } else {
+        res = new Response('Erro interno temporário.', {
+          status: 500,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        });
+      }
+    }
+
+    // Respostas de upgrade WebSocket (101) não podem ser re-empacotadas em new Response()
+    if (res.status === 101 && res.webSocket) {
+      return res;
+    }
+
     const outHeaders = new Headers(res.headers);
     outHeaders.set('X-Request-Id', requestId);
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
@@ -1603,8 +1637,17 @@ export default {
     // Health-check leve para monitoramento da arquitetura híbrida (Vercel <-> Cloudflare)
     if (path === '/api/health' && (request.method === 'GET' || request.method === 'HEAD')) {
       return jsonResponse({
+        ok: true,
         status: 'ok',
         service: 'cine-pompeia-cloudflare-worker',
+        apiVersion: '3.2.0',
+        capabilities: {
+          streaming3: true,
+          entryPortal: true,
+          watchTogether: true,
+          watchTogetherWebSocket: true,
+          audiovisualAudit: true
+        },
         environment: (env && env.ENVIRONMENT) || 'production',
         officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
         syncStatus: lastAutoSyncState.status,
@@ -2323,9 +2366,9 @@ export default {
       }
       const originHeader = request.headers.get('Origin') || '';
       if (originHeader) {
-        const corsCheck = buildCorsHeaders(originHeader, env);
+        const corsCheck = buildCorsHeaders(originHeader, env && env.ALLOWED_ORIGINS);
         if (!corsCheck['Access-Control-Allow-Origin']) {
-          return jsonResponse({ error: 'Origem WebSocket não permitida.' }, 403);
+          return jsonResponse({ ok: false, code: 'WS_ORIGIN_FORBIDDEN', error: 'Origem WebSocket não permitida.' }, 403);
         }
       }
       const normId = normalizeWatchTogetherRoomId(wtWsMatch[1]);
@@ -2513,6 +2556,24 @@ export default {
           return jsonResponse(result);
         }
       }
+
+      return jsonResponse(
+        { ok: false, code: 'METHOD_NOT_ALLOWED', error: `Método HTTP ${request.method} não permitido para ${path}.` },
+        405
+      );
+    }
+
+    // Garantia de contrato da API: NUNCA delegar rotas /api/* desconhecidas para env.ASSETS (evita 404 vazio/HTML!)
+    if (path.startsWith('/api/')) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'API_NOT_FOUND',
+          error: `Endpoint não encontrado na API (${request.method} ${path}).`,
+          requestId
+        },
+        404
+      );
     }
 
     // Rotas SPA internas para /filmes e /assistir-junto

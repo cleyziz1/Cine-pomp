@@ -46,14 +46,21 @@ test('Vercel & Cloudflare hybrid configs are valid and prevent media_cache dupli
   assert.equal(wranglerCfg.env.staging.name, 'cine-pomp-staging');
   assert.equal(wranglerCfg.env.staging.vars.ENVIRONMENT, 'staging');
 
-  // Executa o script de build da Vercel e valida env-config.js sem segredos
+  // Executa o script de build da Vercel e valida alinhamento de backendOrigin sem segredos
   execFileSync(process.execPath, [path.join(process.cwd(), 'scripts/prepare-vercel.js')], {
-    env: { ...process.env, VERCEL_ENV: 'preview' }
+    env: { ...process.env, VERCEL_ENV: 'preview', CLOUDFLARE_BACKEND_URL: '' }
   });
-  const envJs = fs.readFileSync(path.join(process.cwd(), 'public/env-config.js'), 'utf8');
-  assert.ok(envJs.includes('hybrid-vercel-cloudflare'));
-  assert.ok(envJs.includes('cine-pomp-staging.cz-santosf.workers.dev'));
-  assert.ok(!envJs.includes('ADMIN_PASSWORD') && !envJs.includes('TMDB_API_KEY'));
+  const envDefaultJs = fs.readFileSync(path.join(process.cwd(), 'public/env-config.js'), 'utf8');
+  assert.ok(envDefaultJs.includes('hybrid-vercel-cloudflare'));
+  assert.ok(envDefaultJs.includes('cine-pomp.cz-santosf.workers.dev'));
+  assert.ok(!envDefaultJs.includes('ADMIN_PASSWORD') && !envDefaultJs.includes('TMDB_API_KEY'));
+
+  // Override explícito para Worker de staging quando implantado
+  execFileSync(process.execPath, [path.join(process.cwd(), 'scripts/prepare-vercel.js')], {
+    env: { ...process.env, VERCEL_ENV: 'preview', CLOUDFLARE_BACKEND_URL: 'https://cine-pomp-staging.cz-santosf.workers.dev' }
+  });
+  const envStagingJs = fs.readFileSync(path.join(process.cwd(), 'public/env-config.js'), 'utf8');
+  assert.ok(envStagingJs.includes('cine-pomp-staging.cz-santosf.workers.dev'));
 });
 
 test('Worker CORS allowlist allows Vercel/Cloudflare/localhost/custom origins and blocks unknown origins', async () => {
