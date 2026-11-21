@@ -1860,7 +1860,7 @@ export default {
         rows.push({
           id: 'recent_drive',
           title: '☁️ Adicionados Recentemente no Seu Google Drive',
-          style: 'top10',
+          style: 'standard',
           items: visibleMovies.slice(0, 10)
         });
       }

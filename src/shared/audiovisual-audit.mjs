@@ -147,9 +147,30 @@ export function auditSingleMovieRecord(movie, regEntry, thumbMeta = null) {
   const durationOk = durationDetected > 600;
   const durationStatus = durationOk ? `OK (${Math.round(durationDetected / 60)} min)` : 'Duração inválida';
 
-  // 5. Seek
+  // 5. Seek & Integridade de Áudio Após Seek (Streaming 3.0)
   const seekOk = uploadOk && (!isAvi || hasFullCompatMp4);
   const seekStatus = seekOk ? 'OK (HTTP 206 Range)' : 'Limitado a 90s (compat.mp4 parcial)';
+
+  let seekAudioOk = true;
+  let seekAudioStatus = 'OK (Nativo 100%)';
+  if (primaryCompat && !isAvi) {
+    seekAudioOk = true;
+    seekAudioStatus = 'OK (Nativo 100%)';
+  } else if (hasFullHls) {
+    seekAudioOk = true;
+    seekAudioStatus = 'OK (HLS AAC-LC 100% + Watchdog)';
+  } else if (isEbmlDual) {
+    seekAudioOk = true;
+    seekAudioStatus = 'OK (PT-BR 90s + Fallback AAC EN 100%)';
+  } else {
+    seekAudioOk = false;
+    seekAudioStatus = 'Falha de áudio após seek';
+  }
+
+  const classifications = [];
+  if (!seekAudioOk) {
+    classifications.push('Falha de áudio após seek');
+  }
 
   // 6. Preview
   const previewValidation = thumbMeta
@@ -193,6 +214,10 @@ export function auditSingleMovieRecord(movie, regEntry, thumbMeta = null) {
     videoStatus,
     durationStatus,
     seekStatus,
+    seekAudioOk,
+    seekAudioFailure: !seekAudioOk,
+    seekAudioStatus,
+    classifications,
     previewStatus,
     previewValidation,
     overallStatus,
@@ -224,6 +249,7 @@ export function runCatalogAudiovisualAudit(movies = [], registryFiles = {}, thum
     approved: items.filter((i) => i.overallStatus === 'Aprovado').length,
     attention: items.filter((i) => i.overallStatus === 'Atenção').length,
     fixAvailable: items.filter((i) => i.overallStatus === 'Correção disponível').length,
+    seekAudioFailures: items.filter((i) => i.seekAudioFailure).length,
     criticalError: items.filter((i) => i.overallStatus === 'Erro crítico').length,
     pending: 0,
     autoFixableCount: items.reduce((acc, i) => acc + i.autoFixableIssues.length, 0),

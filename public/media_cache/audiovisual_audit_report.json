@@ -5,13 +5,14 @@
     "approved": 19,
     "attention": 5,
     "fixAvailable": 5,
+    "seekAudioFailures": 5,
     "criticalError": 0,
     "pending": 0,
     "autoFixableCount": 0,
     "controlledProposalsCount": 10,
-    "lastAuditAt": "2026-11-20T21:55:28.911Z",
-    "nextScheduledAuditAt": "2026-11-20T22:10:28.911Z",
-    "durationMs": 2
+    "lastAuditAt": "2026-11-21T19:11:00.213Z",
+    "nextScheduledAuditAt": "2026-11-21T19:26:00.213Z",
+    "durationMs": 9
   },
   "items": [
     {
@@ -36,6 +37,10 @@
       "videoStatus": "OK (H.264 (AVC) • MP4)",
       "durationStatus": "OK (136 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (HLS AAC-LC 100% + Watchdog)",
+      "classifications": [],
       "previewStatus": "Atenção (Regenerar sprite)",
       "previewValidation": {
         "valid": false,
@@ -97,7 +102,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.909Z"
+      "auditedAt": "2026-11-21T19:11:00.205Z"
     },
     {
       "fileId": "1NforhhY8ngcAv39HhoS7wBHnwH1NdpJ6",
@@ -122,6 +127,10 @@
       "videoStatus": "OK (H.264 (AVC) • MKV)",
       "durationStatus": "OK (107 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (PT-BR 90s + Fallback AAC EN 100%)",
+      "classifications": [],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -190,7 +199,7 @@
           "estimatedSizeMB": 39
         }
       ],
-      "auditedAt": "2026-11-20T21:55:28.910Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "1MvZzeKQf9j_q6La6p5pWo0XfKjS1VHr4",
@@ -214,6 +223,10 @@
       "videoStatus": "OK (H.264 (AVC) • MP4)",
       "durationStatus": "OK (127 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (Nativo 100%)",
+      "classifications": [],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -275,7 +288,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "1njsqsXqcPWN9Am8P4iZg2h_afu9ql0RJ",
@@ -299,6 +312,10 @@
       "videoStatus": "OK (H.264 (AVC) • MP4)",
       "durationStatus": "OK (142 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (Nativo 100%)",
+      "classifications": [],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -360,7 +377,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "1vWwsFm3vDakms27RVGkbasAqW2rH7vUa",
@@ -384,6 +401,10 @@
       "videoStatus": "OK (H.264 (AVC) • MP4)",
       "durationStatus": "OK (139 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (Nativo 100%)",
+      "classifications": [],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -445,7 +466,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "13UZDtd0NQ8ON50ChOwBFdsuLC3AtjPk_",
@@ -470,6 +491,10 @@
       "videoStatus": "OK (H.264 (AVC) • MKV)",
       "durationStatus": "OK (129 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (PT-BR 90s + Fallback AAC EN 100%)",
+      "classifications": [],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -538,7 +563,7 @@
           "estimatedSizeMB": 47
         }
       ],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "1RVUVf05FlyvnRHW9YiowePQrJfw5IFod",
@@ -563,6 +588,12 @@
       "videoStatus": "OK (H.264 (AVC) • MKV)",
       "durationStatus": "OK (148 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": false,
+      "seekAudioFailure": true,
+      "seekAudioStatus": "Falha de áudio após seek",
+      "classifications": [
+        "Falha de áudio após seek"
+      ],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -631,7 +662,7 @@
           "estimatedSizeMB": 53
         }
       ],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "1jHPPYUSl1HEI0KmmBxxWgXogep1jAssU",
@@ -655,6 +686,10 @@
       "videoStatus": "OK (H.264 (AVC) • MKV)",
       "durationStatus": "OK (145 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (Nativo 100%)",
+      "classifications": [],
       "previewStatus": "Atenção (Regenerar sprite)",
       "previewValidation": {
         "valid": false,
@@ -716,7 +751,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "1NamT9cBP-X-sklL8NZKuZYRiC3FFXzNJ",
@@ -741,6 +776,10 @@
       "videoStatus": "OK (H.264 (AVC) • MKV)",
       "durationStatus": "OK (169 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (PT-BR 90s + Fallback AAC EN 100%)",
+      "classifications": [],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -809,7 +848,7 @@
           "estimatedSizeMB": 61
         }
       ],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "1LMNLyic4K4EPQhVJPPmgBkOdk6c3Vgqi",
@@ -833,6 +872,12 @@
       "videoStatus": "OK (H.264 (AVC) • MKV)",
       "durationStatus": "OK (107 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": false,
+      "seekAudioFailure": true,
+      "seekAudioStatus": "Falha de áudio após seek",
+      "classifications": [
+        "Falha de áudio após seek"
+      ],
       "previewStatus": "Atenção (Regenerar sprite)",
       "previewValidation": {
         "valid": false,
@@ -901,7 +946,7 @@
           "estimatedSizeMB": 39
         }
       ],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "134ZasWjMLyOFSHBcVtxNXvS_ZshNHLgH",
@@ -926,6 +971,10 @@
       "videoStatus": "OK (H.264 (AVC) • MKV)",
       "durationStatus": "OK (103 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (PT-BR 90s + Fallback AAC EN 100%)",
+      "classifications": [],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -994,7 +1043,7 @@
           "estimatedSizeMB": 37
         }
       ],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "17CjmCYWUpjB8XlwobdKI7fCTE8Va-wpq",
@@ -1018,6 +1067,10 @@
       "videoStatus": "OK (H.264 (AVC) • MKV)",
       "durationStatus": "OK (142 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (HLS AAC-LC 100% + Watchdog)",
+      "classifications": [],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -1079,7 +1132,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "1FxU_dp2EAkrYdvg1pBXqb-kILHoUnQ5Z",
@@ -1103,6 +1156,10 @@
       "videoStatus": "OK (H.264 (AVC) • MKV)",
       "durationStatus": "OK (101 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (Nativo 100%)",
+      "classifications": [],
       "previewStatus": "Atenção (Regenerar sprite)",
       "previewValidation": {
         "valid": false,
@@ -1164,7 +1221,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "1TkM-Ch8w6lBDyc3DdJL1rZmdLyBwBd3e",
@@ -1188,6 +1245,10 @@
       "videoStatus": "OK (H.264 (AVC) • MP4)",
       "durationStatus": "OK (97 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (HLS AAC-LC 100% + Watchdog)",
+      "classifications": [],
       "previewStatus": "Atenção (Regenerar sprite)",
       "previewValidation": {
         "valid": false,
@@ -1249,7 +1310,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "1WVL9lFYRRomMsvAibEukp1jrj7VX6CHm",
@@ -1273,6 +1334,10 @@
       "videoStatus": "OK (H.264 (AVC) • MP4)",
       "durationStatus": "OK (85 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (Nativo 100%)",
+      "classifications": [],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -1334,7 +1399,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "1RFhTNE1ygeKhGa8w5ysN3Vo6UexRXYnn",
@@ -1358,6 +1423,10 @@
       "videoStatus": "OK (H.264 (AVC) • MP4)",
       "durationStatus": "OK (98 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (Nativo 100%)",
+      "classifications": [],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -1419,7 +1488,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "19pYQK72iWgHojbZeAJ5cjfmexFoyu4DN",
@@ -1443,6 +1512,12 @@
       "videoStatus": "Atenção (AVI com compat.mp4 parcial de 90s)",
       "durationStatus": "OK (75 min)",
       "seekStatus": "Limitado a 90s (compat.mp4 parcial)",
+      "seekAudioOk": false,
+      "seekAudioFailure": true,
+      "seekAudioStatus": "Falha de áudio após seek",
+      "classifications": [
+        "Falha de áudio após seek"
+      ],
       "previewStatus": "Atenção (Regenerar sprite)",
       "previewValidation": {
         "valid": false,
@@ -1510,7 +1585,7 @@
           "estimatedSizeMB": 380
         }
       ],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "1WMuYuKP2UCWOrIdeN8twMuBD6DxRC5Y2",
@@ -1534,6 +1609,10 @@
       "videoStatus": "OK (H.264 (AVC) • MP4)",
       "durationStatus": "OK (80 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (Nativo 100%)",
+      "classifications": [],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -1595,7 +1674,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "1vlQOZLfXBkACbwSg4N1x68yzfKZXA8X_",
@@ -1619,6 +1698,12 @@
       "videoStatus": "OK (H.264 (AVC) • MKV)",
       "durationStatus": "OK (111 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": false,
+      "seekAudioFailure": true,
+      "seekAudioStatus": "Falha de áudio após seek",
+      "classifications": [
+        "Falha de áudio após seek"
+      ],
       "previewStatus": "Atenção (Regenerar sprite)",
       "previewValidation": {
         "valid": false,
@@ -1687,7 +1772,7 @@
           "estimatedSizeMB": 40
         }
       ],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "1R9PXGjplmt9f2kCQsQv1DzPpZJe7i3BT",
@@ -1711,6 +1796,12 @@
       "videoStatus": "OK (H.264 (AVC) • MKV)",
       "durationStatus": "OK (109 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": false,
+      "seekAudioFailure": true,
+      "seekAudioStatus": "Falha de áudio após seek",
+      "classifications": [
+        "Falha de áudio após seek"
+      ],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -1779,7 +1870,7 @@
           "estimatedSizeMB": 39
         }
       ],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "11PUCi0OoEV2hsP5iZW3E-0IPt5bKL6Ka",
@@ -1804,6 +1895,10 @@
       "videoStatus": "OK (H.264 (AVC) • MKV)",
       "durationStatus": "OK (140 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (PT-BR 90s + Fallback AAC EN 100%)",
+      "classifications": [],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -1872,7 +1967,7 @@
           "estimatedSizeMB": 50
         }
       ],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "1sOZ4eAXNWvLH8xy76Y5PZqSvcYm9APAk",
@@ -1896,6 +1991,10 @@
       "videoStatus": "OK (H.264 (AVC) • MP4)",
       "durationStatus": "OK (124 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (Nativo 100%)",
+      "classifications": [],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -1957,7 +2056,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "10DYzJO7xYqUwVqyaXGtB7mtmDUf_4TlQ",
@@ -1981,6 +2080,10 @@
       "videoStatus": "OK (H.264 (AVC) • MKV)",
       "durationStatus": "OK (85 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (Nativo 100%)",
+      "classifications": [],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -2042,7 +2145,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "1XOa5GObpQn2urVO8EeTl2o7omZCTpwXN",
@@ -2066,6 +2169,10 @@
       "videoStatus": "OK (H.264 (AVC) • MKV)",
       "durationStatus": "OK (148 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (HLS AAC-LC 100% + Watchdog)",
+      "classifications": [],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -2127,7 +2234,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.212Z"
     },
     {
       "fileId": "1UPS01K81aZYh6sofmAUkwBjFYN7D09RH",
@@ -2151,6 +2258,10 @@
       "videoStatus": "OK (H.264 (AVC) • MKV)",
       "durationStatus": "OK (105 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (Nativo 100%)",
+      "classifications": [],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -2212,7 +2323,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.213Z"
     },
     {
       "fileId": "1iZOHBAZExihvaMAlTSkcqsxYZRqkqULV",
@@ -2236,6 +2347,10 @@
       "videoStatus": "OK (VP9 • WEBM)",
       "durationStatus": "OK (60 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (Nativo 100%)",
+      "classifications": [],
       "previewStatus": "Atenção (Regenerar sprite)",
       "previewValidation": {
         "valid": false,
@@ -2297,7 +2412,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.213Z"
     },
     {
       "fileId": "1yZDOGrt0uDuxJMV49tKtWZLp08WPMmm6",
@@ -2321,6 +2436,10 @@
       "videoStatus": "OK (VP9 • WEBM)",
       "durationStatus": "OK (61 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (Nativo 100%)",
+      "classifications": [],
       "previewStatus": "Atenção (Regenerar sprite)",
       "previewValidation": {
         "valid": false,
@@ -2382,7 +2501,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.213Z"
     },
     {
       "fileId": "1JtQCKY79dzXi4VnicZp-3w3i_j7lKaJP",
@@ -2406,6 +2525,10 @@
       "videoStatus": "OK (VP9 • WEBM)",
       "durationStatus": "OK (61 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (Nativo 100%)",
+      "classifications": [],
       "previewStatus": "Atenção (Regenerar sprite)",
       "previewValidation": {
         "valid": false,
@@ -2467,7 +2590,7 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.213Z"
     },
     {
       "fileId": "1ITsZwQ8Bmk35OQRtdpWSz8bKjk-w_Krr",
@@ -2491,6 +2614,10 @@
       "videoStatus": "OK (VP9 • WEBM)",
       "durationStatus": "OK (61 min)",
       "seekStatus": "OK (HTTP 206 Range)",
+      "seekAudioOk": true,
+      "seekAudioFailure": false,
+      "seekAudioStatus": "OK (Nativo 100%)",
+      "classifications": [],
       "previewStatus": "OK (4 quadros + VTT)",
       "previewValidation": {
         "valid": true,
@@ -2552,11 +2679,11 @@
       "overallStatus": "Aprovado",
       "autoFixableIssues": [],
       "controlledFixProposals": [],
-      "auditedAt": "2026-11-20T21:55:28.911Z"
+      "auditedAt": "2026-11-21T19:11:00.213Z"
     }
   ],
   "safeFixesApplied": {
     "fixedCatalogDurationCount": 0,
-    "fixedVttCount": 29
+    "fixedVttCount": 0
   }
 }

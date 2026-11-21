@@ -558,6 +558,8 @@
   const seekPreviewPlaceholder = document.getElementById('seekPreviewPlaceholder');
   const seekPreviewStatusText = document.getElementById('seekPreviewStatusText');
   const seekPreviewTime = document.getElementById('seekPreviewTime');
+  const nativeBufferBar = document.getElementById('nativeBufferBar');
+  const nativeProgressFill = document.getElementById('nativeProgressFill');
   const nativeSeekBar = document.getElementById('nativeSeekBar');
   const nativePlayPauseBtn = document.getElementById('nativePlayPauseBtn');
   const nativeRewindBtn = document.getElementById('nativeRewindBtn');
@@ -871,6 +873,9 @@
   }
 
   function switchMainView(view) {
+    if (typeof stopActiveCardHoverPreview === 'function') {
+      stopActiveCardHoverPreview();
+    }
     if (view === 'cinema') {
       streamingHomeView.classList.add('hidden');
       cinemaRoomView.classList.remove('hidden');
@@ -1300,7 +1305,7 @@
       rows.push({
         id: 'recent_drive',
         title: '☁️ Adicionados Recentemente no Seu Google Drive',
-        style: 'top10',
+        style: 'standard',
         items: filtered.slice(0, 10)
       });
     }
@@ -1378,10 +1383,145 @@
     renderCatalogFromMoviesList(allDriveMovies, category, query);
   }
 
+  // ==========================================
+  // STREAMING 3.0 — CONTROLADOR DE PRÉVIA REAL DE CENAS NO HOVER DOS CARDS
+  // • Delay intencional (380ms), máximo 1 card ativo por vez, zero áudio, zero download do filme inteiro
+  // • Usa exclusivamente quadros reais extraídos (/media_cache/<fileId>/sprite.jpg)
+  // • Para automaticamente fora da viewport (IntersectionObserver) e respeita prefers-reduced-motion / saveData
+  // ==========================================
+  const CARD_HOVER_DELAY_MS = 380;
+  const CARD_SCENE_STEP_MS = 1450;
+  const cardSpriteCache = new Map(); // fileId -> 'loading' | 'error' | url
+  let cardHoverIntentTimer = null;
+  let cardSceneCycleTimer = null;
+  let activePreviewCardEl = null;
+  let hoveredCardEl = null;
+
+  function isReducedMotionPreferred() {
+    try {
+      return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isSaveDataEnabled() {
+    try {
+      return Boolean(navigator.connection && navigator.connection.saveData);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function stopActiveCardHoverPreview(specificCard = null) {
+    if (cardHoverIntentTimer) {
+      clearTimeout(cardHoverIntentTimer);
+      cardHoverIntentTimer = null;
+    }
+    if (specificCard && activePreviewCardEl && activePreviewCardEl !== specificCard) {
+      return;
+    }
+    if (cardSceneCycleTimer) {
+      clearInterval(cardSceneCycleTimer);
+      cardSceneCycleTimer = null;
+    }
+    if (activePreviewCardEl) {
+      activePreviewCardEl.classList.remove('preview-active');
+      const layer = activePreviewCardEl.querySelector('.card-scene-preview');
+      if (layer) {
+        layer.classList.remove('visible');
+        layer.dataset.sceneFrame = '0';
+      }
+      activePreviewCardEl = null;
+    }
+  }
+
+  const cardPreviewIntersectionObserver =
+    typeof IntersectionObserver !== 'undefined'
+      ? new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              if (!entry.isIntersecting && entry.target === activePreviewCardEl) {
+                stopActiveCardHoverPreview(entry.target);
+              }
+            }
+          },
+          { threshold: 0.15 }
+        )
+      : null;
+
+  function activateCardScenePreview(card) {
+    if (!card || !card.isConnected) return;
+    if (cinemaRoomView && !cinemaRoomView.classList.contains('hidden')) return;
+    stopActiveCardHoverPreview();
+    if (isSaveDataEnabled()) return;
+
+    const fileId = card.dataset.fileId || '';
+    const layer = card.querySelector('.card-scene-preview');
+    if (!fileId || !layer) return;
+
+    const spriteUrl = `/media_cache/${encodeURIComponent(fileId)}/sprite.jpg`;
+    const cached = cardSpriteCache.get(fileId);
+    if (cached === 'error') return;
+
+    const startSceneCycle = (resolvedUrl) => {
+      const stillFocusedOrHovered =
+        card === hoveredCardEl || card.matches(':hover') || card.matches(':focus-within');
+      if (!stillFocusedOrHovered) return;
+      if (cinemaRoomView && !cinemaRoomView.classList.contains('hidden')) return;
+      activePreviewCardEl = card;
+      const positions = ['0% 0%', '100% 0%', '0% 100%', '100% 100%'];
+      let frameIdx = 0;
+
+      layer.style.backgroundImage = `url('${resolvedUrl}')`;
+      layer.style.backgroundPosition = positions[0];
+      layer.dataset.sceneFrame = '0';
+      layer.classList.add('visible');
+      card.classList.add('preview-active');
+
+      // Respeita prefers-reduced-motion exibindo quadro real estático sem alternância/animação contínua
+      if (isReducedMotionPreferred()) {
+        return;
+      }
+
+      cardSceneCycleTimer = setInterval(() => {
+        if (!card.isConnected || activePreviewCardEl !== card) {
+          stopActiveCardHoverPreview(card);
+          return;
+        }
+        frameIdx = (frameIdx + 1) % positions.length;
+        layer.style.backgroundPosition = positions[frameIdx];
+        layer.dataset.sceneFrame = String(frameIdx);
+      }, CARD_SCENE_STEP_MS);
+    };
+
+    if (cached && cached !== 'loading') {
+      startSceneCycle(cached);
+      return;
+    }
+
+    cardSpriteCache.set(fileId, 'loading');
+    const probeImg = new Image();
+    probeImg.decoding = 'async';
+    probeImg.onload = () => {
+      if (probeImg.naturalWidth > 0 && probeImg.naturalHeight > 0) {
+        cardSpriteCache.set(fileId, spriteUrl);
+        startSceneCycle(spriteUrl);
+      } else {
+        cardSpriteCache.set(fileId, 'error');
+      }
+    };
+    probeImg.onerror = () => {
+      cardSpriteCache.set(fileId, 'error');
+    };
+    probeImg.src = spriteUrl;
+  }
+
   function createPosterCardHtml(item) {
+    const fileId = item.driveFileId || extractDriveFileId(item.rawUrl || item.streamUrl || '') || '';
     const frameFallback =
       item.posterFallbackUrl ||
-      (item.driveFileId ? `/media_cache/${encodeURIComponent(item.driveFileId)}/poster_fallback.jpg` : '');
+      (fileId ? `/media_cache/${encodeURIComponent(fileId)}/poster_fallback.jpg` : '');
     const fallbackPoster =
       frameFallback || `https://placehold.co/500x750/151828/f5c518?text=${encodeURIComponent(item.title || 'Filme')}`;
     const posterSrc =
@@ -1391,12 +1531,22 @@
       ? `<span class="stream-card-rating">⭐ ${escapeHtml(String(item.rating))}</span>`
       : '';
     return `
-      <div class="stream-card" data-id="${escapeHtml(item.id)}" tabindex="0" role="button" aria-label="${escapeHtml(item.title)} (${escapeHtml(item.year || 'HD')})">
+      <article class="stream-card" data-id="${escapeHtml(item.id)}" data-file-id="${escapeHtml(fileId)}" tabindex="0" role="button" aria-label="${escapeHtml(item.title)} (${escapeHtml(item.year || 'HD')})">
         <div class="stream-card-poster">
           <img src="${escapeHtml(posterSrc)}" alt="${escapeHtml(item.title)}" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='${escapeHtml(fallbackPoster)}';" />
+          <div class="card-scene-preview" role="presentation" data-scene-frame="0">
+            <span class="card-preview-badge">CENA REAL</span>
+          </div>
           ${ratingBadgeHtml}
           <div class="stream-card-hover">
-            <div class="hover-play-pill">▶ Assistir na Sala</div>
+            <div class="card-hover-meta">
+              <div class="card-hover-title">${escapeHtml(item.title)}</div>
+              <div class="card-hover-sub">${escapeHtml(item.year || 'HD')} • ${escapeHtml(item.category || 'Filme')}</div>
+            </div>
+            <div class="card-hover-actions">
+              <button type="button" class="card-quick-play-btn" data-action="play" aria-label="Assistir ${escapeHtml(item.title)} agora">▶ Assistir</button>
+              <button type="button" class="card-quick-info-btn" data-action="details" aria-label="Detalhes de ${escapeHtml(item.title)}">Detalhes</button>
+            </div>
           </div>
         </div>
         <div class="stream-card-info">
@@ -1405,19 +1555,73 @@
       item.category || 'Filme'
     )}</div>
         </div>
-      </div>
+      </article>
     `;
   }
 
   function bindPosterCardClicks(container) {
     container.querySelectorAll('.stream-card').forEach((card) => {
+      if (cardPreviewIntersectionObserver) {
+        cardPreviewIntersectionObserver.observe(card);
+      }
+
+      const scheduleHoverPreview = () => {
+        hoveredCardEl = card;
+        if (cardHoverIntentTimer) clearTimeout(cardHoverIntentTimer);
+        cardHoverIntentTimer = setTimeout(() => {
+          activateCardScenePreview(card);
+        }, CARD_HOVER_DELAY_MS);
+      };
+
+      const cancelHoverPreview = () => {
+        if (hoveredCardEl === card) hoveredCardEl = null;
+        if (cardHoverIntentTimer) {
+          clearTimeout(cardHoverIntentTimer);
+          cardHoverIntentTimer = null;
+        }
+        stopActiveCardHoverPreview(card);
+      };
+
+      card.addEventListener('mouseenter', scheduleHoverPreview);
+      card.addEventListener('pointerenter', scheduleHoverPreview);
+      card.addEventListener('mouseleave', cancelHoverPreview);
+      card.addEventListener('pointerleave', cancelHoverPreview);
+      card.addEventListener('focusin', scheduleHoverPreview);
+      card.addEventListener('focusout', (e) => {
+        if (!card.contains(e.relatedTarget)) {
+          cancelHoverPreview();
+        }
+      });
+
+      const playBtn = card.querySelector('.card-quick-play-btn');
+      if (playBtn) {
+        playBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          stopActiveCardHoverPreview();
+          const found = allDriveMovies.find((m) => m.id === card.dataset.id);
+          if (found) projectDriveMovieToRoom(found);
+        });
+      }
+
+      const infoBtn = card.querySelector('.card-quick-info-btn');
+      if (infoBtn) {
+        infoBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          stopActiveCardHoverPreview();
+          const found = allDriveMovies.find((m) => m.id === card.dataset.id);
+          if (found) openMovieDetailModal(found);
+        });
+      }
+
       const activateCard = (e) => {
         e.stopPropagation();
+        stopActiveCardHoverPreview();
         const found = allDriveMovies.find((m) => m.id === card.dataset.id);
         if (found) openMovieDetailModal(found);
       };
       card.addEventListener('click', activateCard);
       card.addEventListener('keydown', (e) => {
+        if (e.target !== card) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           activateCard(e);
@@ -1427,6 +1631,7 @@
   }
 
   function renderStreamingRows(rows) {
+    stopActiveCardHoverPreview();
     if (!rows || rows.length === 0) {
       streamingRowsContainer.innerHTML = `
         <div style="text-align:center; padding: 3rem 1rem; background: var(--bg-panel); border-radius: 16px; border: 1px solid var(--border-color);">
@@ -1440,23 +1645,11 @@
       return;
     }
 
+    // STREAMING 3.0: Removida toda numeração visual 1..10, preservando a ordenação dos filmes
     streamingRowsContainer.innerHTML = rows
       .filter((r) => Array.isArray(r.items) && r.items.length > 0)
       .map((row) => {
-        const cardsHtml =
-          row.style === 'top10'
-            ? row.items
-                .slice(0, 10)
-                .map(
-                  (item, idx) => `
-                  <div class="top10-card" data-id="${escapeHtml(item.id)}">
-                    <span class="top10-rank-number">${idx + 1}</span>
-                    ${createPosterCardHtml(item)}
-                  </div>
-                `
-                )
-                .join('')
-            : row.items.map((item) => createPosterCardHtml(item)).join('');
+        const cardsHtml = row.items.map((item) => createPosterCardHtml(item)).join('');
 
         return `
           <div class="catalog-row">
@@ -1602,7 +1795,7 @@
 
       if (healthSummaryBadge) {
         healthSummaryBadge.textContent = as
-          ? `${as.approved || 0}/${as.totalAudited || s.total || 0} Aprovados • ${as.attention || 0} Atenção • ${as.fixAvailable || 0} Correção Disponível • ${as.criticalError || 0} Críticos`
+          ? `${as.approved || 0}/${as.totalAudited || s.total || 0} Aprovados • ${as.attention || 0} Atenção • ${as.seekAudioFailures || 0} Falha pós-seek • ${as.fixAvailable || 0} Correção Disponível`
           : `${s.ready || 0}/${s.total || 0} Prontos • ${s.partial || 0} Parciais • ${s.error || 0} Erros`;
       }
 
@@ -1621,6 +1814,10 @@
           <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
             <div style="color:var(--text-muted);">Correção / Críticos</div>
             <strong style="color:#60a5fa;">${as.fixAvailable || 0}</strong> / <strong style="color:#f87171;">${as.criticalError || 0}</strong>
+          </div>
+          <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
+            <div style="color:var(--text-muted);">Falha de áudio após seek</div>
+            <strong style="color:${(as.seekAudioFailures || 0) > 0 ? '#fb923c' : '#4ade80'};">${as.seekAudioFailures || 0}</strong>
           </div>
           <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
             <div style="color:var(--text-muted);">Fila Idempotente / DLQ</div>
@@ -1643,6 +1840,8 @@
         .map((m) => {
           const aItem = auditByFileId.get(m.driveFileId);
           const statusLabel = (aItem && aItem.overallStatus) || m.overallStatus;
+          const seekAudioLabel = (aItem && aItem.seekAudioStatus) || 'OK';
+          const hasSeekFail = Boolean(aItem && aItem.seekAudioFailure);
           const badgeColor =
             statusLabel === 'Aprovado' || statusLabel === 'Pronto'
               ? '#4ade80'
@@ -1661,6 +1860,7 @@
                 <span>📦 ${escapeHtml((m.container || 'mp4').toUpperCase())} (${m.fileSizeMB || 0} MB)</span>
                 <span>🎞️ ${escapeHtml(m.videoCodec || 'H.264')}</span>
                 <span>🔊 ${escapeHtml((aItem && aItem.audioStatus) || `${m.audioCodec || 'AAC'} [${m.compatibleMode || 'native'}]`)}</span>
+                <span style="${hasSeekFail ? 'color:#fb923c;font-weight:700;' : ''}">⏩ Áudio pós-seek: ${escapeHtml(seekAudioLabel)}</span>
                 <span>⏱️ ${escapeHtml((aItem && aItem.durationStatus) || 'OK')}</span>
                 <span>🖼️ Preview: ${escapeHtml((aItem && aItem.previewStatus) || (m.thumbnailsGenerated ? 'OK' : 'Pendente'))}</span>
               </div>
@@ -2246,13 +2446,18 @@
   let compatSidecarCurrentUrl = '';
   let compatSidecarLastHardSeekAt = 0;
   let compatSidecarWaiting = false;
+  let compatSidecarWaitingSince = 0;
   let compatSidecarRecoveryAttempts = 0;
+  let compatSidecarSeekGen = 0;
+  let compatSidecarPostSeekTimer = null;
+  let compatSidecarFallbackToNative = false;
   let userAudioMuted = false;
   let userAudioVolume = 1;
 
-  // Telemetria estruturada de áudio/vídeo para auditoria em produção e localhost
+  // Telemetria estruturada de áudio/vídeo para auditoria em produção e localhost (Streaming 3.0)
   const cineAudioTelemetry = {
     events: [],
+    seekAudits: [],
     hardSeeks: 0,
     recoveries: 0,
     log(source, type, detail = {}) {
@@ -2265,6 +2470,10 @@
         ...detail
       });
       if (this.events.length > 200) this.events.shift();
+    },
+    recordSeekAudit(entry) {
+      this.seekAudits.push({ ts: Date.now(), ...entry });
+      if (this.seekAudits.length > 50) this.seekAudits.shift();
     }
   };
   window.__cineAudioTelemetry = cineAudioTelemetry;
@@ -2282,7 +2491,7 @@
     const effectivelyMuted = userAudioMuted || userAudioVolume === 0;
     if (nativeMuteBtn) nativeMuteBtn.textContent = effectivelyMuted ? '🔇' : '🔊';
     if (nativeVolumeBar) nativeVolumeBar.value = String(effectivelyMuted ? 0 : userAudioVolume);
-    if (compatSidecarAudioActive && compatSidecarAudio) {
+    if (compatSidecarAudioActive && compatSidecarAudio && !compatSidecarFallbackToNative) {
       // Muta o <video> internamente para evitar áudio duplo em MKV Dual-Audio (ex.: EN no <video> + PT-BR no <audio>)
       if (!nativeVideo.muted) nativeVideo.muted = true;
       compatSidecarAudio.muted = effectivelyMuted;
@@ -2290,16 +2499,26 @@
     } else {
       nativeVideo.muted = effectivelyMuted;
       nativeVideo.volume = userAudioVolume;
+      if (compatSidecarAudio) {
+        compatSidecarAudio.muted = true;
+      }
     }
   }
 
   function stopCompatSidecarAudio() {
+    compatSidecarSeekGen++;
+    if (compatSidecarPostSeekTimer) {
+      clearTimeout(compatSidecarPostSeekTimer);
+      compatSidecarPostSeekTimer = null;
+    }
     compatSidecarAudioActive = false;
     compatSidecarFileId = '';
     compatSidecarOffsetSec = 0;
     compatSidecarCurrentUrl = '';
     compatSidecarWaiting = false;
+    compatSidecarWaitingSince = 0;
     compatSidecarRecoveryAttempts = 0;
+    compatSidecarFallbackToNative = false;
     destroyCompatSidecarHls();
     if (compatSidecarAudio) {
       try {
@@ -2311,13 +2530,182 @@
     applyAudioMuteAndVolumeUi();
   }
 
+  function isLiveTranscodedSidecarStream() {
+    return Boolean(
+      !compatSidecarHls &&
+        (compatSidecarCurrentUrl.includes('/audio-stream.m4a') ||
+          (compatSidecarAudio && !Number.isFinite(compatSidecarAudio.duration)))
+    );
+  }
+
+  function reloadLiveSidecarAtPosition(seekSec) {
+    if (!compatSidecarAudio || !compatSidecarFileId) return;
+    const clampedSec = Math.max(0, Math.floor(seekSec));
+    compatSidecarOffsetSec = clampedSec;
+    compatSidecarWaiting = false;
+    compatSidecarWaitingSince = 0;
+    compatSidecarLastHardSeekAt = Date.now();
+    const dynUrl = `/api/videos/${encodeURIComponent(compatSidecarFileId)}/audio-stream.m4a?track=${compatSidecarTrackIdx}&start=${clampedSec}`;
+    compatSidecarCurrentUrl = dynUrl;
+    cineAudioTelemetry.hardSeeks++;
+    cineAudioTelemetry.log('sidecar_live', 'reloadAtSeek', { seekSec: clampedSec });
+    compatSidecarAudio.src = dynUrl;
+    compatSidecarAudio.load();
+    if (!nativeVideo.paused && !nativeVideo.ended) {
+      compatSidecarAudio.play().catch(() => {});
+    }
+  }
+
+  function schedulePostSeekAudioVerification(targetVideoTime, retryCount = 0) {
+    if (compatSidecarPostSeekTimer) {
+      clearTimeout(compatSidecarPostSeekTimer);
+      compatSidecarPostSeekTimer = null;
+    }
+    const gen = ++compatSidecarSeekGen;
+    compatSidecarPostSeekTimer = setTimeout(() => {
+      if (gen !== compatSidecarSeekGen) return;
+      if (!nativeVideo || nativeVideo.paused || nativeVideo.ended) return;
+
+      const vTime = Number(nativeVideo.currentTime || 0);
+      const aTime = Number((compatSidecarAudio && compatSidecarAudio.currentTime) || 0);
+      const effectiveAudioTime = compatSidecarOffsetSec + aTime;
+
+      if (!compatSidecarAudioActive || compatSidecarFallbackToNative) {
+        // Verifica integridade do áudio nativo após seek
+        const nativeOk = !nativeVideo.paused && (userAudioMuted || !nativeVideo.muted);
+        cineAudioTelemetry.recordSeekAudit({
+          targetSec: Number(targetVideoTime.toFixed(2)),
+          videoTime: Number(vTime.toFixed(2)),
+          audioTime: Number(vTime.toFixed(2)),
+          mode: compatSidecarFallbackToNative ? 'dual_native_aac_fallback' : 'native',
+          recovered: false,
+          ok: nativeOk
+        });
+        return;
+      }
+
+      const drift = Math.abs(vTime - effectiveAudioTime);
+      const needsRecovery =
+        compatSidecarAudio.paused ||
+        compatSidecarAudio.readyState < 2 ||
+        (Number.isFinite(drift) && drift > 1.25);
+
+      if (!needsRecovery) {
+        cineAudioTelemetry.recordSeekAudit({
+          targetSec: Number(targetVideoTime.toFixed(2)),
+          videoTime: Number(vTime.toFixed(2)),
+          audioTime: Number(effectiveAudioTime.toFixed(2)),
+          mode: compatSidecarHls ? 'sidecar_hls' : 'sidecar_m4a',
+          recovered: retryCount > 0,
+          ok: true
+        });
+        return;
+      }
+
+      if (retryCount >= 3) {
+        cineAudioTelemetry.log('sidecar', 'postSeekRecoveryExhausted', {
+          vTime: Number(vTime.toFixed(2)),
+          aTime: Number(effectiveAudioTime.toFixed(2)),
+          paused: compatSidecarAudio.paused,
+          readyState: compatSidecarAudio.readyState
+        });
+        cineAudioTelemetry.recordSeekAudit({
+          targetSec: Number(targetVideoTime.toFixed(2)),
+          videoTime: Number(vTime.toFixed(2)),
+          audioTime: Number(effectiveAudioTime.toFixed(2)),
+          mode: compatSidecarHls ? 'sidecar_hls' : 'sidecar_m4a',
+          recovered: false,
+          ok: false
+        });
+        return;
+      }
+
+      // Recuperação controlada sem alterar volume do usuário e sem recarregar o vídeo
+      compatSidecarWaiting = false;
+      compatSidecarWaitingSince = 0;
+      compatSidecarRecoveryAttempts++;
+      cineAudioTelemetry.recoveries++;
+      cineAudioTelemetry.log('sidecar', 'postSeekWatchdogRecover', {
+        retryCount: retryCount + 1,
+        vTime: Number(vTime.toFixed(2)),
+        aTime: Number(effectiveAudioTime.toFixed(2)),
+        paused: compatSidecarAudio.paused,
+        readyState: compatSidecarAudio.readyState
+      });
+
+      const targetAudioTime = Math.max(0, vTime - compatSidecarOffsetSec);
+      if (isLiveTranscodedSidecarStream() && drift > 2.5) {
+        reloadLiveSidecarAtPosition(vTime);
+      } else {
+        try {
+          if (compatSidecarHls) {
+            if (retryCount === 1) {
+              compatSidecarHls.recoverMediaError();
+            }
+            compatSidecarHls.startLoad(targetAudioTime);
+          }
+          if (compatSidecarAudio.readyState >= 1) {
+            compatSidecarAudio.currentTime = targetAudioTime;
+          }
+          applyAudioMuteAndVolumeUi();
+          compatSidecarAudio.play().catch(() => {});
+        } catch (_) {}
+      }
+
+      schedulePostSeekAudioVerification(vTime, retryCount + 1);
+    }, retryCount === 0 ? 1200 : 1500);
+  }
+
   function syncCompatSidecarAudio(forceSeek = false) {
     if (!compatSidecarAudioActive || !compatSidecarAudio) return;
-    applyAudioMuteAndVolumeUi();
 
     const baseRate = nativeVideo.playbackRate || 1;
     const videoTime = nativeVideo.currentTime || 0;
     const targetAudioTime = Math.max(0, videoTime - compatSidecarOffsetSec);
+    const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    const isLiveStream = isLiveTranscodedSidecarStream();
+    const maxDur = Number.isFinite(compatSidecarAudio.duration) ? compatSidecarAudio.duration : 0;
+
+    // STREAMING 3.0 (BUG #4): Em MKV Dual-Audio em produção (sidecar PT-BR de 90s + faixa EN AAC 100% nativa),
+    // se avançar além do limite do sidecar estático, comuta suavemente para a faixa AAC nativa 100% em vez de silenciar!
+    const isDualWithNativeFallback = Boolean(currentDiagnostics && currentDiagnostics.isEbmlRemappableDual);
+    if (!compatSidecarHls && !isLiveStream && maxDur > 5) {
+      if (targetAudioTime >= maxDur - 0.5) {
+        if (isLocalhost) {
+          if (Date.now() - compatSidecarLastHardSeekAt > 800) {
+            reloadLiveSidecarAtPosition(videoTime);
+          }
+          return;
+        }
+        if (isDualWithNativeFallback) {
+          if (!compatSidecarFallbackToNative) {
+            compatSidecarFallbackToNative = true;
+            cineAudioTelemetry.log('sidecar', 'fallback_native_aac', {
+              videoTime: Number(videoTime.toFixed(2)),
+              maxDur: Number(maxDur.toFixed(2))
+            });
+          }
+          if (!compatSidecarAudio.paused) {
+            try {
+              compatSidecarAudio.pause();
+            } catch (_) {}
+          }
+          applyAudioMuteAndVolumeUi();
+          return;
+        }
+        if (!compatSidecarAudio.paused) compatSidecarAudio.pause();
+        applyAudioMuteAndVolumeUi();
+        return;
+      } else if (compatSidecarFallbackToNative && targetAudioTime < maxDur - 1.0) {
+        // Usuário voltou para dentro da faixa PT-BR: reativa sidecar suavemente
+        compatSidecarFallbackToNative = false;
+        cineAudioTelemetry.log('sidecar', 'restore_sidecar_from_native', {
+          videoTime: Number(videoTime.toFixed(2))
+        });
+      }
+    }
+
+    applyAudioMuteAndVolumeUi();
 
     if (nativeVideo.paused || nativeVideo.ended || nativeVideo.readyState < 2) {
       compatSidecarAudio.playbackRate = baseRate;
@@ -2326,11 +2714,16 @@
           compatSidecarAudio.pause();
         } catch (_) {}
       }
-      if (forceSeek && Number.isFinite(targetAudioTime) && compatSidecarAudio.readyState >= 1) {
-        const maxDur = Number.isFinite(compatSidecarAudio.duration) ? compatSidecarAudio.duration : Infinity;
-        if (targetAudioTime < maxDur) {
+      if (forceSeek && Number.isFinite(targetAudioTime) && !isLiveStream) {
+        const limitDur = Number.isFinite(compatSidecarAudio.duration) ? compatSidecarAudio.duration : Infinity;
+        if (targetAudioTime < limitDur) {
           try {
-            compatSidecarAudio.currentTime = targetAudioTime;
+            if (compatSidecarAudio.readyState >= 1) {
+              compatSidecarAudio.currentTime = targetAudioTime;
+            }
+            if (compatSidecarHls && compatSidecarAudio.readyState < 3) {
+              compatSidecarHls.startLoad(targetAudioTime);
+            }
             compatSidecarLastHardSeekAt = Date.now();
           } catch (_) {}
         }
@@ -2338,45 +2731,45 @@
       return;
     }
 
-    // Se o sidecar estático for menor que a posição atual (ex.: arquivo truncado antigo) e estivermos no localhost,
-    // comuta dinamicamente para /api/videos/:id/audio-stream.m4a?start=<sec> (FFmpeg completo)
-    const maxDur = Number.isFinite(compatSidecarAudio.duration) ? compatSidecarAudio.duration : 0;
-    if (
-      !compatSidecarHls &&
-      maxDur > 5 &&
-      targetAudioTime >= maxDur - 0.5 &&
-      window.location.hostname === 'localhost'
-    ) {
-      const seekSec = Math.floor(videoTime);
-      compatSidecarOffsetSec = seekSec;
-      const dynUrl = `/api/videos/${encodeURIComponent(compatSidecarFileId)}/audio-stream.m4a?track=${compatSidecarTrackIdx}&start=${seekSec}`;
-      compatSidecarCurrentUrl = dynUrl;
-      compatSidecarAudio.src = dynUrl;
-      compatSidecarAudio.load();
-      compatSidecarAudio.play().catch(() => {});
+    // STREAMING 3.0 (BUG #3): Para stream FFmpeg ao vivo no localhost (/audio-stream.m4a),
+    // duration é Infinity — seek exige recarregar a URL com ?start=<seg>
+    if (isLiveStream) {
+      const audioTime = compatSidecarAudio.currentTime || 0;
+      const liveDrift = Math.abs(targetAudioTime - audioTime);
+      const now = Date.now();
+      if ((forceSeek && liveDrift > 1.5 && now - compatSidecarLastHardSeekAt > 600) || (liveDrift > 3.5 && now - compatSidecarLastHardSeekAt > 1800)) {
+        reloadLiveSidecarAtPosition(videoTime);
+        return;
+      }
+      if (compatSidecarAudio.paused) {
+        compatSidecarAudio.play().catch(() => {});
+      }
       return;
     }
 
-    if (maxDur > 0 && targetAudioTime >= maxDur && !compatSidecarHls) {
-      if (!compatSidecarAudio.paused) compatSidecarAudio.pause();
-      return;
+    // STREAMING 3.0 (BUG #1): Nunca deixar compatSidecarWaiting travar permanentemente!
+    // Auto-libera se o buffer já avançou (readyState >= 2) ou após 1500ms em espera.
+    if (compatSidecarWaiting && (compatSidecarAudio.readyState >= 2 || Date.now() - compatSidecarWaitingSince > 1500)) {
+      compatSidecarWaiting = false;
+      compatSidecarWaitingSince = 0;
     }
 
-    // Evita hard-seek enquanto o elemento <audio> está fazendo buffering (evita loops de corte!)
-    if (!forceSeek && compatSidecarWaiting) {
-      return;
-    }
+    const skipDriftCorrection = !forceSeek && compatSidecarWaiting;
 
-    if (compatSidecarAudio.readyState >= 1) {
+    if (!skipDriftCorrection && compatSidecarAudio.readyState >= 1) {
       const audioTime = compatSidecarAudio.currentTime || 0;
       const drift = targetAudioTime - audioTime; // > 0: áudio atrasado; < 0: áudio adiantado
       const absDrift = Math.abs(drift);
       const now = Date.now();
 
-      if (forceSeek || (absDrift > 0.5 && now - compatSidecarLastHardSeekAt > 1500)) {
+      if (forceSeek || (absDrift > 0.5 && now - compatSidecarLastHardSeekAt > 1200)) {
         try {
           compatSidecarAudio.playbackRate = baseRate;
           compatSidecarAudio.currentTime = targetAudioTime;
+          // STREAMING 3.0 (BUG #2): Força o hls.js a buscar imediatamente o segmento da nova posição após seek
+          if (compatSidecarHls && compatSidecarAudio.readyState < 3) {
+            compatSidecarHls.startLoad(targetAudioTime);
+          }
           compatSidecarLastHardSeekAt = now;
           cineAudioTelemetry.hardSeeks++;
           cineAudioTelemetry.log('sidecar', 'hardSeek', { drift: Number(drift.toFixed(3)), forceSeek });
@@ -2388,8 +2781,13 @@
       } else if (compatSidecarAudio.playbackRate !== baseRate) {
         compatSidecarAudio.playbackRate = baseRate;
       }
+    } else if (forceSeek && compatSidecarHls) {
+      try {
+        compatSidecarHls.startLoad(targetAudioTime);
+      } catch (_) {}
     }
 
+    // Garante retomada do áudio mesmo se um evento `waiting` anterior ocorreu durante pausa no seek
     if (compatSidecarAudio.paused) {
       compatSidecarAudio.play().catch(() => {});
     }
@@ -2402,7 +2800,9 @@
     destroyCompatSidecarHls();
     compatSidecarCurrentUrl = targetUrl;
     compatSidecarWaiting = false;
+    compatSidecarWaitingSince = 0;
     compatSidecarRecoveryAttempts = 0;
+    compatSidecarFallbackToNative = false;
 
     const isHls = targetUrl.includes('.m3u8');
     if (isHls && window.Hls && window.Hls.isSupported()) {
@@ -2428,7 +2828,7 @@
         compatSidecarRecoveryAttempts++;
         cineAudioTelemetry.recoveries++;
         if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
-          hls.startLoad();
+          hls.startLoad(Math.max(0, nativeVideo.currentTime || 0));
         } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
           hls.recoverMediaError();
         }
@@ -2442,6 +2842,7 @@
   if (compatSidecarAudio) {
     compatSidecarAudio.addEventListener('waiting', () => {
       compatSidecarWaiting = true;
+      compatSidecarWaitingSince = Date.now();
       cineAudioTelemetry.log('sidecar', 'waiting');
     });
     compatSidecarAudio.addEventListener('stalled', () => {
@@ -2450,18 +2851,24 @@
         compatSidecarRecoveryAttempts++;
         cineAudioTelemetry.recoveries++;
         try {
-          compatSidecarHls.startLoad();
+          compatSidecarHls.startLoad(Math.max(0, nativeVideo.currentTime || 0));
         } catch (_) {}
       }
     });
-    compatSidecarAudio.addEventListener('canplay', () => {
+    const resumeSidecarIfVideoPlaying = () => {
       compatSidecarWaiting = false;
-      if (compatSidecarAudioActive && !nativeVideo.paused && compatSidecarAudio.paused) {
+      compatSidecarWaitingSince = 0;
+      if (compatSidecarAudioActive && !compatSidecarFallbackToNative && !nativeVideo.paused && !nativeVideo.ended && compatSidecarAudio.paused) {
         compatSidecarAudio.play().catch(() => {});
       }
-    });
+    };
+    compatSidecarAudio.addEventListener('loadeddata', resumeSidecarIfVideoPlaying);
+    compatSidecarAudio.addEventListener('canplay', resumeSidecarIfVideoPlaying);
+    compatSidecarAudio.addEventListener('canplaythrough', resumeSidecarIfVideoPlaying);
+    compatSidecarAudio.addEventListener('seeked', resumeSidecarIfVideoPlaying);
     compatSidecarAudio.addEventListener('playing', () => {
       compatSidecarWaiting = false;
+      compatSidecarWaitingSince = 0;
       cineAudioTelemetry.log('sidecar', 'playing');
     });
     compatSidecarAudio.addEventListener('error', () => {
@@ -3123,9 +3530,31 @@
 
     const cur = nativeVideo.currentTime || 0;
     const dur = getEffectiveDuration();
+    let playedPct = 0;
+    let bufferedPct = 0;
     if (dur > 0) {
-      nativeSeekBar.value = String(Math.min(100, Math.max(0, (cur / dur) * 100)));
+      playedPct = Math.min(100, Math.max(0, (cur / dur) * 100));
+      nativeSeekBar.value = String(playedPct);
+      try {
+        const buf = nativeVideo.buffered;
+        if (buf && buf.length > 0) {
+          let bufEnd = 0;
+          for (let i = 0; i < buf.length; i++) {
+            const s = buf.start(i);
+            const e = buf.end(i);
+            if (cur >= s - 1 && cur <= e + 1) {
+              bufEnd = Math.max(bufEnd, e);
+            } else if (e > bufEnd && s <= cur + 15) {
+              bufEnd = Math.max(bufEnd, e);
+            }
+          }
+          if (bufEnd === 0) bufEnd = buf.end(buf.length - 1);
+          bufferedPct = Math.min(100, Math.max(playedPct, (bufEnd / dur) * 100));
+        }
+      } catch (_) {}
     }
+    if (nativeProgressFill) nativeProgressFill.style.width = `${playedPct.toFixed(2)}%`;
+    if (nativeBufferBar) nativeBufferBar.style.width = `${bufferedPct.toFixed(2)}%`;
     nativeTimeLabel.textContent = `${formatSeconds(cur)} / ${formatSeconds(dur)}`;
   }
 
@@ -3410,6 +3839,7 @@
   function hideSeekPreviewTooltip() {
     if (seekPreviewTooltip) {
       seekPreviewTooltip.classList.add('hidden');
+      seekPreviewTooltip.setAttribute('aria-hidden', 'true');
     }
     if (thumbFetchDebounceTimer) {
       clearTimeout(thumbFetchDebounceTimer);
@@ -3555,6 +3985,7 @@
     seekPreviewTooltip.style.left = `${clampedX}px`;
     seekPreviewTime.textContent = formatSeconds(targetSec);
     seekPreviewTooltip.classList.remove('hidden');
+    seekPreviewTooltip.setAttribute('aria-hidden', 'false');
 
     const fileId =
       roomState &&
@@ -3643,6 +4074,7 @@
     updateCustomPlayerUi();
     setPlayerState(nativeVideo.paused ? 'paused' : 'playing');
   });
+  nativeVideo.addEventListener('progress', updateCustomPlayerUi);
   nativeVideo.addEventListener('durationchange', updateCustomPlayerUi);
   nativeVideo.addEventListener('canplay', () => {
     updateCustomPlayerUi();
@@ -3784,6 +4216,7 @@
     setPlayerState(nativeVideo.paused ? 'paused' : 'playing');
     updateCustomPlayerUi();
     syncCompatSidecarAudio(true);
+    schedulePostSeekAudioVerification(nativeVideo.currentTime || 0, 0);
     if (isApplyingRemoteSync || !iCanControl()) return;
     sendRoomAction('playback_command', {
       action: 'seek',

@@ -774,7 +774,7 @@ app.get('/api/drive/catalog', (req, res) => {
     rows.push({
       id: 'recent_drive',
       title: '☁️ Adicionados Recentemente no Seu Google Drive',
-      style: 'top10',
+      style: 'standard',
       items: movies.slice(0, 10)
     });
   }
