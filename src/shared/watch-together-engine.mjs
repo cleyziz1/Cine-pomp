@@ -1,8 +1,9 @@
 // ============================================================================
-// CINE POMPEIA — MOTOR AUTORITATIVO DE SALAS SINCRONIZADAS ("ASSISTIR OUTROS CONTEÚDOS")
-// • Compartilhado entre Localhost (server.js + Socket.IO) e Cloudflare Workers (REST + WebSockets/DO)
-// • Estado autoritativo, versões sequenciais, deduplicação de eventId, controle de permissões,
-//   proteção contra spam/abuso, cálculo de posição esperada e recuperação pós-queda.
+// CINE POMPEIA — MOTOR AUTORITATIVO DE SALAS SINCRONIZADAS (STREAMING 5.0)
+// • Máquina de Estados Consistente: INITIALIZING | READY | PLAYING | PAUSED | BUFFERING | ENDED | CLOSED
+// • Compartilhado entre Localhost (server.js + Socket.IO) e Cloudflare Durable Objects SQLite
+// • Encerramento (close_room) 100% idempotente + proteção contra eventos obsoletos sobrescrevendo PAUSED
+// • Exportação/hidratação de snapshot para persistência transacional em Durable Object SQLite
 // ============================================================================
 
 const ROOM_ID_RE = /^WT-[A-Z0-9]{4,12}$/;
@@ -12,6 +13,16 @@ const MAX_CHAT_MESSAGES = 80;
 const MAX_SEEN_EVENTS = 250;
 const PARTICIPANT_STALE_MS = 45 * 1000;
 const ROOM_IDLE_TTL_MS = 6 * 60 * 60 * 1000; // 6 horas sem atividade
+
+export const SESSION_STATES = Object.freeze({
+  INITIALIZING: 'INITIALIZING',
+  READY: 'READY',
+  PLAYING: 'PLAYING',
+  PAUSED: 'PAUSED',
+  BUFFERING: 'BUFFERING',
+  ENDED: 'ENDED',
+  CLOSED: 'CLOSED'
+});
 
 function randomAlnum(length = 6) {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -30,6 +41,10 @@ function randomAlnum(length = 6) {
 
 function randomSecretToken() {
   return `${randomAlnum(12)}_${randomAlnum(12)}`;
+}
+
+export function generateWatchTogetherRoomId() {
+  return `WT-${randomAlnum(6)}`;
 }
 
 export function sanitizeDisplayName(raw, fallback = 'Convidado') {
@@ -64,7 +79,7 @@ export function normalizeWatchTogetherRoomId(raw) {
 
 /**
  * Calcula a posição temporal esperada de uma sala no instante `nowMs` usando
- * o timestamp autoritativo do servidor.
+ * o timestamp autoritativo do servidor. Quando PAUSED/ENDED/CLOSED, o tempo permanece congelado.
  */
 export function computeExpectedPlaybackPosition(playback, nowMs = Date.now()) {
   if (!playback) return 0;
@@ -115,10 +130,43 @@ export class WatchTogetherManager {
     }
   }
 
+  /**
+   * Exporta um registro completo da sala (incluindo tokens internos) para persistência em Durable Object SQLite.
+   */
+  exportRoomRecord(roomId) {
+    const room = this.rooms.get(normalizeWatchTogetherRoomId(roomId));
+    if (!room) return null;
+    return {
+      ...room,
+      seenEventIds: Array.from(room.seenEventIds),
+      participants: Array.from(room.participants.entries())
+    };
+  }
+
+  /**
+   * Restaura uma sala persistida do Durable Object SQLite para a memória do manager.
+   */
+  importRoomRecord(snapshot) {
+    if (!snapshot || !snapshot.roomId) return null;
+    const restored = {
+      ...snapshot,
+      sessionState:
+        snapshot.sessionState ||
+        (snapshot.closed
+          ? SESSION_STATES.CLOSED
+          : snapshot.playback && snapshot.playback.status === 'playing'
+          ? SESSION_STATES.PLAYING
+          : SESSION_STATES.PAUSED),
+      seenEventIds: new Set(Array.isArray(snapshot.seenEventIds) ? snapshot.seenEventIds : []),
+      participants: new Map(Array.isArray(snapshot.participants) ? snapshot.participants : [])
+    };
+    this.rooms.set(restored.roomId, restored);
+    return restored;
+  }
+
   pruneStaleParticipants(room, now = Date.now()) {
     let changed = false;
     for (const [pid, p] of room.participants.entries()) {
-      // Participantes com WebSocket/Socket ativo são mantidos; REST sem heartbeat após STALE são marcados/removidos
       if (!p.socketConnected && now - p.lastSeenAt > PARTICIPANT_STALE_MS * 2) {
         room.participants.delete(pid);
         changed = true;
@@ -175,9 +223,17 @@ export class WatchTogetherManager {
     return true;
   }
 
-  createRoom({ hostName, hostAvatar, media, maxParticipants, controlMode = 'host_only', clientIp = 'unknown' }) {
+  createRoom({
+    roomId: forcedRoomId,
+    hostName,
+    hostAvatar,
+    media,
+    maxParticipants,
+    controlMode = 'host_only',
+    clientIp = 'unknown'
+  }) {
     this.cleanupIdleRooms();
-    if (!this.checkRateLimit(`create:${clientIp}`, 20, 60 * 1000)) {
+    if (!this.checkRateLimit(`create:${clientIp}`, 25, 60 * 1000)) {
       return { ok: false, status: 429, error: 'Muitas salas criadas em pouco tempo. Aguarde um instante.' };
     }
     if (!media || !media.provider || !media.videoId) {
@@ -185,9 +241,9 @@ export class WatchTogetherManager {
     }
 
     const now = Date.now();
-    let roomId = `WT-${randomAlnum(6)}`;
-    while (this.rooms.has(roomId)) {
-      roomId = `WT-${randomAlnum(6)}`;
+    let roomId = normalizeWatchTogetherRoomId(forcedRoomId) || generateWatchTogetherRoomId();
+    while (!forcedRoomId && this.rooms.has(roomId)) {
+      roomId = generateWatchTogetherRoomId();
     }
 
     const participantId = `p_${randomAlnum(10)}`;
@@ -208,9 +264,12 @@ export class WatchTogetherManager {
       lastActivityAt: now,
       maxParticipants: clampedMax,
       controlMode: validControlMode,
+      sessionState: SESSION_STATES.PAUSED,
       closed: false,
+      closedAt: null,
       version: 1,
       lastEventId: `init_${now}`,
+      lastPauseVersion: 1,
       seenEventIds: new Set(),
       media: {
         provider: media.provider,
@@ -219,10 +278,12 @@ export class WatchTogetherManager {
         contentType: media.contentType || 'video',
         canonicalUrl: media.canonicalUrl,
         embedUrl: media.embedUrl,
+        streamUrl: media.streamUrl || '',
         title: String(media.title || `Vídeo (${media.videoId})`).slice(0, 180),
         author: String(media.author || media.providerLabel || 'Externo').slice(0, 120),
         thumbnailUrl: media.thumbnailUrl || '',
-        durationSec: Number(media.durationSec) || 0
+        durationSec: Number(media.durationSec) || 0,
+        capabilities: media.capabilities || null
       },
       playback: {
         status: 'paused',
@@ -270,17 +331,26 @@ export class WatchTogetherManager {
     return room;
   }
 
-  joinRoom(roomId, { name, avatar, participantId: existingPid, participantToken: existingToken, socketConnected = false }) {
+  joinRoom(
+    roomId,
+    { name, avatar, participantId: existingPid, participantToken: existingToken, socketConnected = false }
+  ) {
     const room = this.getRoom(roomId);
     if (!room) {
-      return { ok: false, status: 404, error: 'Sala não encontrada ou expirada.' };
+      return { ok: false, status: 404, code: 'ROOM_NOT_FOUND', error: 'Sala não encontrada ou expirada.' };
     }
-    if (room.closed) {
-      return { ok: false, status: 410, error: 'Esta sala foi encerrada pelo anfitrião.' };
+    if (room.closed || room.sessionState === SESSION_STATES.CLOSED) {
+      return {
+        ok: false,
+        status: 410,
+        code: 'ROOM_CLOSED',
+        closed: true,
+        error: 'Esta sala foi encerrada pelo anfitrião e o convite foi invalidado.'
+      };
     }
 
     const now = Date.now();
-    // Reentrada / Reconexão autenticada do mesmo participante
+    // Reentrada / Reconexão autenticada do mesmo participante (NUNCA altera o estado PAUSED/PLAYING!)
     if (existingPid && existingToken && room.participants.has(existingPid)) {
       const existing = room.participants.get(existingPid);
       if (existing.token === existingToken) {
@@ -306,6 +376,7 @@ export class WatchTogetherManager {
       return {
         ok: false,
         status: 409,
+        code: 'ROOM_FULL',
         error: `Sala lotada (limite de ${room.maxParticipants} participantes).`
       };
     }
@@ -366,24 +437,39 @@ export class WatchTogetherManager {
   applyCommand(roomId, payload = {}) {
     const room = this.getRoom(roomId);
     if (!room) {
-      return { ok: false, status: 404, error: 'Sala não encontrada.' };
-    }
-    if (room.closed) {
-      return { ok: false, status: 410, error: 'Esta sala já foi encerrada.' };
+      return { ok: false, status: 404, code: 'ROOM_NOT_FOUND', error: 'Sala não encontrada.' };
     }
 
+    const action = String(payload.action || '').trim();
     const participant = this.authenticateParticipant(room, payload.participantId, payload.participantToken);
     if (!participant) {
-      return { ok: false, status: 403, error: 'Participante não autorizado nesta sala.' };
+      return { ok: false, status: 403, code: 'FORBIDDEN', error: 'Participante não autorizado nesta sala.' };
+    }
+
+    // Encerramento idempotente: se o anfitrião enviar close_room novamente numa sala já encerrada, retorna 200 OK
+    if (action === 'close_room' && (room.closed || room.sessionState === SESSION_STATES.CLOSED)) {
+      if (participant.participantId !== room.hostId) {
+        return { ok: false, status: 403, code: 'HOST_ONLY', error: 'Apenas o anfitrião pode encerrar a sala.' };
+      }
+      return {
+        ok: true,
+        status: 200,
+        closed: true,
+        alreadyClosed: true,
+        state: this.serializeRoomState(room)
+      };
+    }
+
+    if (room.closed || room.sessionState === SESSION_STATES.CLOSED) {
+      return { ok: false, status: 410, code: 'ROOM_CLOSED', error: 'Esta sala já foi encerrada.' };
     }
 
     if (!this.checkRateLimit(`cmd:${room.roomId}:${participant.participantId}`, 45, 10 * 1000)) {
-      return { ok: false, status: 429, error: 'Muitos comandos em sequência. Aguarde um segundo.' };
+      return { ok: false, status: 429, code: 'RATE_LIMITED', error: 'Muitos comandos em sequência. Aguarde um segundo.' };
     }
 
     const eventId = payload.eventId ? String(payload.eventId).slice(0, 80) : '';
     if (eventId && !this.recordEventId(room, eventId)) {
-      // Evento duplicado ignorado de forma idempotente
       return {
         ok: true,
         status: 200,
@@ -392,8 +478,23 @@ export class WatchTogetherManager {
       };
     }
 
-    const action = String(payload.action || '').trim();
     const now = Date.now();
+
+    // Proteção contra comandos obsoletos atrasados sobrescrevendo uma pausa recente!
+    const expectedBaseVersion = Number(payload.baseVersion || 0);
+    if (
+      action === 'play' &&
+      expectedBaseVersion > 0 &&
+      room.sessionState === SESSION_STATES.PAUSED &&
+      expectedBaseVersion < (room.lastPauseVersion || 0)
+    ) {
+      return {
+        ok: true,
+        status: 200,
+        staleIgnored: true,
+        state: this.serializeRoomState(room, now)
+      };
+    }
 
     if (action === 'heartbeat') {
       participant.lastSeenAt = now;
@@ -408,7 +509,7 @@ export class WatchTogetherManager {
     // Ações restritas estritamente ao Anfitrião
     if (action === 'set_control_mode' || action === 'close_room') {
       if (participant.participantId !== room.hostId) {
-        return { ok: false, status: 403, error: 'Apenas o anfitrião pode executar esta ação.' };
+        return { ok: false, status: 403, code: 'HOST_ONLY', error: 'Apenas o anfitrião pode executar esta ação.' };
       }
       if (action === 'set_control_mode') {
         room.controlMode = payload.controlMode === 'everyone' ? 'everyone' : 'host_only';
@@ -425,11 +526,19 @@ export class WatchTogetherManager {
         return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
       }
       if (action === 'close_room') {
+        const frozenPos = computeExpectedPlaybackPosition(room.playback, now);
         room.closed = true;
-        room.playback.status = 'paused';
-        room.playback.basePositionSec = computeExpectedPlaybackPosition(room.playback, now);
-        room.playback.serverTimestampMs = now;
+        room.closedAt = now;
+        room.sessionState = SESSION_STATES.CLOSED;
+        room.playback = {
+          ...room.playback,
+          status: 'paused',
+          basePositionSec: frozenPos,
+          serverTimestampMs: now,
+          updatedBy: participant.name
+        };
         room.version += 1;
+        room.lastPauseVersion = room.version;
         room.lastEventId = eventId || `close_${now}`;
         room.lastActivityAt = now;
         this.pushSystemMessage(room, `${participant.name} encerrou a sala.`, now);
@@ -437,11 +546,11 @@ export class WatchTogetherManager {
       }
     }
 
-    // Ações de controle de reprodução / troca de vídeo
     if (!this.canParticipantControl(room, participant)) {
       return {
         ok: false,
         status: 403,
+        code: 'HOST_ONLY',
         error: 'Apenas o anfitrião pode controlar a reprodução nesta sala.'
       };
     }
@@ -461,6 +570,7 @@ export class WatchTogetherManager {
         : room.playback.durationSec || 0;
 
     if (action === 'play') {
+      room.sessionState = SESSION_STATES.PLAYING;
       room.playback = {
         status: 'playing',
         basePositionSec: requestedPos,
@@ -477,6 +587,7 @@ export class WatchTogetherManager {
     }
 
     if (action === 'pause') {
+      room.sessionState = SESSION_STATES.PAUSED;
       room.playback = {
         status: 'paused',
         basePositionSec: requestedPos,
@@ -486,15 +597,43 @@ export class WatchTogetherManager {
         updatedBy: participant.name
       };
       room.version += 1;
+      room.lastPauseVersion = room.version;
       room.lastEventId = eventId || `pause_${now}`;
       room.lastActivityAt = now;
       this.pushSystemMessage(room, `${participant.name} pausou a reprodução.`, now);
       return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
     }
 
-    if (action === 'seek') {
+    if (action === 'ended') {
+      room.sessionState = SESSION_STATES.ENDED;
       room.playback = {
-        status: payload.keepStatus === 'paused' ? 'paused' : payload.keepStatus === 'playing' ? 'playing' : room.playback.status,
+        status: 'paused',
+        basePositionSec: requestedDuration > 0 ? requestedDuration : requestedPos,
+        serverTimestampMs: now,
+        playbackRate: requestedRate,
+        durationSec: requestedDuration,
+        updatedBy: participant.name
+      };
+      room.version += 1;
+      room.lastPauseVersion = room.version;
+      room.lastEventId = eventId || `ended_${now}`;
+      room.lastActivityAt = now;
+      return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
+    }
+
+    if (action === 'seek') {
+      // Seek NUNCA altera PAUSED para PLAYING sozinho! Preserva estritamente o status atual salvo se explicitamente solicitado.
+      const nextStatus =
+        payload.keepStatus === 'paused'
+          ? 'paused'
+          : payload.keepStatus === 'playing'
+          ? 'playing'
+          : room.playback.status === 'playing'
+          ? 'playing'
+          : 'paused';
+      room.sessionState = nextStatus === 'playing' ? SESSION_STATES.PLAYING : SESSION_STATES.PAUSED;
+      room.playback = {
+        status: nextStatus,
         basePositionSec: requestedPos,
         serverTimestampMs: now,
         playbackRate: requestedRate,
@@ -502,6 +641,7 @@ export class WatchTogetherManager {
         updatedBy: participant.name
       };
       room.version += 1;
+      if (nextStatus === 'paused') room.lastPauseVersion = room.version;
       room.lastEventId = eventId || `seek_${now}`;
       room.lastActivityAt = now;
       return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
@@ -510,8 +650,9 @@ export class WatchTogetherManager {
     if (action === 'change_video') {
       const nextMedia = payload.media;
       if (!nextMedia || !nextMedia.provider || !nextMedia.videoId) {
-        return { ok: false, status: 400, error: 'Novo vídeo inválido.' };
+        return { ok: false, status: 400, code: 'INVALID_MEDIA', error: 'Novo vídeo inválido.' };
       }
+      room.sessionState = SESSION_STATES.PAUSED;
       room.media = {
         provider: nextMedia.provider,
         providerLabel: nextMedia.providerLabel || 'YouTube',
@@ -519,10 +660,12 @@ export class WatchTogetherManager {
         contentType: nextMedia.contentType || 'video',
         canonicalUrl: nextMedia.canonicalUrl,
         embedUrl: nextMedia.embedUrl,
+        streamUrl: nextMedia.streamUrl || '',
         title: String(nextMedia.title || `Vídeo (${nextMedia.videoId})`).slice(0, 180),
         author: String(nextMedia.author || nextMedia.providerLabel || 'Externo').slice(0, 120),
         thumbnailUrl: nextMedia.thumbnailUrl || '',
-        durationSec: Number(nextMedia.durationSec) || 0
+        durationSec: Number(nextMedia.durationSec) || 0,
+        capabilities: nextMedia.capabilities || null
       };
       room.playback = {
         status: 'paused',
@@ -533,29 +676,30 @@ export class WatchTogetherManager {
         updatedBy: participant.name
       };
       room.version += 1;
+      room.lastPauseVersion = room.version;
       room.lastEventId = eventId || `video_${now}`;
       room.lastActivityAt = now;
       this.pushSystemMessage(room, `${participant.name} trocou o conteúdo para "${room.media.title}".`, now);
       return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
     }
 
-    return { ok: false, status: 400, error: `Comando desconhecido: ${action}` };
+    return { ok: false, status: 400, code: 'UNKNOWN_ACTION', error: `Comando desconhecido: ${action}` };
   }
 
   addChatMessage(roomId, { participantId, participantToken, text, eventId }) {
     const room = this.getRoom(roomId);
-    if (!room) return { ok: false, status: 404, error: 'Sala não encontrada.' };
-    if (room.closed) return { ok: false, status: 410, error: 'Esta sala foi encerrada.' };
+    if (!room) return { ok: false, status: 404, code: 'ROOM_NOT_FOUND', error: 'Sala não encontrada.' };
+    if (room.closed) return { ok: false, status: 410, code: 'ROOM_CLOSED', error: 'Esta sala foi encerrada.' };
 
     const participant = this.authenticateParticipant(room, participantId, participantToken);
-    if (!participant) return { ok: false, status: 403, error: 'Participante não autorizado.' };
+    if (!participant) return { ok: false, status: 403, code: 'FORBIDDEN', error: 'Participante não autorizado.' };
 
     if (!this.checkRateLimit(`chat:${room.roomId}:${participant.participantId}`, 15, 10 * 1000)) {
-      return { ok: false, status: 429, error: 'Você está enviando mensagens rápido demais.' };
+      return { ok: false, status: 429, code: 'RATE_LIMITED', error: 'Você está enviando mensagens rápido demais.' };
     }
 
     const cleanText = sanitizeChatText(text);
-    if (!cleanText) return { ok: false, status: 400, error: 'Mensagem vazia.' };
+    if (!cleanText) return { ok: false, status: 400, code: 'EMPTY_MESSAGE', error: 'Mensagem vazia.' };
 
     if (eventId && !this.recordEventId(room, eventId)) {
       return { ok: true, status: 200, duplicate: true, state: this.serializeRoomState(room) };
@@ -584,10 +728,10 @@ export class WatchTogetherManager {
 
   leaveRoom(roomId, { participantId, participantToken }) {
     const room = this.getRoom(roomId);
-    if (!room) return { ok: false, status: 404, error: 'Sala não encontrada.' };
+    if (!room) return { ok: false, status: 404, code: 'ROOM_NOT_FOUND', error: 'Sala não encontrada.' };
 
     const participant = this.authenticateParticipant(room, participantId, participantToken);
-    if (!participant) return { ok: false, status: 403, error: 'Participante não autorizado.' };
+    if (!participant) return { ok: false, status: 403, code: 'FORBIDDEN', error: 'Participante não autorizado.' };
 
     const now = Date.now();
     room.participants.delete(participantId);
@@ -630,8 +774,11 @@ export class WatchTogetherManager {
       serverNowMs: now,
       maxParticipants: room.maxParticipants,
       controlMode: room.controlMode,
+      sessionState: room.closed ? SESSION_STATES.CLOSED : room.sessionState || SESSION_STATES.PAUSED,
       closed: Boolean(room.closed),
+      closedAt: room.closedAt || null,
       version: room.version,
+      lastPauseVersion: room.lastPauseVersion || 0,
       lastEventId: room.lastEventId,
       media: { ...room.media },
       playback: {

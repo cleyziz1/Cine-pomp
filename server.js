@@ -285,12 +285,14 @@ app.get('/api/health', (_req, res) => {
     ok: true,
     status: 'ok',
     service: 'cine-pompeia-node-server',
-    apiVersion: '3.2.0',
+    apiVersion: '5.0.0',
     capabilities: {
       streaming3: true,
+      streaming5: true,
       entryPortal: true,
       watchTogether: true,
       watchTogetherWebSocket: true,
+      multiProviderEmbed: ['youtube', 'vimeo', 'dailymotion', 'direct_media'],
       audiovisualAudit: true
     },
     environment: process.env.NODE_ENV || 'development',
@@ -4457,8 +4459,11 @@ app.post('/api/watch-together/rooms/:roomId/command', async (req, res) => {
   if (!result.ok) {
     return res.status(result.status || 400).json(result);
   }
-  if (!result.heartbeat && !result.duplicate && result.state) {
+  if (!result.heartbeat && !result.duplicate && !result.staleIgnored && result.state) {
     broadcastWtRoomState(result.state.roomId, result.state);
+    if (result.closed || result.state.closed) {
+      wtIo.in(result.state.roomId).socketsLeave(result.state.roomId);
+    }
   }
   return res.json(result);
 });
@@ -4537,8 +4542,12 @@ wtIo.on('connection', (socket) => {
     }
     const result = watchTogether.applyCommand(boundRoomId, cmd);
     if (typeof ack === 'function') ack(result);
-    if (result.ok && !result.heartbeat && !result.duplicate && result.state) {
+    if (result.ok && !result.heartbeat && !result.duplicate && !result.staleIgnored && result.state) {
       broadcastWtRoomState(boundRoomId, result.state);
+      if (result.closed || result.state.closed) {
+        const closingRoomId = boundRoomId;
+        wtIo.in(closingRoomId).socketsLeave(closingRoomId);
+      }
     }
   });
 

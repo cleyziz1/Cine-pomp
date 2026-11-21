@@ -847,7 +847,7 @@
       <span class="wt-entry-badge">✨ Sessão Compartilhada • Provedores Oficiais</span>
       <h1 class="wt-entry-title">Assista outros conteúdos em sincronia, sem sair daqui.</h1>
       <p class="wt-entry-subtitle">
-        Cole um link do YouTube para criar sua sala instantaneamente, assistir no player incorporado oficial e convidar amigos para acompanhar no mesmo tempo.
+        Cole um link compatível (YouTube, Vimeo, Dailymotion ou mídia direta autorizada MP4/HLS) para criar sua sala instantaneamente e assistir junto com amigos.
       </p>
 
       <div class="wt-link-card">
@@ -857,12 +857,12 @@
               type="url"
               id="wtUrlInput"
               class="wt-url-input"
-              placeholder="Cole o link do YouTube (watch, youtu.be, Shorts ou Live)..."
+              placeholder="Cole o link do YouTube, Vimeo, Dailymotion ou .mp4 / .m3u8..."
               aria-label="Link do vídeo externo"
               autocomplete="off"
               required
             />
-            <span id="wtProviderPill" class="wt-provider-pill">YouTube</span>
+            <span id="wtProviderPill" class="wt-provider-pill">Multiplataforma</span>
           </div>
           <button type="submit" id="wtSubmitBtn" class="wt-submit-btn">
             ▶ Criar sala e assistir
@@ -873,10 +873,10 @@
 
         <div class="wt-entry-meta-row">
           <div class="wt-supported-chips" aria-label="Provedores suportados">
-            <span class="wt-chip active">YouTube Oficial</span>
-            <span class="wt-chip">youtu.be</span>
-            <span class="wt-chip">Shorts</span>
-            <span class="wt-chip">Lives incorporáveis</span>
+            <span class="wt-chip active">YouTube (Sync)</span>
+            <span class="wt-chip active">Vimeo (Sync)</span>
+            <span class="wt-chip active">MP4 / HLS (Sync)</span>
+            <span class="wt-chip">Dailymotion (Embed)</span>
           </div>
           <button type="button" id="wtToggleJoinExistingBtn" class="wt-join-inline-toggle">
             Já tenho um código de sala
@@ -958,11 +958,13 @@
               <h3 id="wtPlayerErrorTitle">Conteúdo indisponível</h3>
               <p id="wtPlayerErrorDesc"></p>
               <button type="button" id="wtPlayerErrorActionBtn" class="wt-ctrl-btn primary">
-                ← Escolher outro link
+                ← Voltar para Assistir Outros Conteúdos
               </button>
             </div>
           </div>
         </div>
+
+        <div id="wtLimitationBanner" class="wt-entry-error hidden" style="background:rgba(245,158,11,0.12);border-color:rgba(245,158,11,0.38);color:#fde68a;" role="status"></div>
 
         <div class="wt-controls-dock">
           <div class="wt-timeline-row">
@@ -1009,7 +1011,7 @@
             <input
               type="url"
               id="wtChangeVideoInput"
-              placeholder="Cole o novo link do YouTube para trocar o vídeo da sala..."
+              placeholder="Cole o novo link (YouTube, Vimeo, Dailymotion ou .mp4/.m3u8)..."
               aria-label="Novo link do vídeo"
               autocomplete="off"
             />
