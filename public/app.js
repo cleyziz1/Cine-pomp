@@ -2575,8 +2575,7 @@
     }
 
     const driveFileId = movie.driveFileId || extractDriveFileId(movie.rawUrl || movie.streamUrl);
-
-    sendRoomAction('change_media', {
+    const mediaPayload = {
       id: movie.id,
       title: movie.title,
       year: movie.year || 'HD',
@@ -2594,10 +2593,24 @@
       videoCodecs: movie.videoCodecs || [],
       audioCodecs: movie.audioCodecs || [],
       playerType: getOptimalPlayerType(driveFileId)
-    });
+    };
+    const initialPlayback = {
+      status: 'playing',
+      currentTime: 0,
+      playbackRate: 1,
+      serverTimestamp: Date.now()
+    };
+
+    if (roomState) {
+      roomState.media = mediaPayload;
+      roomState.playback = initialPlayback;
+    }
+
+    sendRoomAction('change_media', mediaPayload);
 
     movieDetailModal.classList.add('hidden');
     switchMainView('cinema');
+    updatePlayerMedia(mediaPayload, initialPlayback);
   }
 
   playDriveMovieNowBtn.addEventListener('click', () => {

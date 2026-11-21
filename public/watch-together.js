@@ -1796,6 +1796,7 @@
           `/api/watch-together/rooms/${encodeURIComponent(activeRoomId)}?sinceVersion=${lastAppliedVersion}`,
           { cache: 'no-store', timeoutMs: 6000 }
         );
+        if (!activeRoomId || roomClosedPermanently) return;
         if (!apiRes.ok) {
           if (apiRes.status === 410) {
             finalizeClosedRoomUi();
