@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/style.css" />
   <link rel="stylesheet" href="/theme-redesign.css" />
   <link rel="stylesheet" href="/watch-together.css" />
+  <link rel="stylesheet" href="/portal.css" />
   <script src="/env-config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
   <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
@@ -32,8 +33,8 @@
     </div>
   </div>
 
-  <!-- MODAL DE ENTRADA (BILHETERIA PRIVADA) -->
-  <div id="lobbyModal" class="modal-backdrop">
+  <!-- MODAL DE ENTRADA (BILHETERIA PRIVADA — EXIBIDO POR CONVITE ?room= OU AO TROCAR SALA) -->
+  <div id="lobbyModal" class="modal-backdrop hidden">
     <div class="lobby-card">
       <div class="lobby-header">
         <span class="cinema-badge">STREAMING PRIVADO • GOOGLE DRIVE 5TB • 12 POLTRONAS</span>
@@ -330,8 +331,11 @@
       <div class="logo-mark" id="logoHomeBtn" style="cursor:pointer;" role="button" tabindex="0" aria-label="Ir para o início do Cine Pompeia"><span>CINE POMPEIA</span></div>
 
       <nav class="main-nav-tabs" aria-label="Navegação principal">
+        <button id="navPortalBtn" class="nav-tab" title="Voltar ao portal de escolha">
+          Início
+        </button>
         <button id="navCatalogBtn" class="nav-tab active">
-          Catálogo
+          Filmes
         </button>
         <button id="navCinemaRoomBtn" class="nav-tab">
           Sala (<span id="navMovieShort">Em Cartaz</span>)
@@ -372,9 +376,100 @@
   </header>
 
   <!-- ==========================================
-       VISÃO 1: VITRINE DE STREAMING
+       VISÃO 0: PORTAL DE ENTRADA (/) — DUAS EXPERIÊNCIAS
        ========================================== -->
-  <section id="streamingHomeView" class="streaming-home-view">
+  <section id="entryPortalView" class="portal-view" aria-label="Portal de entrada do Cine Pompeia">
+    <div class="portal-container">
+      <div class="portal-header">
+        <span class="portal-welcome">BEM-VINDO AO CINE POMPEIA</span>
+        <h1 class="portal-title">O que vamos assistir hoje?</h1>
+        <p class="portal-subtitle">Escolha sua experiência.</p>
+      </div>
+
+      <nav class="portal-cards-grid" aria-label="Escolha uma experiência">
+        <a
+          id="portalCardMovies"
+          href="/filmes"
+          class="portal-card portal-card-movies"
+          aria-label="Filmes — Explore o catálogo completo e assista aos seus filmes em sincronia"
+        >
+          <div class="portal-card-media">
+            <picture>
+              <source srcset="/assets/portal-filmes.webp" type="image/webp" />
+              <img
+                src="/assets/portal-filmes.jpg"
+                alt="Sala de cinema privativa escura com iluminação cinematográfica"
+                width="800"
+                height="960"
+                decoding="async"
+                fetchpriority="high"
+              />
+            </picture>
+            <div class="portal-card-scrim" aria-hidden="true"></div>
+          </div>
+          <div class="portal-card-body">
+            <span class="portal-card-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="4" width="20" height="16" rx="2" />
+                <path d="M2 10h20" />
+                <path d="M7 4l3 6" />
+                <path d="M14 4l3 6" />
+              </svg>
+            </span>
+            <h2 class="portal-card-title">Filmes</h2>
+            <p class="portal-card-desc">Explore o catálogo completo e assista aos seus filmes em sincronia.</p>
+            <span class="portal-card-cta">
+              <span>Explorar filmes</span>
+              <span class="portal-card-arrow" aria-hidden="true">↗</span>
+            </span>
+          </div>
+        </a>
+
+        <a
+          id="portalCardWatchTogether"
+          href="/assistir-junto"
+          class="portal-card portal-card-watch-together"
+          aria-label="Assistir outros conteúdos — Cole um link e assista sincronizadamente com outras pessoas"
+        >
+          <div class="portal-card-media">
+            <picture>
+              <source srcset="/assets/portal-outros.webp" type="image/webp" />
+              <img
+                src="/assets/portal-outros.jpg"
+                alt="Ambiente moderno de streaming compartilhado com tela panorâmica"
+                width="800"
+                height="960"
+                decoding="async"
+                fetchpriority="high"
+              />
+            </picture>
+            <div class="portal-card-scrim" aria-hidden="true"></div>
+          </div>
+          <div class="portal-card-body">
+            <span class="portal-card-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                <circle cx="9" cy="7" r="4" />
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+              </svg>
+            </span>
+            <h2 class="portal-card-title">Assistir outros conteúdos</h2>
+            <p class="portal-card-desc">Cole um link do YouTube e assista junto com outras pessoas em sincronia.</p>
+            <span class="portal-card-cta">
+              <span>Assistir junto</span>
+              <span class="portal-card-arrow" aria-hidden="true">↗</span>
+            </span>
+          </div>
+        </a>
+      </nav>
+    </div>
+  </section>
+
+  <!-- ==========================================
+       VISÃO 1: VITRINE DE STREAMING (/filmes)
+       ========================================== -->
+  <section id="streamingHomeView" class="streaming-home-view hidden">
     <div class="platform-hub-bar" role="tablist" aria-label="Filtrar por categoria">
       <button class="platform-pill active" data-category="all">Todos</button>
       <button class="platform-pill" data-category="Lançamentos & Destaques">Destaques</button>

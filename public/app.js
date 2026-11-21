@@ -872,23 +872,108 @@
     } catch (_) {}
   }
 
+  const entryPortalView = document.getElementById('entryPortalView');
+  const navPortalBtn = document.getElementById('navPortalBtn');
   const navWatchTogetherBtn = document.getElementById('navWatchTogetherBtn');
+  const portalCardMovies = document.getElementById('portalCardMovies');
+  const portalCardWatchTogether = document.getElementById('portalCardWatchTogether');
+  const roomPillEl = document.querySelector('.room-pill');
+
+  let hasLoadedMoviesCatalog = false;
+  let hasAutoJoinedDefaultRoom = false;
+
+  function ensureMoviesCatalogLoaded() {
+    if (hasLoadedMoviesCatalog) return;
+    hasLoadedMoviesCatalog = true;
+    loadDriveStreamingCatalog('all', '');
+    loadActiveRooms();
+  }
+
+  function ensureDefaultCinemaSession() {
+    if (mySocketId || hasAutoJoinedDefaultRoom) return;
+    hasAutoJoinedDefaultRoom = true;
+    const defaultName = (localStorage.getItem('cine_pompeia_name') || 'Visitante').trim() || 'Visitante';
+    const defaultRoom = (roomIdInput && roomIdInput.value.trim().toUpperCase()) || 'SALA-POMPEIA';
+    if (socket && socket.connected && !useServerlessP2P) {
+      let handled = false;
+      const fallbackTimer = setTimeout(() => {
+        if (!handled) {
+          handled = true;
+          startServerlessP2PRoom(defaultRoom, defaultName, selectedAvatar, false);
+        }
+      }, 900);
+      socket.emit(
+        'join_room',
+        { roomId: defaultRoom, roomName: defaultRoom, password: '', userName: defaultName, avatar: selectedAvatar },
+        (response) => {
+          if (handled) return;
+          handled = true;
+          clearTimeout(fallbackTimer);
+          if (response && response.success) {
+            mySocketId = response.mySocketId;
+            applyRoomState(response.room);
+          } else {
+            startServerlessP2PRoom(defaultRoom, defaultName, selectedAvatar, false);
+          }
+        }
+      );
+    } else {
+      startServerlessP2PRoom(defaultRoom, defaultName, selectedAvatar, false);
+    }
+  }
+
+  function stopMoviePlaybackQuietly() {
+    try {
+      if (!nativeVideo.paused) nativeVideo.pause();
+      if (compatSidecarAudio && !compatSidecarAudio.paused) compatSidecarAudio.pause();
+    } catch (_) {}
+    if (drivePreviewIframe && drivePreviewIframe.src !== 'about:blank') {
+      drivePreviewIframe.src = 'about:blank';
+    }
+    lastLoadedMediaSignature = '';
+  }
+
+  function updateBrowserRoute(targetPath, pushUrl = true) {
+    if (!pushUrl) return;
+    const currentFull = `${window.location.pathname}${window.location.search}`;
+    if (currentFull === targetPath) return;
+    try {
+      window.history.pushState({ path: targetPath }, '', targetPath);
+    } catch (_) {}
+  }
 
   function switchMainView(view, options = {}) {
+    const pushUrl = options.pushUrl !== false;
     if (typeof stopActiveCardHoverPreview === 'function') {
       stopActiveCardHoverPreview();
     }
 
+    if (view === 'portal') {
+      stopMoviePlaybackQuietly();
+      if (window.CineWatchTogether) {
+        window.CineWatchTogether.leaveView();
+      }
+      document.body.classList.add('portal-active');
+      if (entryPortalView) entryPortalView.classList.remove('hidden');
+      streamingHomeView.classList.add('hidden');
+      cinemaRoomView.classList.add('hidden');
+      if (lobbyModal) lobbyModal.classList.add('hidden');
+      if (navPortalBtn) navPortalBtn.classList.add('active');
+      navCatalogBtn.classList.remove('active');
+      navCinemaRoomBtn.classList.remove('active');
+      if (navWatchTogetherBtn) navWatchTogetherBtn.classList.remove('active');
+      updateBrowserRoute('/', pushUrl);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    document.body.classList.remove('portal-active');
+    if (entryPortalView) entryPortalView.classList.add('hidden');
+    if (navPortalBtn) navPortalBtn.classList.remove('active');
+
     if (view === 'watch-together') {
       // Ao abrir "Assistir outros conteúdos", pausa qualquer filme próprio para evitar áudio duplo
-      try {
-        if (!nativeVideo.paused) nativeVideo.pause();
-        if (compatSidecarAudio && !compatSidecarAudio.paused) compatSidecarAudio.pause();
-      } catch (_) {}
-      if (drivePreviewIframe && drivePreviewIframe.src !== 'about:blank') {
-        drivePreviewIframe.src = 'about:blank';
-      }
-      lastLoadedMediaSignature = '';
+      stopMoviePlaybackQuietly();
 
       streamingHomeView.classList.add('hidden');
       cinemaRoomView.classList.add('hidden');
@@ -900,7 +985,7 @@
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
       if (window.CineWatchTogether) {
-        window.CineWatchTogether.enterView(options);
+        window.CineWatchTogether.enterView({ ...options, pushUrl });
       }
       return;
     }
@@ -909,13 +994,15 @@
       window.CineWatchTogether.leaveView();
     }
     if (navWatchTogetherBtn) navWatchTogetherBtn.classList.remove('active');
-    if (window.location.pathname.startsWith('/assistir-junto')) {
-      try {
-        window.history.pushState({ view }, '', '/');
-      } catch (_) {}
-    }
+
+    ensureMoviesCatalogLoaded();
+
+    const roomParam = new URLSearchParams(window.location.search).get('room');
+    const filmesUrl = roomParam ? `/filmes?room=${encodeURIComponent(roomParam)}` : '/filmes';
+    updateBrowserRoute(filmesUrl, pushUrl);
 
     if (view === 'cinema') {
+      if (!mySocketId) ensureDefaultCinemaSession();
       streamingHomeView.classList.add('hidden');
       cinemaRoomView.classList.remove('hidden');
       navCinemaRoomBtn.classList.add('active');
@@ -926,47 +1013,106 @@
         updatePlayerMedia(roomState.media, roomState.playback);
       }
     } else {
-      // Ao sair da sala para o catálogo/página inicial, para imediatamente qualquer reprodução
-      try {
-        if (!nativeVideo.paused) nativeVideo.pause();
-        if (compatSidecarAudio && !compatSidecarAudio.paused) compatSidecarAudio.pause();
-      } catch (_) {}
-      if (drivePreviewIframe && drivePreviewIframe.src !== 'about:blank') {
-        drivePreviewIframe.src = 'about:blank';
-      }
-      lastLoadedMediaSignature = '';
+      // Ao sair da sala para o catálogo/página inicial de filmes, para imediatamente qualquer reprodução
+      stopMoviePlaybackQuietly();
 
       cinemaRoomView.classList.add('hidden');
       streamingHomeView.classList.remove('hidden');
       navCatalogBtn.classList.add('active');
       navCinemaRoomBtn.classList.remove('active');
+
+      // Se entrou por link de convite explícito (?room=...) sem ter feito login na sala, abre a bilheteria;
+      // caso contrário, libera o catálogo imediatamente e conecta a sala padrão em segundo plano!
+      if (options.showLobbyIfUnjoined && !mySocketId && lobbyModal) {
+        lobbyModal.classList.remove('hidden');
+      } else if (!mySocketId) {
+        ensureDefaultCinemaSession();
+      }
     }
   }
 
-  logoHomeBtn.addEventListener('click', () => switchMainView('catalog'));
-  navCatalogBtn.addEventListener('click', () => switchMainView('catalog'));
-  navCinemaRoomBtn.addEventListener('click', () => switchMainView('cinema'));
+  const navigateToPortal = () => switchMainView('portal', { pushUrl: true });
+  logoHomeBtn.addEventListener('click', navigateToPortal);
+  logoHomeBtn.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      navigateToPortal();
+    }
+  });
+  if (navPortalBtn) navPortalBtn.addEventListener('click', navigateToPortal);
+  navCatalogBtn.addEventListener('click', () => switchMainView('catalog', { pushUrl: true }));
+  navCinemaRoomBtn.addEventListener('click', () => switchMainView('cinema', { pushUrl: true }));
   if (navWatchTogetherBtn) {
     navWatchTogetherBtn.addEventListener('click', () => switchMainView('watch-together', { pushUrl: true }));
   }
-  playerBackToCatalogBtn.addEventListener('click', () => switchMainView('catalog'));
+  playerBackToCatalogBtn.addEventListener('click', () => switchMainView('catalog', { pushUrl: true }));
 
-  // Roteador SPA para /assistir-junto e /assistir-junto/:roomId (navegação direta, reload e Voltar/Avançar)
+  // Cartões interativos do Portal de Entrada (/) com feedback visual imediato e navegação SPA sem reload
+  if (portalCardMovies) {
+    portalCardMovies.addEventListener('click', (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+      portalCardMovies.classList.add('is-activating');
+      setTimeout(() => {
+        portalCardMovies.classList.remove('is-activating');
+        switchMainView('catalog', { pushUrl: true });
+      }, 90);
+    });
+  }
+
+  if (portalCardWatchTogether) {
+    portalCardWatchTogether.addEventListener('click', (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+      portalCardWatchTogether.classList.add('is-activating');
+      setTimeout(() => {
+        portalCardWatchTogether.classList.remove('is-activating');
+        switchMainView('watch-together', { pushUrl: true });
+      }, 90);
+    });
+  }
+
+  // Permite abrir a Bilheteria (trocar sala/apelido/avatar) clicando na pílula da sala na barra superior
+  if (roomPillEl && lobbyModal) {
+    roomPillEl.style.cursor = 'pointer';
+    roomPillEl.addEventListener('click', () => {
+      loadActiveRooms();
+      lobbyModal.classList.remove('hidden');
+    });
+  }
+
+  // Roteador SPA unificado: /, /filmes, /assistir-junto, /assistir-junto/:roomId e aliases de convite (?room=, ?wt=)
   function syncViewFromCurrentUrl() {
+    const pathname = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+    const params = new URLSearchParams(window.location.search);
+    const roomQuery = params.get('room');
+
     if (window.CineWatchTogether) {
-      const info = window.CineWatchTogether.isWatchTogetherPath(window.location.pathname);
-      if (info && info.isWatchTogetherRoute) {
-        switchMainView('watch-together', { roomId: info.roomId, pushUrl: false });
+      const wtInfo = window.CineWatchTogether.isWatchTogetherPath(pathname);
+      if (wtInfo && wtInfo.isWatchTogetherRoute) {
+        switchMainView('watch-together', { roomId: wtInfo.roomId, pushUrl: false });
         return true;
       }
     }
-    return false;
+
+    if (pathname === '/filmes' || pathname.startsWith('/filmes/')) {
+      switchMainView('catalog', { pushUrl: false, showLobbyIfUnjoined: Boolean(roomQuery) });
+      return true;
+    }
+
+    // Preserva links de convite antigos (/?room=SALA1) sem forçar retorno ao portal!
+    if (pathname === '/' && roomQuery) {
+      switchMainView('catalog', { pushUrl: false, showLobbyIfUnjoined: true });
+      return true;
+    }
+
+    // Rota raiz limpa (/) exibe o Portal de Seleção com as duas experiências
+    switchMainView('portal', { pushUrl: false });
+    return true;
   }
 
   window.addEventListener('popstate', () => {
-    if (!syncViewFromCurrentUrl()) {
-      switchMainView('catalog');
-    }
+    syncViewFromCurrentUrl();
   });
 
   // ==========================================
@@ -1133,7 +1279,7 @@
     broadcastFromP2PHost('chat_message', msg);
   }
 
-  function startServerlessP2PRoom(roomId, userName, avatar) {
+  function startServerlessP2PRoom(roomId, userName, avatar, updateUrl = true) {
     useServerlessP2P = true;
     const firstMovie = allDriveMovies[0] || DEFAULT_LOCAL_MOVIES[0];
     const myParticipant = {
@@ -1187,8 +1333,11 @@
 
     // Fecha o modal imediatamente para o usuário nunca ficar preso!
     lobbyModal.classList.add('hidden');
-    const newUrl = `${window.location.pathname}?room=${encodeURIComponent(roomId)}`;
-    window.history.replaceState({}, '', newUrl);
+    if (updateUrl) {
+      const targetPath = window.location.pathname === '/' ? '/filmes' : window.location.pathname;
+      const newUrl = `${targetPath}?room=${encodeURIComponent(roomId)}`;
+      window.history.replaceState({}, '', newUrl);
+    }
     isP2PHost = true;
     applyRoomState(initialRoom);
 
@@ -4327,8 +4476,8 @@
     } catch (_) {}
   }
 
-  loadDriveStreamingCatalog('all', '');
-  loadActiveRooms();
+  // Carregamento sob demanda do catálogo (disparado apenas ao entrar em /filmes ou convite ?room=)
+  // Evita pré-carregamento pesado na tela inicial do Portal (/).
 
   avatarPicker.querySelectorAll('.avatar-btn').forEach((btn) => {
     btn.addEventListener('click', () => {

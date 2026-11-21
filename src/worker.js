@@ -2515,8 +2515,15 @@ export default {
       }
     }
 
-    // Rota SPA interna para /assistir-junto e /assistir-junto/:roomId
-    if ((path === '/assistir-junto' || path.startsWith('/assistir-junto/')) && env && env.ASSETS) {
+    // Rotas SPA internas para /filmes e /assistir-junto
+    if (
+      (path === '/filmes' ||
+        path.startsWith('/filmes/') ||
+        path === '/assistir-junto' ||
+        path.startsWith('/assistir-junto/')) &&
+      env &&
+      env.ASSETS
+    ) {
       const indexUrl = new URL('/index.html', request.url);
       return env.ASSETS.fetch(new Request(indexUrl.toString(), { method: 'GET' }));
     }

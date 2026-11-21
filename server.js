@@ -4579,8 +4579,8 @@ wtIo.on('connection', (socket) => {
   });
 });
 
-// Rota SPA interna para /assistir-junto e /assistir-junto/:roomId sem recarregar nem quebrar assets
-app.get(['/assistir-junto', '/assistir-junto/:roomId'], (_req, res) => {
+// Rotas SPA internas para /filmes e /assistir-junto sem recarregar nem quebrar assets
+app.get(['/filmes', '/filmes/*', '/assistir-junto', '/assistir-junto/:roomId'], (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 

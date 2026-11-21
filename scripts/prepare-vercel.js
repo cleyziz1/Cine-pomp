@@ -21,7 +21,10 @@ const requiredFiles = [
   'style.css',
   'design-tokens.css',
   'theme-redesign.css',
-  'watch-together.css'
+  'watch-together.css',
+  'portal.css',
+  'assets/portal-filmes.webp',
+  'assets/portal-outros.webp'
 ];
 for (const f of requiredFiles) {
   const full = path.join(PUBLIC_DIR, f);
