@@ -7,9 +7,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800&family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="design-tokens.css" />
-  <link rel="stylesheet" href="style.css" />
-  <link rel="stylesheet" href="theme-redesign.css" />
+  <link rel="stylesheet" href="/design-tokens.css" />
+  <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/theme-redesign.css" />
+  <link rel="stylesheet" href="/watch-together.css" />
   <script src="/env-config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
   <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
@@ -334,6 +335,9 @@
         </button>
         <button id="navCinemaRoomBtn" class="nav-tab">
           Sala (<span id="navMovieShort">Em Cartaz</span>)
+        </button>
+        <button id="navWatchTogetherBtn" class="nav-tab">
+          Assistir outros conteúdos
         </button>
       </nav>
     </div>
@@ -739,6 +743,234 @@
     </aside>
   </main>
 
-  <script src="app.js"></script>
+  <!-- ==========================================
+       VISÃO 3: ASSISTIR OUTROS CONTEÚDOS (/assistir-junto)
+       ========================================== -->
+  <section id="watchTogetherView" class="wt-view hidden" aria-label="Assistir outros conteúdos">
+    <!-- STAGE 1: TELA INICIAL MINIMALISTA (COLAR LINK -> SALA AUTOMÁTICA) -->
+    <div id="wtEntryStage" class="wt-entry-stage">
+      <span class="wt-entry-badge">✨ Sessão Compartilhada • Provedores Oficiais</span>
+      <h1 class="wt-entry-title">Assista outros conteúdos em sincronia, sem sair daqui.</h1>
+      <p class="wt-entry-subtitle">
+        Cole um link do YouTube para criar sua sala instantaneamente, assistir no player incorporado oficial e convidar amigos para acompanhar no mesmo tempo.
+      </p>
+
+      <div class="wt-link-card">
+        <form id="wtUrlForm" class="wt-url-form" novalidate>
+          <div class="wt-url-input-wrap">
+            <input
+              type="url"
+              id="wtUrlInput"
+              class="wt-url-input"
+              placeholder="Cole o link do YouTube (watch, youtu.be, Shorts ou Live)..."
+              aria-label="Link do vídeo externo"
+              autocomplete="off"
+              required
+            />
+            <span id="wtProviderPill" class="wt-provider-pill">YouTube</span>
+          </div>
+          <button type="submit" id="wtSubmitBtn" class="wt-submit-btn">
+            ▶ Criar sala e assistir
+          </button>
+        </form>
+
+        <div id="wtEntryError" class="wt-entry-error hidden" role="alert"></div>
+
+        <div class="wt-entry-meta-row">
+          <div class="wt-supported-chips" aria-label="Provedores suportados">
+            <span class="wt-chip active">YouTube Oficial</span>
+            <span class="wt-chip">youtu.be</span>
+            <span class="wt-chip">Shorts</span>
+            <span class="wt-chip">Lives incorporáveis</span>
+          </div>
+          <button type="button" id="wtToggleJoinExistingBtn" class="wt-join-inline-toggle">
+            Já tenho um código de sala
+          </button>
+        </div>
+
+        <form id="wtJoinExistingForm" class="wt-join-existing-form hidden">
+          <input
+            type="text"
+            id="wtJoinRoomCodeInput"
+            placeholder="Ex: WT-7K9P2M"
+            maxlength="16"
+            aria-label="Código da sala compartilhada"
+            autocomplete="off"
+          />
+          <button type="submit" class="wt-ctrl-btn primary">Entrar na sala</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- PROMPT LEVE DE APELIDO PARA CONVIDADO VIA LINK DIRETO -->
+    <div id="wtGuestPrompt" class="wt-guest-prompt hidden">
+      <span class="wt-entry-badge">🎟️ Convite de Sessão</span>
+      <h2>Entrar na sala <span id="wtGuestRoomLabel" class="wt-room-code-chip">WT-000000</span></h2>
+      <p style="color:var(--text-secondary); font-size:0.86rem;">
+        Informe como deseja aparecer na lista de participantes para sincronizar o vídeo.
+      </p>
+      <form id="wtGuestJoinForm" style="display:flex; flex-direction:column; gap:0.75rem;">
+        <input
+          type="text"
+          id="wtGuestNameInput"
+          placeholder="Seu nome ou apelido"
+          maxlength="24"
+          required
+          autocomplete="nickname"
+        />
+        <button type="submit" class="wt-submit-btn" style="padding:0.8rem;">
+          ▶ Entrar e sincronizar
+        </button>
+      </form>
+    </div>
+
+    <!-- STAGE 2: SALA DE REPRODUÇÃO COMPARTILHADA -->
+    <div id="wtRoomStage" class="wt-room-stage hidden">
+      <div class="wt-main-stage">
+        <div class="wt-room-topbar">
+          <div class="wt-video-heading-group">
+            <span id="wtProviderTag" class="wt-provider-tag">YouTube Oficial</span>
+            <div class="wt-title-stack">
+              <div id="wtVideoTitle" class="wt-video-title">Carregando vídeo...</div>
+              <div id="wtVideoAuthor" class="wt-video-author">Preparando sala sincronizada</div>
+            </div>
+          </div>
+
+          <div class="wt-topbar-actions">
+            <span id="wtSyncStatusPill" class="wt-sync-pill" role="status" aria-live="polite">
+              <span class="wt-sync-dot"></span>
+              <span id="wtSyncStatusText">Sincronizado</span>
+            </span>
+            <button type="button" id="wtCopyInviteTopBtn" class="wt-ctrl-btn primary">
+              🔗 Copiar convite
+            </button>
+            <button type="button" id="wtToggleSocialBtn" class="wt-ctrl-btn" aria-expanded="true" aria-controls="wtSocialPanel">
+              👥 Ocultar Painel
+            </button>
+          </div>
+        </div>
+
+        <div class="wt-player-shell">
+          <div id="wtAmbientBackdrop" class="wt-ambient-backdrop" aria-hidden="true"></div>
+          <div class="wt-player-aspect">
+            <div id="wtPlayerMount" class="wt-player-mount"></div>
+
+            <button type="button" id="wtUnmuteSyncBtn" class="wt-unmute-banner hidden">
+              🔊 Clique para ativar o áudio sincronizado
+            </button>
+
+            <div id="wtPlayerErrorOverlay" class="wt-player-error-overlay hidden" role="alert">
+              <h3 id="wtPlayerErrorTitle">Conteúdo indisponível</h3>
+              <p id="wtPlayerErrorDesc"></p>
+              <button type="button" id="wtPlayerErrorActionBtn" class="wt-ctrl-btn primary">
+                ← Escolher outro link
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="wt-controls-dock">
+          <div class="wt-timeline-row">
+            <input
+              type="range"
+              id="wtSeekBar"
+              class="wt-seek-bar"
+              min="0"
+              max="100"
+              step="0.1"
+              value="0"
+              aria-label="Linha do tempo sincronizada da sessão"
+            />
+            <span id="wtTimeLabel" class="wt-time-label">00:00 / 00:00</span>
+          </div>
+
+          <div class="wt-actions-row">
+            <div class="wt-btn-group">
+              <button type="button" id="wtPlayPauseBtn" class="wt-ctrl-btn primary">▶ Reproduzir</button>
+              <button type="button" id="wtRewindBtn" class="wt-ctrl-btn" title="Voltar 10 segundos">-10s</button>
+              <button type="button" id="wtForwardBtn" class="wt-ctrl-btn" title="Avançar 10 segundos">+10s</button>
+              <button type="button" id="wtResyncBtn" class="wt-ctrl-btn" title="Ressincronizar com o tempo atual da sala">
+                🔄 Ressincronizar
+              </button>
+            </div>
+
+            <div class="wt-btn-group">
+              <button type="button" id="wtControlModeBtn" class="wt-ctrl-btn hidden" title="Alternar quem pode controlar a sala">
+                👑 Só anfitrião
+              </button>
+              <button type="button" id="wtChangeVideoToggleBtn" class="wt-ctrl-btn">
+                🎬 Trocar vídeo
+              </button>
+              <button type="button" id="wtLeaveRoomBtn" class="wt-ctrl-btn">
+                Sair
+              </button>
+              <button type="button" id="wtCloseRoomBtn" class="wt-ctrl-btn danger hidden">
+                Encerrar sala
+              </button>
+            </div>
+          </div>
+
+          <form id="wtChangeVideoBar" class="wt-change-video-bar hidden">
+            <input
+              type="url"
+              id="wtChangeVideoInput"
+              placeholder="Cole o novo link do YouTube para trocar o vídeo da sala..."
+              aria-label="Novo link do vídeo"
+              autocomplete="off"
+            />
+            <button type="submit" class="wt-ctrl-btn primary">Carregar na sala</button>
+          </form>
+          <div id="wtChangeVideoError" class="wt-change-video-error hidden" role="alert"></div>
+        </div>
+      </div>
+
+      <!-- PAINEL SOCIAL RECOLHÍVEL -->
+      <aside id="wtSocialPanel" class="wt-social-panel" aria-label="Participantes e Chat da Sessão">
+        <div class="wt-social-header">
+          <h3>
+            👥 Sala
+            <span id="wtRoomCodeChip" class="wt-room-code-chip">WT-000000</span>
+          </h3>
+          <button type="button" id="wtCloseSocialBtn" class="wt-ctrl-btn" style="padding:0.25rem 0.6rem; font-size:0.74rem;">
+            ✕
+          </button>
+        </div>
+
+        <div class="wt-share-box">
+          <span class="wt-section-label">Convite da sessão</span>
+          <div class="wt-share-row">
+            <input type="text" id="wtShareUrlInput" class="wt-share-input" readonly aria-label="Link de convite da sala" />
+            <button type="button" id="wtCopyInviteBtn" class="wt-ctrl-btn primary" style="padding:0.35rem 0.7rem; font-size:0.74rem;">
+              Copiar
+            </button>
+          </div>
+        </div>
+
+        <div class="wt-participants-section">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span class="wt-section-label">Participantes</span>
+            <span id="wtParticipantsCount" class="wt-section-label" style="color:var(--accent);">1/12</span>
+          </div>
+          <div id="wtParticipantsList" style="display:flex; flex-direction:column; gap:0.35rem;"></div>
+        </div>
+
+        <div id="wtChatFeed" class="wt-chat-feed" aria-live="polite"></div>
+
+        <form id="wtChatForm" class="wt-chat-form">
+          <input
+            type="text"
+            id="wtChatInput"
+            placeholder="Envie uma mensagem na sala..."
+            maxlength="320"
+            autocomplete="off"
+          />
+          <button type="submit" class="wt-ctrl-btn primary" style="padding:0.42rem 0.85rem;">Enviar</button>
+        </form>
+      </aside>
+    </div>
+  </section>
+
+  <script src="/watch-together.js"></script>
+  <script src="/app.js"></script>
 </body>
 </html>

@@ -23,9 +23,33 @@ import {
   runCatalogAudiovisualAudit,
   AudiovisualAuditQueue
 } from './shared/audiovisual-audit.mjs';
+import {
+  SUPPORTED_EXTERNAL_PROVIDERS,
+  parseAndValidateExternalUrl,
+  verifyExternalMediaEmbed
+} from './shared/watch-together-providers.mjs';
+import {
+  WatchTogetherManager,
+  normalizeWatchTogetherRoomId
+} from './shared/watch-together-engine.mjs';
 
 const auditQueue = new AudiovisualAuditQueue({ maxConcurrent: 2, maxRetries: 3 });
 let lastAudiovisualAuditReport = null;
+const watchTogether = new WatchTogetherManager({ defaultMaxParticipants: 12 });
+const wtRoomSockets = new Map(); // roomId -> Set<{ socket, participantId, token }>
+
+function broadcastWorkerWtState(roomId, state) {
+  const peers = wtRoomSockets.get(roomId);
+  if (!peers || peers.size === 0 || !state) return;
+  const payload = JSON.stringify({ type: 'wt_state', state });
+  for (const peer of peers) {
+    try {
+      peer.socket.send(payload);
+    } catch (_) {
+      peers.delete(peer);
+    }
+  }
+}
 
 const OFFICIAL_DRIVE_FOLDER_ID = '185iFV7I5x107sxJDTVbSxA9F0pY3GtTr';
 const OFFICIAL_DRIVE_FOLDER_URL = `https://drive.google.com/drive/folders/${OFFICIAL_DRIVE_FOLDER_ID}?usp=drive_link`;
@@ -2241,6 +2265,262 @@ export default {
       return jsonResponse([]);
     }
 
+    // =========================================================================
+    // 7. ASSISTIR OUTROS CONTEÚDOS (/api/watch-together/* & WebSockets)
+    //    Modular, isolado do streaming de filmes, compatível com Durable Objects
+    // =========================================================================
+    if (path === '/api/watch-together/providers' && request.method === 'GET') {
+      return jsonResponse({
+        providers: Object.values(SUPPORTED_EXTERNAL_PROVIDERS).map((p) => ({
+          id: p.id,
+          label: p.label,
+          badge: p.badge,
+          embedApi: p.embedApi,
+          capabilities: p.capabilities
+        }))
+      });
+    }
+
+    if (path === '/api/watch-together/validate' && request.method === 'POST') {
+      let body = {};
+      try {
+        body = await request.json();
+      } catch (_) {}
+      const parsed = parseAndValidateExternalUrl(body && body.url);
+      if (!parsed.ok) return jsonResponse(parsed, 400);
+      const verified = await verifyExternalMediaEmbed(parsed);
+      if (!verified.ok) return jsonResponse(verified, 422);
+      return jsonResponse(verified);
+    }
+
+    if (path === '/api/watch-together/rooms' && request.method === 'POST') {
+      let body = {};
+      try {
+        body = await request.json();
+      } catch (_) {}
+      const parsed = parseAndValidateExternalUrl(body && body.url);
+      if (!parsed.ok) return jsonResponse(parsed, 400);
+      const verified = await verifyExternalMediaEmbed(parsed);
+      if (!verified.ok) return jsonResponse(verified, 422);
+      const clientIp = request.headers.get('cf-connecting-ip') || 'edge';
+      const created = watchTogether.createRoom({
+        hostName: body.hostName || body.name,
+        hostAvatar: body.hostAvatar || body.avatar,
+        media: verified.media,
+        maxParticipants: body.maxParticipants,
+        controlMode: body.controlMode,
+        clientIp
+      });
+      if (!created.ok) return jsonResponse(created, created.status || 400);
+      return jsonResponse(created, 201);
+    }
+
+    const wtWsMatch = path.match(/^\/api\/watch-together\/rooms\/([A-Za-z0-9-]+)\/ws$/);
+    if (wtWsMatch) {
+      const upgradeHeader = request.headers.get('Upgrade') || '';
+      if (upgradeHeader.toLowerCase() !== 'websocket') {
+        return jsonResponse({ error: 'Upgrade WebSocket obrigatório.' }, 426);
+      }
+      const originHeader = request.headers.get('Origin') || '';
+      if (originHeader) {
+        const corsCheck = buildCorsHeaders(originHeader, env);
+        if (!corsCheck['Access-Control-Allow-Origin']) {
+          return jsonResponse({ error: 'Origem WebSocket não permitida.' }, 403);
+        }
+      }
+      const normId = normalizeWatchTogetherRoomId(wtWsMatch[1]);
+      const room = watchTogether.getRoom(normId);
+      if (!room) {
+        return jsonResponse({ error: 'Sala não encontrada ou expirada.' }, 404);
+      }
+
+      if (typeof WebSocketPair === 'undefined') {
+        return jsonResponse({ error: 'WebSocketPair indisponível neste runtime.' }, 501);
+      }
+
+      const pair = new WebSocketPair();
+      const [clientSock, serverSock] = Object.values(pair);
+      serverSock.accept();
+
+      let peerRecord = { socket: serverSock, participantId: '', token: '' };
+      if (!wtRoomSockets.has(normId)) wtRoomSockets.set(normId, new Set());
+      const peers = wtRoomSockets.get(normId);
+      peers.add(peerRecord);
+
+      serverSock.addEventListener('message', async (ev) => {
+        let msg = null;
+        try {
+          msg = JSON.parse(typeof ev.data === 'string' ? ev.data : '');
+        } catch (_) {
+          return;
+        }
+        if (!msg || typeof msg !== 'object') return;
+
+        if (msg.type === 'wt_ping') {
+          try {
+            serverSock.send(
+              JSON.stringify({
+                type: 'wt_pong',
+                clientSentMs: msg.clientSentMs || 0,
+                serverNowMs: Date.now()
+              })
+            );
+          } catch (_) {}
+          return;
+        }
+
+        if (msg.type === 'wt_join') {
+          const joined = watchTogether.joinRoom(normId, {
+            name: msg.name,
+            avatar: msg.avatar,
+            participantId: msg.participantId,
+            participantToken: msg.participantToken,
+            socketConnected: true
+          });
+          if (joined.ok) {
+            peerRecord.participantId = joined.participantId;
+            peerRecord.token = joined.participantToken;
+            serverSock.send(JSON.stringify({ type: 'wt_joined', ...joined }));
+            broadcastWorkerWtState(normId, joined.state);
+          } else {
+            serverSock.send(JSON.stringify({ type: 'wt_error', ...joined }));
+          }
+          return;
+        }
+
+        if (msg.type === 'wt_command') {
+          const cmd = {
+            ...msg,
+            participantId: peerRecord.participantId || msg.participantId,
+            participantToken: peerRecord.token || msg.participantToken
+          };
+          if (cmd.action === 'change_video') {
+            const parsed = parseAndValidateExternalUrl(cmd.url);
+            if (!parsed.ok) {
+              serverSock.send(JSON.stringify({ type: 'wt_error', ...parsed }));
+              return;
+            }
+            const verified = await verifyExternalMediaEmbed(parsed);
+            if (!verified.ok) {
+              serverSock.send(JSON.stringify({ type: 'wt_error', ...verified }));
+              return;
+            }
+            cmd.media = verified.media;
+          }
+          const result = watchTogether.applyCommand(normId, cmd);
+          if (!result.ok) {
+            serverSock.send(JSON.stringify({ type: 'wt_error', ...result }));
+          } else if (!result.heartbeat && !result.duplicate && result.state) {
+            broadcastWorkerWtState(normId, result.state);
+          }
+          return;
+        }
+
+        if (msg.type === 'wt_chat') {
+          const result = watchTogether.addChatMessage(normId, {
+            participantId: peerRecord.participantId || msg.participantId,
+            participantToken: peerRecord.token || msg.participantToken,
+            text: msg.text,
+            eventId: msg.eventId
+          });
+          if (result.ok && !result.duplicate && result.state) {
+            broadcastWorkerWtState(normId, result.state);
+          } else if (!result.ok) {
+            serverSock.send(JSON.stringify({ type: 'wt_error', ...result }));
+          }
+        }
+      });
+
+      const onClose = () => {
+        peers.delete(peerRecord);
+        if (peerRecord.participantId) {
+          const st = watchTogether.markSocketState(normId, peerRecord.participantId, false);
+          if (st) broadcastWorkerWtState(normId, st);
+        }
+        if (peers.size === 0) wtRoomSockets.delete(normId);
+      };
+      serverSock.addEventListener('close', onClose);
+      serverSock.addEventListener('error', onClose);
+
+      return new Response(null, { status: 101, webSocket: clientSock });
+    }
+
+    const wtRoomActionMatch = path.match(/^\/api\/watch-together\/rooms\/([A-Za-z0-9-]+)(?:\/(join|command|chat|leave))?$/);
+    if (wtRoomActionMatch) {
+      const roomIdParam = wtRoomActionMatch[1];
+      const subAction = wtRoomActionMatch[2] || '';
+
+      if (!subAction && request.method === 'GET') {
+        const room = watchTogether.getRoom(roomIdParam);
+        if (!room) return jsonResponse({ ok: false, error: 'Sala não encontrada ou expirada.' }, 404);
+        const state = watchTogether.serializeRoomState(room);
+        const sinceVersion = Number(url.searchParams.get('sinceVersion') || 0);
+        if (sinceVersion > 0 && sinceVersion === state.version) {
+          return jsonResponse({
+            ok: true,
+            unchanged: true,
+            version: state.version,
+            serverNowMs: state.serverNowMs,
+            playback: state.playback
+          });
+        }
+        return jsonResponse({ ok: true, state });
+      }
+
+      if (request.method === 'POST') {
+        let body = {};
+        try {
+          body = await request.json();
+        } catch (_) {}
+
+        if (subAction === 'join') {
+          const joined = watchTogether.joinRoom(roomIdParam, body);
+          if (!joined.ok) return jsonResponse(joined, joined.status || 400);
+          broadcastWorkerWtState(joined.roomId, joined.state);
+          return jsonResponse(joined);
+        }
+
+        if (subAction === 'command') {
+          const cmd = { ...body };
+          if (cmd.action === 'change_video') {
+            const parsed = parseAndValidateExternalUrl(cmd.url);
+            if (!parsed.ok) return jsonResponse(parsed, 400);
+            const verified = await verifyExternalMediaEmbed(parsed);
+            if (!verified.ok) return jsonResponse(verified, 422);
+            cmd.media = verified.media;
+          }
+          const result = watchTogether.applyCommand(roomIdParam, cmd);
+          if (!result.ok) return jsonResponse(result, result.status || 400);
+          if (!result.heartbeat && !result.duplicate && result.state) {
+            broadcastWorkerWtState(result.state.roomId, result.state);
+          }
+          return jsonResponse(result);
+        }
+
+        if (subAction === 'chat') {
+          const result = watchTogether.addChatMessage(roomIdParam, body);
+          if (!result.ok) return jsonResponse(result, result.status || 400);
+          if (!result.duplicate && result.state) {
+            broadcastWorkerWtState(result.state.roomId, result.state);
+          }
+          return jsonResponse(result);
+        }
+
+        if (subAction === 'leave') {
+          const result = watchTogether.leaveRoom(roomIdParam, body);
+          if (!result.ok) return jsonResponse(result, result.status || 400);
+          if (result.state) broadcastWorkerWtState(result.state.roomId, result.state);
+          return jsonResponse(result);
+        }
+      }
+    }
+
+    // Rota SPA interna para /assistir-junto e /assistir-junto/:roomId
+    if ((path === '/assistir-junto' || path.startsWith('/assistir-junto/')) && env && env.ASSETS) {
+      const indexUrl = new URL('/index.html', request.url);
+      return env.ASSETS.fetch(new Request(indexUrl.toString(), { method: 'GET' }));
+    }
+
     // Demais rotas estáticas servidas pelos ASSETS (./public)
     if (env && env.ASSETS) {
       return env.ASSETS.fetch(request);
@@ -2249,3 +2529,22 @@ export default {
     return new Response('Not Found', { status: 404 });
   }
 };
+
+/**
+ * Classe Durable Object pronta para escalonamento multi-região na Cloudflare
+ * (ativada apenas se/quando o binding WATCH_TOGETHER_ROOMS for habilitado com aprovação).
+ */
+export class WatchTogetherRoomDO {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+    this.manager = new WatchTogetherManager({ defaultMaxParticipants: 12 });
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    return new Response(JSON.stringify({ ok: true, durableObjectReady: true, path: url.pathname }), {
+      headers: { 'Content-Type': 'application/json; charset=utf-8' }
+    });
+  }
+}

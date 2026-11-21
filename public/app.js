@@ -872,10 +872,49 @@
     } catch (_) {}
   }
 
-  function switchMainView(view) {
+  const navWatchTogetherBtn = document.getElementById('navWatchTogetherBtn');
+
+  function switchMainView(view, options = {}) {
     if (typeof stopActiveCardHoverPreview === 'function') {
       stopActiveCardHoverPreview();
     }
+
+    if (view === 'watch-together') {
+      // Ao abrir "Assistir outros conteúdos", pausa qualquer filme próprio para evitar áudio duplo
+      try {
+        if (!nativeVideo.paused) nativeVideo.pause();
+        if (compatSidecarAudio && !compatSidecarAudio.paused) compatSidecarAudio.pause();
+      } catch (_) {}
+      if (drivePreviewIframe && drivePreviewIframe.src !== 'about:blank') {
+        drivePreviewIframe.src = 'about:blank';
+      }
+      lastLoadedMediaSignature = '';
+
+      streamingHomeView.classList.add('hidden');
+      cinemaRoomView.classList.add('hidden');
+      navCatalogBtn.classList.remove('active');
+      navCinemaRoomBtn.classList.remove('active');
+      if (navWatchTogetherBtn) navWatchTogetherBtn.classList.add('active');
+      if (lobbyModal && !lobbyModal.classList.contains('hidden')) {
+        lobbyModal.classList.add('hidden');
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      if (window.CineWatchTogether) {
+        window.CineWatchTogether.enterView(options);
+      }
+      return;
+    }
+
+    if (window.CineWatchTogether) {
+      window.CineWatchTogether.leaveView();
+    }
+    if (navWatchTogetherBtn) navWatchTogetherBtn.classList.remove('active');
+    if (window.location.pathname.startsWith('/assistir-junto')) {
+      try {
+        window.history.pushState({ view }, '', '/');
+      } catch (_) {}
+    }
+
     if (view === 'cinema') {
       streamingHomeView.classList.add('hidden');
       cinemaRoomView.classList.remove('hidden');
@@ -907,7 +946,28 @@
   logoHomeBtn.addEventListener('click', () => switchMainView('catalog'));
   navCatalogBtn.addEventListener('click', () => switchMainView('catalog'));
   navCinemaRoomBtn.addEventListener('click', () => switchMainView('cinema'));
+  if (navWatchTogetherBtn) {
+    navWatchTogetherBtn.addEventListener('click', () => switchMainView('watch-together', { pushUrl: true }));
+  }
   playerBackToCatalogBtn.addEventListener('click', () => switchMainView('catalog'));
+
+  // Roteador SPA para /assistir-junto e /assistir-junto/:roomId (navegação direta, reload e Voltar/Avançar)
+  function syncViewFromCurrentUrl() {
+    if (window.CineWatchTogether) {
+      const info = window.CineWatchTogether.isWatchTogetherPath(window.location.pathname);
+      if (info && info.isWatchTogetherRoute) {
+        switchMainView('watch-together', { roomId: info.roomId, pushUrl: false });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  window.addEventListener('popstate', () => {
+    if (!syncViewFromCurrentUrl()) {
+      switchMainView('catalog');
+    }
+  });
 
   // ==========================================
   // CAMADA DE COMUNICAÇÃO UNIFICADA (SOCKET.IO OU PEERJS WEBRTC P2P NA VERCEL/GITHUB PAGES)
@@ -4632,5 +4692,12 @@
     el.innerHTML = `${escapeHtml(emoji)}<span>${escapeHtml(userName)}</span>`;
     screenReactionsLayer.appendChild(el);
     setTimeout(() => el.remove(), 2700);
+  }
+
+  // Inicialização de rota SPA após todas as declarações do módulo estarem prontas (evita TDZ)
+  if (!syncViewFromCurrentUrl()) {
+    document.addEventListener('DOMContentLoaded', () => {
+      syncViewFromCurrentUrl();
+    });
   }
 })();
