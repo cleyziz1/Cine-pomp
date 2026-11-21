@@ -561,6 +561,170 @@
 }
 
 /* ==========================================
+   PAINEL DE PLAYLIST INTELIGENTE (SINCRONIZADA)
+   ========================================== */
+.wt-playlist-panel {
+  margin-top: 0.75rem;
+  background: rgba(16, 16, 24, 0.88);
+  border: 1px solid rgba(229, 169, 60, 0.25);
+  border-radius: 16px;
+  padding: 0.9rem 1.05rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.wt-playlist-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.wt-playlist-title-group {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.wt-playlist-badge {
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  background: rgba(229, 169, 60, 0.16);
+  color: var(--accent, #e5a93c);
+  border: 1px solid rgba(229, 169, 60, 0.36);
+}
+
+.wt-playlist-heading {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: #fff;
+}
+
+.wt-playlist-counter {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #fde68a;
+  background: rgba(229, 169, 60, 0.12);
+  border: 1px solid rgba(229, 169, 60, 0.28);
+  padding: 0.24rem 0.68rem;
+  border-radius: 999px;
+}
+
+.wt-playlist-now-next {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.65rem;
+}
+
+.wt-playlist-now-card,
+.wt-playlist-next-card {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 11px;
+  padding: 0.55rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+}
+
+.wt-playlist-now-card {
+  border-color: rgba(229, 169, 60, 0.32);
+}
+
+.wt-playlist-meta-label {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.wt-playlist-meta-value {
+  font-size: 0.82rem;
+  color: #f4f4f5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wt-playlist-queue-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.wt-playlist-queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.wt-playlist-queue-hint {
+  font-size: 0.72rem;
+  color: rgba(255, 255, 255, 0.52);
+}
+
+.wt-playlist-queue-list {
+  display: flex;
+  gap: 0.45rem;
+  overflow-x: auto;
+  padding-bottom: 0.25rem;
+  scrollbar-width: thin;
+}
+
+.wt-playlist-item-chip {
+  flex: 0 0 auto;
+  max-width: 240px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.38rem 0.68rem;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #d4d4d8;
+  font-size: 0.76rem;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.wt-playlist-item-chip:hover:not(:disabled) {
+  background: rgba(229, 169, 60, 0.14);
+  border-color: rgba(229, 169, 60, 0.42);
+  color: #fff;
+}
+
+.wt-playlist-item-chip.active {
+  background: rgba(229, 169, 60, 0.2);
+  border-color: rgba(229, 169, 60, 0.65);
+  color: #fde68a;
+  font-weight: 700;
+}
+
+.wt-playlist-item-chip:disabled {
+  cursor: default;
+}
+
+.wt-playlist-item-num {
+  font-family: monospace;
+  font-size: 0.7rem;
+  opacity: 0.78;
+}
+
+.wt-playlist-item-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ==========================================
    PAINEL SOCIAL RECOLHÍVEL (PARTICIPANTES + CONVITE + CHAT)
    ========================================== */
 .wt-social-panel {

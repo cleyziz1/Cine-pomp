@@ -629,3 +629,245 @@ test('Pompeia2gether 6.0: Pompeia visual identity, favicon/logo assets, experien
   assert.ok(auditedPartial.seekAudioCheckpoints.every((c) => c.audioOk === false));
 });
 
+// ============================================================================
+// 7. POMPEIA2GETHER — INTELLIGENT PLAYLISTS & VIDEOS (ALL 12 SCENARIOS)
+// ============================================================================
+
+test('Pompeia2gether Playlists: automatic VIDEO vs PLAYLIST detection, 25-item sequence, mid-playlist join (12 of 25), anti-duplicate advance, pause hold, VIDEO<->PLAYLIST switching, and non-looping end', async () => {
+  // 1. URL Detection: Single Video vs Pure Playlist vs watch?v=...&list=...&index=3 vs Private WL/LL
+  const single = parseAndValidateExternalUrl('https://www.youtube.com/watch?v=M7lc1UVf-VE');
+  assert.equal(single.ok, true);
+  assert.equal(single.mediaKind, 'VIDEO');
+  assert.equal(single.playlistId, '');
+
+  const purePl = parseAndValidateExternalUrl('https://www.youtube.com/playlist?list=PL590L5WQmH8eYTXiTTjzo4YnK7vkCqZTI');
+  assert.equal(purePl.ok, true);
+  assert.equal(purePl.mediaKind, 'PLAYLIST');
+  assert.equal(purePl.contentType, 'playlist');
+  assert.equal(purePl.playlistId, 'PL590L5WQmH8eYTXiTTjzo4YnK7vkCqZTI');
+  assert.equal(purePl.playlistIndex, 0);
+
+  const watchWithPl = parseAndValidateExternalUrl(
+    'https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PL590L5WQmH8eYTXiTTjzo4YnK7vkCqZTI&index=3&t=45s'
+  );
+  assert.equal(watchWithPl.ok, true);
+  assert.equal(watchWithPl.mediaKind, 'PLAYLIST', 'watch?v=...&list=... must prioritize PLAYLIST mode');
+  assert.equal(watchWithPl.playlistId, 'PL590L5WQmH8eYTXiTTjzo4YnK7vkCqZTI');
+  assert.equal(watchWithPl.playlistIndex, 2, '1-based URL index=3 maps to 0-based playlistIndex=2');
+  assert.equal(watchWithPl.initialVideoId, 'M7lc1UVf-VE');
+  assert.equal(watchWithPl.startSeconds, 45);
+
+  const privateWl = parseAndValidateExternalUrl('https://www.youtube.com/playlist?list=WL');
+  assert.equal(privateWl.ok, false);
+  assert.equal(privateWl.code, 'PRIVATE_YOUTUBE_PLAYLIST');
+
+  // Verify playlist oEmbed handling (200 OK & 404 PLAYLIST_NOT_FOUND)
+  const verifiedPl = await verifyExternalMediaEmbed(purePl, async () => ({
+    status: 200,
+    ok: true,
+    async json() {
+      return {
+        title: 'Músicas para assistir junto',
+        author_name: 'Pompeia Music',
+        thumbnail_url: 'https://i.ytimg.com/vi/M7lc1UVf-VE/hqdefault.jpg'
+      };
+    }
+  }));
+  assert.equal(verifiedPl.ok, true);
+  assert.equal(verifiedPl.media.mediaKind, 'PLAYLIST');
+  assert.equal(verifiedPl.media.playlistTitle, 'Músicas para assistir junto');
+
+  const notFoundPl = await verifyExternalMediaEmbed(purePl, async () => ({ status: 404, ok: false }));
+  assert.equal(notFoundPl.ok, false);
+  assert.equal(notFoundPl.code, 'PLAYLIST_NOT_FOUND');
+
+  // Scenario 1: Single video plays, ends, and stays stopped waiting for a new link
+  const mgr = new WatchTogetherManager();
+  const roomRes = mgr.createRoom({
+    hostName: 'Host Playlist',
+    media: makeMedia({ mediaKind: 'VIDEO', videoId: 'M7lc1UVf-VE', title: 'Vídeo Individual' })
+  });
+  const { roomId, participantId: hostId, participantToken: hostToken } = roomRes;
+
+  mgr.applyCommand(roomId, { participantId: hostId, participantToken: hostToken, action: 'play', currentTime: 0 });
+  const singleEnded = mgr.applyCommand(roomId, {
+    participantId: hostId,
+    participantToken: hostToken,
+    action: 'ended',
+    currentTime: 600,
+    durationSec: 600
+  });
+  assert.equal(singleEnded.ok, true);
+  assert.equal(singleEnded.state.sessionState, SESSION_STATES.ENDED);
+  assert.equal(singleEnded.state.playback.status, 'paused');
+  assert.equal(singleEnded.state.playback.ended, true);
+
+  // Scenario 10: Switch from Single Video -> 25-item Playlist (preserving same room!)
+  const swToPl = mgr.applyCommand(roomId, {
+    participantId: hostId,
+    participantToken: hostToken,
+    action: 'change_video',
+    media: verifiedPl.media
+  });
+  assert.equal(swToPl.ok, true);
+  assert.equal(swToPl.state.roomId, roomId);
+  assert.equal(swToPl.state.media.mediaKind, 'PLAYLIST');
+  assert.equal(swToPl.state.media.playlistId, 'PL590L5WQmH8eYTXiTTjzo4YnK7vkCqZTI');
+  assert.equal(swToPl.state.media.playlistTitle, 'Músicas para assistir junto');
+
+  // Scenario 3 & 5: Populate 25-item playlist sequence & add participants
+  const items25 = Array.from({ length: 25 }, (_, i) => ({
+    index: i,
+    videoId: `vid_${String(i + 1).padStart(7, '0')}`,
+    title: `Música ${i + 1}`
+  }));
+  const metaSync = mgr.applyCommand(roomId, {
+    participantId: hostId,
+    participantToken: hostToken,
+    action: 'playlist_metadata',
+    playlistItems: items25,
+    playlistTotalItems: 25,
+    videoId: items25[0].videoId,
+    title: items25[0].title,
+    durationSec: 210
+  });
+  assert.equal(metaSync.ok, true);
+  assert.equal(metaSync.state.media.playlistTotalItems, 25);
+  assert.equal(metaSync.state.media.playlistItems.length, 25);
+
+  const guest1 = mgr.joinRoom(roomId, { name: 'Convidado 1' });
+  assert.equal(guest1.ok, true);
+  assert.equal(guest1.state.media.playlistTotalItems, 25);
+
+  // Scenario 2 & 4: Start playback & auto-advance with anti-duplicate protection
+  mgr.applyCommand(roomId, { participantId: hostId, participantToken: hostToken, action: 'play', currentTime: 0 });
+  const adv1 = mgr.applyCommand(roomId, {
+    participantId: hostId,
+    participantToken: hostToken,
+    action: 'playlist_item_change',
+    playlistIndex: 1,
+    videoId: items25[1].videoId,
+    title: items25[1].title,
+    reason: 'auto_advance'
+  });
+  assert.equal(adv1.ok, true);
+  assert.equal(adv1.state.media.playlistIndex, 1);
+  assert.equal(adv1.state.media.title, 'Música 2');
+  const vAfterAdv1 = adv1.state.version;
+
+  // Duplicate auto_advance to the same index=1 MUST NOT bump version or desynchronize
+  const dupAdv1 = mgr.applyCommand(roomId, {
+    participantId: hostId,
+    participantToken: hostToken,
+    action: 'playlist_item_change',
+    playlistIndex: 1,
+    videoId: items25[1].videoId,
+    reason: 'auto_advance'
+  });
+  assert.equal(dupAdv1.ok, true);
+  assert.equal(dupAdv1.duplicate, true);
+  assert.equal(dupAdv1.state.version, vAfterAdv1);
+
+  // Scenario 8: Manual jump to item 12 of 25 (0-based index 11) + Scenario 6: Late joiner enters mid-sequence (12 of 25)
+  const jump12 = mgr.applyCommand(roomId, {
+    participantId: hostId,
+    participantToken: hostToken,
+    action: 'playlist_item_change',
+    playlistIndex: 11,
+    videoId: items25[11].videoId,
+    title: items25[11].title,
+    reason: 'manual_select',
+    explicitUserAction: true
+  });
+  assert.equal(jump12.ok, true);
+  assert.equal(jump12.state.media.playlistIndex, 11);
+  assert.equal(jump12.state.media.title, 'Música 12');
+
+  mgr.applyCommand(roomId, {
+    participantId: hostId,
+    participantToken: hostToken,
+    action: 'seek',
+    currentTime: 75,
+    durationSec: 240
+  });
+
+  const lateGuest = mgr.joinRoom(roomId, { name: 'Convidado Meio da Playlist' });
+  assert.equal(lateGuest.ok, true);
+  assert.equal(lateGuest.state.media.mediaKind, 'PLAYLIST');
+  assert.equal(lateGuest.state.media.playlistIndex, 11, 'Late joiner receives item 12 of 25 (index 11)');
+  assert.equal(lateGuest.state.media.videoId, items25[11].videoId);
+  assert.ok(lateGuest.state.playback.expectedPositionSec >= 75);
+
+  // Scenario 7: Host pauses playlist -> stale auto-advance MUST NOT restart playback while paused
+  const pausedPl = mgr.applyCommand(roomId, {
+    participantId: hostId,
+    participantToken: hostToken,
+    action: 'pause',
+    currentTime: 80
+  });
+  assert.equal(pausedPl.ok, true);
+  assert.equal(pausedPl.state.sessionState, SESSION_STATES.PAUSED);
+
+  const staleAutoAdv = mgr.applyCommand(roomId, {
+    participantId: hostId,
+    participantToken: hostToken,
+    action: 'playlist_item_change',
+    playlistIndex: 12,
+    reason: 'auto_advance'
+  });
+  assert.equal(staleAutoAdv.ok, true);
+  assert.equal(staleAutoAdv.staleIgnored, true);
+  assert.equal(staleAutoAdv.state.media.playlistIndex, 11, 'Paused playlist must not auto-advance on its own');
+  assert.equal(staleAutoAdv.state.playback.status, 'paused');
+
+  // Scenario 6 (Error Handling): Unavailable item logged explicitly when skipped
+  const skipUnavail = mgr.applyCommand(roomId, {
+    participantId: hostId,
+    participantToken: hostToken,
+    action: 'playlist_item_change',
+    playlistIndex: 13,
+    videoId: items25[13].videoId,
+    title: items25[13].title,
+    reason: 'skip_unavailable',
+    unavailableIndex: 12,
+    unavailableReason: 'vídeo privado',
+    explicitUserAction: true
+  });
+  assert.equal(skipUnavail.ok, true);
+  assert.equal(skipUnavail.state.media.playlistIndex, 13);
+  assert.ok(
+    skipUnavail.state.messages.some((m) => m.text.includes('Item 13 de 25 indisponível')),
+    'Unavailable playlist item must be explicitly logged in room messages'
+  );
+
+  // Scenario 11: Playlist reaches the end (item 25 of 25 -> index 25) and stops without looping
+  const endOfPl = mgr.applyCommand(roomId, {
+    participantId: hostId,
+    participantToken: hostToken,
+    action: 'playlist_item_change',
+    playlistIndex: 25,
+    reason: 'auto_advance'
+  });
+  assert.equal(endOfPl.ok, true);
+  assert.equal(endOfPl.playlistEnded, true);
+  assert.equal(endOfPl.state.sessionState, SESSION_STATES.ENDED);
+  assert.equal(endOfPl.state.playback.status, 'paused');
+  assert.equal(endOfPl.state.playback.ended, true);
+
+  // Scenario 9 & 12: Switch from Playlist -> Single Video clears playlist state and room remains 100% functional
+  const swBackToSingle = mgr.applyCommand(roomId, {
+    participantId: hostId,
+    participantToken: hostToken,
+    action: 'change_video',
+    media: makeMedia({ mediaKind: 'VIDEO', videoId: 'aqz-KE-bpKQ', title: 'Big Buck Bunny Individual' })
+  });
+  assert.equal(swBackToSingle.ok, true);
+  assert.equal(swBackToSingle.state.roomId, roomId);
+  assert.equal(swBackToSingle.state.media.mediaKind, 'VIDEO');
+  assert.equal(swBackToSingle.state.media.playlistId, '');
+  assert.equal(swBackToSingle.state.media.playlistTotalItems, 0);
+  assert.equal(swBackToSingle.state.media.playlistItems.length, 0);
+  assert.equal(swBackToSingle.state.participantCount, 3);
+});
+
+

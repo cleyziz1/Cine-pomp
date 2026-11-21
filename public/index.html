@@ -17,12 +17,12 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800&family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/design-tokens.css?v=6.0.0" />
-  <link rel="stylesheet" href="/style.css?v=6.0.0" />
-  <link rel="stylesheet" href="/theme-redesign.css?v=6.0.0" />
-  <link rel="stylesheet" href="/watch-together.css?v=6.0.0" />
-  <link rel="stylesheet" href="/portal.css?v=6.0.0" />
-  <script src="/env-config.js?v=6.0.0"></script>
+  <link rel="stylesheet" href="/design-tokens.css?v=6.1.0" />
+  <link rel="stylesheet" href="/style.css?v=6.1.0" />
+  <link rel="stylesheet" href="/theme-redesign.css?v=6.1.0" />
+  <link rel="stylesheet" href="/watch-together.css?v=6.1.0" />
+  <link rel="stylesheet" href="/portal.css?v=6.1.0" />
+  <script src="/env-config.js?v=6.1.0"></script>
   <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
   <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
@@ -865,7 +865,7 @@
       <span class="wt-entry-badge">✨ Sessão Compartilhada • Provedores Oficiais</span>
       <h1 class="wt-entry-title">Assista outros conteúdos em sincronia, sem sair daqui.</h1>
       <p class="wt-entry-subtitle">
-        Cole um link compatível (YouTube, Vimeo, Dailymotion ou mídia direta autorizada MP4/HLS) para criar sua sala instantaneamente e assistir junto com amigos.
+        Cole o link de um vídeo ou playlist compatível (YouTube, Playlists do YouTube, Vimeo, Dailymotion ou mídia direta autorizada MP4/HLS) para criar sua sala instantaneamente e assistir junto com amigos.
       </p>
 
       <div class="wt-link-card">
@@ -875,8 +875,8 @@
               type="url"
               id="wtUrlInput"
               class="wt-url-input"
-              placeholder="Cole o link do YouTube, Vimeo, Dailymotion ou .mp4 / .m3u8..."
-              aria-label="Link do vídeo externo"
+              placeholder="Cole o link de vídeo ou playlist do YouTube, Vimeo, Dailymotion ou .mp4 / .m3u8..."
+              aria-label="Link do vídeo ou playlist externa"
               autocomplete="off"
               required
             />
@@ -892,6 +892,7 @@
         <div class="wt-entry-meta-row">
           <div class="wt-supported-chips" aria-label="Provedores suportados">
             <span class="wt-chip active">YouTube (Sync)</span>
+            <span class="wt-chip active">Playlists YouTube (Sync)</span>
             <span class="wt-chip active">Vimeo (Sync)</span>
             <span class="wt-chip active">MP4 / HLS (Sync)</span>
             <span class="wt-chip">Dailymotion (Embed)</span>
@@ -1001,7 +1002,13 @@
 
           <div class="wt-actions-row">
             <div class="wt-btn-group">
+              <button type="button" id="wtPlaylistPrevBtn" class="wt-ctrl-btn hidden" title="Vídeo anterior da playlist">
+                ⏮ Anterior
+              </button>
               <button type="button" id="wtPlayPauseBtn" class="wt-ctrl-btn primary">▶ Reproduzir</button>
+              <button type="button" id="wtPlaylistNextBtn" class="wt-ctrl-btn hidden" title="Próximo vídeo da playlist">
+                ⏭ Próximo
+              </button>
               <button type="button" id="wtRewindBtn" class="wt-ctrl-btn" title="Voltar 10 segundos">-10s</button>
               <button type="button" id="wtForwardBtn" class="wt-ctrl-btn" title="Avançar 10 segundos">+10s</button>
               <button type="button" id="wtResyncBtn" class="wt-ctrl-btn" title="Ressincronizar com o tempo atual da sala">
@@ -1029,14 +1036,46 @@
             <input
               type="url"
               id="wtChangeVideoInput"
-              placeholder="Cole o novo link (YouTube, Vimeo, Dailymotion ou .mp4/.m3u8)..."
-              aria-label="Novo link do vídeo"
+              placeholder="Cole o novo link de vídeo ou playlist (YouTube, Vimeo, Dailymotion ou .mp4/.m3u8)..."
+              aria-label="Novo link de vídeo ou playlist"
               autocomplete="off"
             />
             <button type="submit" class="wt-ctrl-btn primary">Carregar na sala</button>
           </form>
           <div id="wtChangeVideoError" class="wt-change-video-error hidden" role="alert"></div>
         </div>
+
+        <!-- PAINEL DE PLAYLIST INTELIGENTE (EXIBIDO AUTOMATICAMENTE QUANDO O CONTEÚDO É PLAYLIST) -->
+        <section id="wtPlaylistPanel" class="wt-playlist-panel hidden" aria-label="Sequência da Playlist">
+          <div class="wt-playlist-header">
+            <div class="wt-playlist-title-group">
+              <span class="wt-playlist-badge">📑 PLAYLIST SINCRONIZADA</span>
+              <h4 id="wtPlaylistHeading" class="wt-playlist-heading">Playlist do YouTube</h4>
+            </div>
+            <span id="wtPlaylistCounter" class="wt-playlist-counter" role="status" aria-live="polite">
+              Reproduzindo: 1
+            </span>
+          </div>
+
+          <div class="wt-playlist-now-next">
+            <div class="wt-playlist-now-card">
+              <span class="wt-playlist-meta-label">Vídeo atual</span>
+              <strong id="wtPlaylistCurrentTitle" class="wt-playlist-meta-value">—</strong>
+            </div>
+            <div class="wt-playlist-next-card">
+              <span class="wt-playlist-meta-label">Próximo na sequência</span>
+              <strong id="wtPlaylistNextTitle" class="wt-playlist-meta-value">—</strong>
+            </div>
+          </div>
+
+          <div id="wtPlaylistQueueWrap" class="wt-playlist-queue-wrap">
+            <div class="wt-playlist-queue-head">
+              <span class="wt-section-label">Sequência da playlist</span>
+              <span id="wtPlaylistQueueHint" class="wt-playlist-queue-hint">Avanço automático até o último item</span>
+            </div>
+            <div id="wtPlaylistQueueList" class="wt-playlist-queue-list" role="list"></div>
+          </div>
+        </section>
       </div>
 
       <!-- PAINEL SOCIAL RECOLHÍVEL -->
@@ -1085,7 +1124,7 @@
     </div>
   </section>
 
-  <script src="/watch-together.js?v=6.0.0"></script>
-  <script src="/app.js?v=6.0.0"></script>
+  <script src="/watch-together.js?v=6.1.0"></script>
+  <script src="/app.js?v=6.1.0"></script>
 </body>
 </html>

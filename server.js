@@ -4459,7 +4459,7 @@ app.post('/api/watch-together/rooms/:roomId/command', async (req, res) => {
   if (!result.ok) {
     return res.status(result.status || 400).json(result);
   }
-  if (!result.heartbeat && !result.duplicate && !result.staleIgnored && result.state) {
+  if (!result.heartbeat && !result.duplicate && !result.staleIgnored && !result.unchanged && result.state) {
     broadcastWtRoomState(result.state.roomId, result.state);
     if (result.closed || result.state.closed) {
       wtIo.in(result.state.roomId).socketsLeave(result.state.roomId);
@@ -4542,7 +4542,7 @@ wtIo.on('connection', (socket) => {
     }
     const result = watchTogether.applyCommand(boundRoomId, cmd);
     if (typeof ack === 'function') ack(result);
-    if (result.ok && !result.heartbeat && !result.duplicate && !result.staleIgnored && result.state) {
+    if (result.ok && !result.heartbeat && !result.duplicate && !result.staleIgnored && !result.unchanged && result.state) {
       broadcastWtRoomState(boundRoomId, result.state);
       if (result.closed || result.state.closed) {
         const closingRoomId = boundRoomId;

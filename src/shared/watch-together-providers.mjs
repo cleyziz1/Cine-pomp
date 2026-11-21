@@ -9,6 +9,7 @@
 // ============================================================================
 
 const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const YOUTUBE_PLAYLIST_ID_RE = /^(?!WL$|LL$)[A-Za-z0-9_-]{10,64}$/;
 const VIMEO_VIDEO_ID_RE = /^\d{5,12}$/;
 const DAILYMOTION_VIDEO_ID_RE = /^[A-Za-z0-9]{5,10}$/;
 
@@ -80,6 +81,7 @@ export const SUPPORTED_EXTERNAL_PROVIDERS = Object.freeze({
       currentTime: true,
       events: true,
       changeContent: true,
+      playlist: true,
       sync: true,
       syncLevel: 'full',
       errorHandling: true,
@@ -92,16 +94,23 @@ export const SUPPORTED_EXTERNAL_PROVIDERS = Object.freeze({
       let videoId = '';
       let contentType = 'video';
       const pathParts = parsedUrl.pathname.split('/').filter(Boolean);
+      const rawList = String(parsedUrl.searchParams.get('list') || '').trim();
 
       if (host === 'youtu.be' || host === 'www.youtu.be') {
         videoId = pathParts[0] || '';
       } else if (pathParts[0] === 'watch') {
         videoId = parsedUrl.searchParams.get('v') || '';
+      } else if (pathParts[0] === 'playlist') {
+        contentType = 'playlist';
       } else if (pathParts[0] === 'shorts' && pathParts[1]) {
         videoId = pathParts[1];
         contentType = 'short';
       } else if (pathParts[0] === 'embed' && pathParts[1]) {
-        videoId = pathParts[1];
+        if (pathParts[1].toLowerCase() === 'videoseries') {
+          contentType = 'playlist';
+        } else {
+          videoId = pathParts[1];
+        }
       } else if (pathParts[0] === 'live' && pathParts[1]) {
         videoId = pathParts[1];
         contentType = 'live';
@@ -110,11 +119,15 @@ export const SUPPORTED_EXTERNAL_PROVIDERS = Object.freeze({
       }
 
       videoId = String(videoId).trim();
-      if (!YOUTUBE_VIDEO_ID_RE.test(videoId)) {
+      const hasValidVideoId = YOUTUBE_VIDEO_ID_RE.test(videoId);
+
+      // Playlists pessoais privadas (WL = Watch Later, LL = Liked Videos) não são incorporáveis
+      if ((rawList === 'WL' || rawList === 'LL') && !hasValidVideoId) {
         return {
           ok: false,
-          code: 'INVALID_YOUTUBE_ID',
-          error: 'Link do YouTube reconhecido, mas o identificador do vídeo é inválido ou incompleto.'
+          code: 'PRIVATE_YOUTUBE_PLAYLIST',
+          error:
+            'A playlist pessoal "Assistir mais tarde" (WL) ou "Vídeos marcados com gostei" (LL) é privada da sua conta e não pode ser reproduzida em salas compartilhadas.'
         };
       }
 
@@ -122,10 +135,67 @@ export const SUPPORTED_EXTERNAL_PROVIDERS = Object.freeze({
         parsedUrl.searchParams.get('t') || parsedUrl.searchParams.get('start') || ''
       );
 
+      // Prioriza modo PLAYLIST sempre que houver um identificador de playlist público/válido na URL
+      if (rawList && rawList !== 'WL' && rawList !== 'LL') {
+        if (!YOUTUBE_PLAYLIST_ID_RE.test(rawList)) {
+          if (!hasValidVideoId) {
+            return {
+              ok: false,
+              code: 'INVALID_YOUTUBE_PLAYLIST_ID',
+              error: 'Link de playlist do YouTube reconhecido, mas o identificador da playlist é inválido ou incompleto.'
+            };
+          }
+        } else {
+          const rawIndex = Number(parsedUrl.searchParams.get('index') || 0);
+          // No YouTube, ?index=1 na URL equivale ao índice 0 da IFrame Player API
+          const playlistIndex =
+            Number.isFinite(rawIndex) && rawIndex >= 1 ? Math.min(500, Math.floor(rawIndex) - 1) : 0;
+          const initialVideoId = hasValidVideoId ? videoId : '';
+
+          return {
+            ok: true,
+            provider: 'youtube',
+            providerLabel: 'YouTube Playlist',
+            mediaKind: 'PLAYLIST',
+            contentType: 'playlist',
+            playlistId: rawList,
+            playlistIndex,
+            initialVideoId,
+            videoId: initialVideoId || rawList,
+            startSeconds,
+            canonicalUrl: initialVideoId
+              ? `https://www.youtube.com/watch?v=${initialVideoId}&list=${rawList}`
+              : `https://www.youtube.com/playlist?list=${rawList}`,
+            embedUrl: `https://www.youtube.com/embed/videoseries?list=${rawList}`,
+            thumbnailUrl: initialVideoId ? `https://i.ytimg.com/vi/${initialVideoId}/hqdefault.jpg` : '',
+            capabilities: SUPPORTED_EXTERNAL_PROVIDERS.youtube.capabilities
+          };
+        }
+      }
+
+      if (contentType === 'playlist' && !rawList) {
+        return {
+          ok: false,
+          code: 'INVALID_YOUTUBE_PLAYLIST_ID',
+          error: 'Link de playlist do YouTube sem parâmetro list= válido.'
+        };
+      }
+
+      if (!hasValidVideoId) {
+        return {
+          ok: false,
+          code: 'INVALID_YOUTUBE_ID',
+          error: 'Link do YouTube reconhecido, mas o identificador do vídeo é inválido ou incompleto.'
+        };
+      }
+
       return {
         ok: true,
         provider: 'youtube',
         providerLabel: 'YouTube',
+        mediaKind: 'VIDEO',
+        playlistId: '',
+        playlistIndex: 0,
         videoId,
         contentType,
         startSeconds,
@@ -447,6 +517,96 @@ export async function verifyExternalMediaEmbed(parsedMedia, fetchImpl = globalTh
   };
 
   if (parsedMedia.provider === 'youtube') {
+    const isPlaylist = parsedMedia.mediaKind === 'PLAYLIST' && Boolean(parsedMedia.playlistId);
+
+    if (isPlaylist) {
+      const safePlaylistCanonical = `https://www.youtube.com/playlist?list=${encodeURIComponent(parsedMedia.playlistId)}`;
+      const playlistOembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(safePlaylistCanonical)}&format=json`;
+      let playlistTitle = '';
+      let author = 'YouTube';
+      let thumbnailUrl = parsedMedia.thumbnailUrl || '';
+      let verifiedVia = 'format_validated_client_check';
+
+      try {
+        const res = await fetchWithTimeout(playlistOembedUrl);
+        if (res.status === 401 || res.status === 403) {
+          return {
+            ok: false,
+            embeddable: false,
+            code: 'PLAYLIST_EMBED_DISABLED',
+            error: 'Esta playlist do YouTube é privada ou não permite incorporação externa.'
+          };
+        }
+        if (res.status === 404 && !parsedMedia.initialVideoId) {
+          return {
+            ok: false,
+            embeddable: false,
+            code: 'PLAYLIST_NOT_FOUND',
+            error: 'Playlist não encontrada, privada, vazia ou removida no YouTube.'
+          };
+        }
+        if (res.ok) {
+          const meta = await res.json();
+          playlistTitle = String(meta.title || '').trim().slice(0, 180);
+          author = String(meta.author_name || 'YouTube').trim().slice(0, 120);
+          if (typeof meta.thumbnail_url === 'string' && /^https:\/\/i\.ytimg\.com\//.test(meta.thumbnail_url)) {
+            thumbnailUrl = meta.thumbnail_url;
+          }
+          verifiedVia = 'youtube_playlist_oembed';
+        }
+      } catch (_) {}
+
+      let initialVideoTitle = '';
+      if (parsedMedia.initialVideoId && YOUTUBE_VIDEO_ID_RE.test(parsedMedia.initialVideoId)) {
+        const safeVideoCanonical = `https://www.youtube.com/watch?v=${encodeURIComponent(parsedMedia.initialVideoId)}`;
+        const videoOembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(safeVideoCanonical)}&format=json`;
+        try {
+          const vRes = await fetchWithTimeout(videoOembedUrl);
+          if (vRes.ok) {
+            const vMeta = await vRes.json();
+            initialVideoTitle = String(vMeta.title || '').trim().slice(0, 180);
+            if (!author || author === 'YouTube') {
+              author = String(vMeta.author_name || 'YouTube').trim().slice(0, 120);
+            }
+            if (!thumbnailUrl && typeof vMeta.thumbnail_url === 'string' && /^https:\/\/i\.ytimg\.com\//.test(vMeta.thumbnail_url)) {
+              thumbnailUrl = vMeta.thumbnail_url;
+            }
+          }
+        } catch (_) {}
+      }
+
+      const displayTitle =
+        initialVideoTitle ||
+        playlistTitle ||
+        `Playlist do YouTube (${parsedMedia.playlistId})`;
+
+      return {
+        ok: true,
+        embeddable: true,
+        verifiedVia,
+        media: {
+          provider: 'youtube',
+          providerLabel: 'YouTube Playlist',
+          mediaKind: 'PLAYLIST',
+          contentType: 'playlist',
+          playlistId: parsedMedia.playlistId,
+          playlistTitle: playlistTitle || '',
+          playlistIndex: Number(parsedMedia.playlistIndex) || 0,
+          playlistTotalItems: 0,
+          playlistItems: [],
+          initialVideoId: parsedMedia.initialVideoId || '',
+          videoId: parsedMedia.initialVideoId || parsedMedia.playlistId,
+          canonicalUrl: parsedMedia.canonicalUrl,
+          embedUrl: parsedMedia.embedUrl,
+          startSeconds: parsedMedia.startSeconds || 0,
+          title: displayTitle,
+          author,
+          thumbnailUrl,
+          capabilities: SUPPORTED_EXTERNAL_PROVIDERS.youtube.capabilities
+        }
+      };
+    }
+
     const safeCanonical = `https://www.youtube.com/watch?v=${encodeURIComponent(parsedMedia.videoId)}`;
     const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(safeCanonical)}&format=json`;
     try {
@@ -476,6 +636,12 @@ export async function verifyExternalMediaEmbed(parsedMedia, fetchImpl = globalTh
           media: {
             provider: 'youtube',
             providerLabel: 'YouTube',
+            mediaKind: 'VIDEO',
+            playlistId: '',
+            playlistTitle: '',
+            playlistIndex: 0,
+            playlistTotalItems: 0,
+            playlistItems: [],
             videoId: parsedMedia.videoId,
             contentType: parsedMedia.contentType || 'video',
             canonicalUrl: parsedMedia.canonicalUrl,
@@ -500,6 +666,12 @@ export async function verifyExternalMediaEmbed(parsedMedia, fetchImpl = globalTh
       media: {
         provider: 'youtube',
         providerLabel: 'YouTube',
+        mediaKind: 'VIDEO',
+        playlistId: '',
+        playlistTitle: '',
+        playlistIndex: 0,
+        playlistTotalItems: 0,
+        playlistItems: [],
         videoId: parsedMedia.videoId,
         contentType: parsedMedia.contentType || 'video',
         canonicalUrl: parsedMedia.canonicalUrl,

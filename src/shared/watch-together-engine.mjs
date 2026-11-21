@@ -68,6 +68,65 @@ export function sanitizeChatText(raw) {
     .slice(0, 320);
 }
 
+const MAX_PLAYLIST_ITEMS = 200;
+
+export function sanitizePlaylistItems(rawItems) {
+  if (!Array.isArray(rawItems)) return [];
+  const out = [];
+  for (let i = 0; i < Math.min(rawItems.length, MAX_PLAYLIST_ITEMS); i++) {
+    const item = rawItems[i];
+    if (typeof item === 'string') {
+      const vid = item.trim().slice(0, 32);
+      if (vid) out.push({ index: i, videoId: vid, title: '' });
+    } else if (item && typeof item === 'object') {
+      const vid = String(item.videoId || '').trim().slice(0, 32);
+      if (!vid) continue;
+      out.push({
+        index: Number.isFinite(Number(item.index)) ? Math.max(0, Math.floor(Number(item.index))) : i,
+        videoId: vid,
+        title: String(item.title || '').trim().slice(0, 180)
+      });
+    }
+  }
+  return out;
+}
+
+export function buildNormalizedRoomMedia(media = {}) {
+  const isPlaylist =
+    media.mediaKind === 'PLAYLIST' ||
+    media.contentType === 'playlist' ||
+    Boolean(media.playlistId && String(media.playlistId).trim());
+  const playlistId = isPlaylist ? String(media.playlistId || '').trim().slice(0, 64) : '';
+  const playlistItems = isPlaylist ? sanitizePlaylistItems(media.playlistItems) : [];
+  const playlistIndex = isPlaylist ? Math.max(0, Math.floor(Number(media.playlistIndex) || 0)) : 0;
+  const playlistTotalItems = isPlaylist
+    ? Math.max(playlistItems.length, Math.max(0, Math.floor(Number(media.playlistTotalItems) || 0)))
+    : 0;
+  const videoId = String(media.videoId || playlistId || '').trim();
+
+  return {
+    provider: media.provider || 'youtube',
+    providerLabel: media.providerLabel || (isPlaylist ? 'YouTube Playlist' : 'YouTube'),
+    mediaKind: isPlaylist ? 'PLAYLIST' : 'VIDEO',
+    contentType: isPlaylist ? 'playlist' : media.contentType || 'video',
+    playlistId,
+    playlistTitle: isPlaylist ? String(media.playlistTitle || '').trim().slice(0, 180) : '',
+    playlistIndex,
+    playlistTotalItems,
+    playlistItems,
+    initialVideoId: isPlaylist ? String(media.initialVideoId || '').trim() : '',
+    videoId,
+    canonicalUrl: media.canonicalUrl || '',
+    embedUrl: media.embedUrl || '',
+    streamUrl: media.streamUrl || '',
+    title: String(media.title || (isPlaylist ? `Playlist (${playlistId})` : `Vídeo (${videoId})`)).slice(0, 180),
+    author: String(media.author || media.providerLabel || 'Externo').slice(0, 120),
+    thumbnailUrl: media.thumbnailUrl || '',
+    durationSec: Number(media.durationSec) || 0,
+    capabilities: media.capabilities || null
+  };
+}
+
 export function normalizeWatchTogetherRoomId(raw) {
   const upper = String(raw || '')
     .trim()
@@ -246,20 +305,7 @@ export class WatchTogetherManager {
       lastEventId: `rehydrate_${now}`,
       lastPauseVersion: Math.max(1, Number(snap.lastPauseVersion) || baseVersion),
       seenEventIds: new Set(),
-      media: {
-        provider: media.provider,
-        providerLabel: media.providerLabel || 'YouTube',
-        videoId: media.videoId,
-        contentType: media.contentType || 'video',
-        canonicalUrl: media.canonicalUrl || '',
-        embedUrl: media.embedUrl || '',
-        streamUrl: media.streamUrl || '',
-        title: String(media.title || `Vídeo (${media.videoId})`).slice(0, 180),
-        author: String(media.author || media.providerLabel || 'Externo').slice(0, 120),
-        thumbnailUrl: media.thumbnailUrl || '',
-        durationSec: Number(media.durationSec) || 0,
-        capabilities: media.capabilities || null
-      },
+      media: buildNormalizedRoomMedia(media),
       playback: {
         status,
         basePositionSec: Math.max(0, Number(pb.basePositionSec) || 0),
@@ -385,20 +431,7 @@ export class WatchTogetherManager {
       lastEventId: `init_${now}`,
       lastPauseVersion: 1,
       seenEventIds: new Set(),
-      media: {
-        provider: media.provider,
-        providerLabel: media.providerLabel || 'YouTube',
-        videoId: media.videoId,
-        contentType: media.contentType || 'video',
-        canonicalUrl: media.canonicalUrl,
-        embedUrl: media.embedUrl,
-        streamUrl: media.streamUrl || '',
-        title: String(media.title || `Vídeo (${media.videoId})`).slice(0, 180),
-        author: String(media.author || media.providerLabel || 'Externo').slice(0, 120),
-        thumbnailUrl: media.thumbnailUrl || '',
-        durationSec: Number(media.durationSec) || 0,
-        capabilities: media.capabilities || null
-      },
+      media: buildNormalizedRoomMedia(media),
       playback: {
         status: 'paused',
         basePositionSec: Math.max(0, Number(media.startSeconds) || 0),
@@ -743,6 +776,7 @@ export class WatchTogetherManager {
       room.sessionState = SESSION_STATES.ENDED;
       room.playback = {
         status: 'paused',
+        ended: true,
         basePositionSec: requestedDuration > 0 ? requestedDuration : requestedPos,
         serverTimestampMs: now,
         playbackRate: requestedRate,
@@ -753,6 +787,225 @@ export class WatchTogetherManager {
       room.lastPauseVersion = room.version;
       room.lastEventId = eventId || `ended_${now}`;
       room.lastActivityAt = now;
+      if (room.media.mediaKind === 'PLAYLIST') {
+        this.pushSystemMessage(
+          room,
+          `🏁 Playlist finalizada${room.media.playlistTotalItems ? ` (${room.media.playlistTotalItems} itens)` : ''}. Aguardando nova escolha do anfitrião.`,
+          now
+        );
+      } else {
+        this.pushSystemMessage(room, `🏁 Vídeo finalizado. Aguardando novo link do anfitrião.`, now);
+      }
+      return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
+    }
+
+    if (action === 'playlist_metadata') {
+      if (room.media.mediaKind !== 'PLAYLIST') {
+        return { ok: true, status: 200, unchanged: true, state: this.serializeRoomState(room, now) };
+      }
+      let changed = false;
+      const incomingItems = sanitizePlaylistItems(payload.playlistItems || payload.playlistVideoIds);
+      if (incomingItems.length > 0) {
+        // Mescla títulos já conhecidos com a nova lista de IDs
+        const knownTitles = new Map();
+        for (const oldItem of room.media.playlistItems || []) {
+          if (oldItem && oldItem.videoId && oldItem.title) {
+            knownTitles.set(oldItem.videoId, oldItem.title);
+          }
+        }
+        const merged = incomingItems.map((it, idx) => ({
+          index: idx,
+          videoId: it.videoId,
+          title: it.title || knownTitles.get(it.videoId) || ''
+        }));
+        const oldSig = JSON.stringify(room.media.playlistItems || []);
+        const newSig = JSON.stringify(merged);
+        if (oldSig !== newSig) {
+          room.media.playlistItems = merged;
+          changed = true;
+        }
+        if (room.media.playlistTotalItems !== merged.length) {
+          room.media.playlistTotalItems = merged.length;
+          changed = true;
+        }
+      } else if (Number(payload.playlistTotalItems) > 0 && room.media.playlistTotalItems !== Number(payload.playlistTotalItems)) {
+        room.media.playlistTotalItems = Math.min(MAX_PLAYLIST_ITEMS, Math.floor(Number(payload.playlistTotalItems)));
+        changed = true;
+      }
+
+      if (payload.playlistTitle && String(payload.playlistTitle).trim() && !room.media.playlistTitle) {
+        room.media.playlistTitle = String(payload.playlistTitle).trim().slice(0, 180);
+        changed = true;
+      }
+
+      const currentVid = String(payload.videoId || '').trim();
+      if (currentVid && /^[A-Za-z0-9_-]{11}$/.test(currentVid) && room.media.videoId !== currentVid) {
+        room.media.videoId = currentVid;
+        room.media.thumbnailUrl = `https://i.ytimg.com/vi/${currentVid}/hqdefault.jpg`;
+        changed = true;
+      }
+
+      const currentTitle = String(payload.title || '').trim().slice(0, 180);
+      if (currentTitle && room.media.title !== currentTitle) {
+        room.media.title = currentTitle;
+        changed = true;
+      }
+
+      if (currentVid && currentTitle && Array.isArray(room.media.playlistItems)) {
+        const matchItem = room.media.playlistItems.find((it) => it.videoId === currentVid);
+        if (matchItem && matchItem.title !== currentTitle) {
+          matchItem.title = currentTitle;
+          changed = true;
+        }
+      }
+
+      if (Number(payload.durationSec) > 0 && room.media.durationSec !== Number(payload.durationSec)) {
+        room.media.durationSec = Number(payload.durationSec);
+        room.playback.durationSec = Number(payload.durationSec);
+        changed = true;
+      }
+
+      if (!changed) {
+        return { ok: true, status: 200, unchanged: true, state: this.serializeRoomState(room, now) };
+      }
+
+      room.version += 1;
+      room.lastEventId = eventId || `plmeta_${now}`;
+      room.lastActivityAt = now;
+      return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
+    }
+
+    if (action === 'playlist_item_change') {
+      if (room.media.mediaKind !== 'PLAYLIST') {
+        return {
+          ok: false,
+          status: 400,
+          code: 'NOT_A_PLAYLIST',
+          error: 'O conteúdo atual da sala não é uma playlist.'
+        };
+      }
+
+      const reason = String(payload.reason || 'auto_advance').trim();
+      const isAutoAdvance = reason === 'auto_advance' || reason === 'skip_unavailable';
+
+      // Quando a sala está PAUSED, o avanço automático não pode reiniciar a reprodução sozinho!
+      if (isAutoAdvance && room.sessionState === SESSION_STATES.PAUSED && !payload.explicitUserAction) {
+        return {
+          ok: true,
+          status: 200,
+          staleIgnored: true,
+          state: this.serializeRoomState(room, now)
+        };
+      }
+
+      const requestedIndex = Number(payload.playlistIndex);
+      const targetIndex = Number.isFinite(requestedIndex) && requestedIndex >= 0
+        ? Math.floor(requestedIndex)
+        : room.media.playlistIndex + 1;
+
+      const totalItems = Number(room.media.playlistTotalItems) || (room.media.playlistItems ? room.media.playlistItems.length : 0);
+
+      // Se ultrapassou o último item conhecido da playlist, encerra a reprodução sem reiniciar (sem loop!)
+      if (totalItems > 0 && targetIndex >= totalItems) {
+        room.sessionState = SESSION_STATES.ENDED;
+        room.playback = {
+          ...room.playback,
+          status: 'paused',
+          ended: true,
+          basePositionSec: requestedDuration > 0 ? requestedDuration : requestedPos,
+          serverTimestampMs: now,
+          updatedBy: participant.name
+        };
+        room.version += 1;
+        room.lastPauseVersion = room.version;
+        room.lastEventId = eventId || `plend_${now}`;
+        room.lastActivityAt = now;
+        this.pushSystemMessage(
+          room,
+          `🏁 Playlist concluída (${totalItems} de ${totalItems}). Aguardando nova escolha do anfitrião.`,
+          now
+        );
+        return { ok: true, status: 200, playlistEnded: true, state: this.serializeRoomState(room, now) };
+      }
+
+      const queueItem = Array.isArray(room.media.playlistItems)
+        ? room.media.playlistItems[targetIndex] || null
+        : null;
+      const incomingVideoId = String(payload.videoId || (queueItem && queueItem.videoId) || '').trim();
+
+      // Proteção anti-duplicidade: se outro evento já avançou a sala para este mesmo índice e vídeo, ignora sem bump de versão
+      if (
+        isAutoAdvance &&
+        room.media.playlistIndex === targetIndex &&
+        (!incomingVideoId || room.media.videoId === incomingVideoId)
+      ) {
+        return {
+          ok: true,
+          status: 200,
+          duplicate: true,
+          state: this.serializeRoomState(room, now)
+        };
+      }
+
+      room.media.playlistIndex = targetIndex;
+      if (incomingVideoId) {
+        room.media.videoId = incomingVideoId;
+        if (/^[A-Za-z0-9_-]{11}$/.test(incomingVideoId)) {
+          room.media.thumbnailUrl = `https://i.ytimg.com/vi/${incomingVideoId}/hqdefault.jpg`;
+        }
+      }
+
+      const incomingTitle = String(payload.title || (queueItem && queueItem.title) || '').trim().slice(0, 180);
+      if (incomingTitle) {
+        room.media.title = incomingTitle;
+        if (queueItem) queueItem.title = incomingTitle;
+      } else if (room.media.playlistTitle) {
+        room.media.title = `${room.media.playlistTitle} — Item ${targetIndex + 1}`;
+      } else {
+        room.media.title = `Item ${targetIndex + 1} da Playlist${incomingVideoId ? ` (${incomingVideoId})` : ''}`;
+      }
+
+      const shouldPause = Boolean(payload.keepPaused);
+      room.sessionState = shouldPause ? SESSION_STATES.PAUSED : SESSION_STATES.PLAYING;
+      room.playback = {
+        status: shouldPause ? 'paused' : 'playing',
+        ended: false,
+        basePositionSec: 0,
+        serverTimestampMs: now,
+        playbackRate: requestedRate,
+        durationSec: Number(payload.durationSec) || 0,
+        updatedBy: participant.name
+      };
+      room.version += 1;
+      if (shouldPause) room.lastPauseVersion = room.version;
+      room.lastEventId = eventId || `plitem_${targetIndex}_${now}`;
+      room.lastActivityAt = now;
+
+      const countSuffix = totalItems > 0 ? ` de ${totalItems}` : '';
+      if (reason === 'skip_unavailable') {
+        const failedIdx = Number.isFinite(Number(payload.unavailableIndex))
+          ? Number(payload.unavailableIndex) + 1
+          : targetIndex;
+        const failReason = String(payload.unavailableReason || 'vídeo privado ou incorporação desativada').slice(0, 120);
+        this.pushSystemMessage(
+          room,
+          `⚠️ Item ${failedIdx}${countSuffix} indisponível (${failReason}). Avançando para o item ${targetIndex + 1}${countSuffix}.`,
+          now
+        );
+      } else if (reason === 'auto_advance') {
+        this.pushSystemMessage(
+          room,
+          `⏭️ Playlist avançou automaticamente para o item ${targetIndex + 1}${countSuffix}: "${room.media.title}".`,
+          now
+        );
+      } else {
+        this.pushSystemMessage(
+          room,
+          `${participant.name} selecionou o item ${targetIndex + 1}${countSuffix} da playlist: "${room.media.title}".`,
+          now
+        );
+      }
+
       return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
     }
 
@@ -784,26 +1037,15 @@ export class WatchTogetherManager {
 
     if (action === 'change_video') {
       const nextMedia = payload.media;
-      if (!nextMedia || !nextMedia.provider || !nextMedia.videoId) {
-        return { ok: false, status: 400, code: 'INVALID_MEDIA', error: 'Novo vídeo inválido.' };
+      if (!nextMedia || !nextMedia.provider || (!nextMedia.videoId && !nextMedia.playlistId)) {
+        return { ok: false, status: 400, code: 'INVALID_MEDIA', error: 'Novo conteúdo inválido.' };
       }
       room.sessionState = SESSION_STATES.PAUSED;
-      room.media = {
-        provider: nextMedia.provider,
-        providerLabel: nextMedia.providerLabel || 'YouTube',
-        videoId: nextMedia.videoId,
-        contentType: nextMedia.contentType || 'video',
-        canonicalUrl: nextMedia.canonicalUrl,
-        embedUrl: nextMedia.embedUrl,
-        streamUrl: nextMedia.streamUrl || '',
-        title: String(nextMedia.title || `Vídeo (${nextMedia.videoId})`).slice(0, 180),
-        author: String(nextMedia.author || nextMedia.providerLabel || 'Externo').slice(0, 120),
-        thumbnailUrl: nextMedia.thumbnailUrl || '',
-        durationSec: Number(nextMedia.durationSec) || 0,
-        capabilities: nextMedia.capabilities || null
-      };
+      // Substitui integralmente o conteúdo e limpa qualquer estado residual de playlist anterior se o novo for VIDEO
+      room.media = buildNormalizedRoomMedia(nextMedia);
       room.playback = {
         status: 'paused',
+        ended: false,
         basePositionSec: Math.max(0, Number(nextMedia.startSeconds) || 0),
         serverTimestampMs: now,
         playbackRate: 1,
@@ -814,7 +1056,8 @@ export class WatchTogetherManager {
       room.lastPauseVersion = room.version;
       room.lastEventId = eventId || `video_${now}`;
       room.lastActivityAt = now;
-      this.pushSystemMessage(room, `${participant.name} trocou o conteúdo para "${room.media.title}".`, now);
+      const kindLabel = room.media.mediaKind === 'PLAYLIST' ? 'a playlist' : 'o vídeo';
+      this.pushSystemMessage(room, `${participant.name} trocou para ${kindLabel} "${room.media.title}".`, now);
       return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
     }
 

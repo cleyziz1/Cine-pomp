@@ -2807,7 +2807,7 @@ export class WatchTogetherRoomDO {
           const result = this.manager.applyCommand(this.roomId, cmd);
           if (!result.ok) {
             serverSock.send(JSON.stringify({ type: 'wt_error', ...result }));
-          } else if (!result.heartbeat && !result.duplicate && !result.staleIgnored && result.state) {
+          } else if (!result.heartbeat && !result.duplicate && !result.staleIgnored && !result.unchanged && result.state) {
             await this.persistRoom();
             this.broadcastState(result.state, { closeAllAfter: Boolean(result.closed || result.state.closed) });
           }
@@ -2893,7 +2893,7 @@ export class WatchTogetherRoomDO {
       if (path === '/command') {
         const result = this.manager.applyCommand(targetId, body);
         if (!result.ok) return jsonResponse(result, result.status || 400);
-        if (!result.duplicate && !result.staleIgnored && result.state) {
+        if (!result.duplicate && !result.staleIgnored && !result.unchanged && result.state) {
           await this.persistRoom();
           if (!result.heartbeat) {
             this.broadcastState(result.state, { closeAllAfter: Boolean(result.closed || result.state.closed) });
