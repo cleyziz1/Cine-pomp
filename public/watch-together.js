@@ -1566,9 +1566,24 @@
       }
     }
 
+    function normalizeClientRoomId(raw) {
+      const upper = String(raw || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9-]/g, '');
+      if (!upper) return '';
+      const prefixed = upper.startsWith('WT-') ? upper : `WT-${upper}`;
+      return /^WT-[A-Z0-9]{4,12}$/.test(prefixed) ? prefixed : '';
+    }
+
+    function extractRouteRoomId() {
+      const m = (window.location.pathname || '').match(/^\/assistir-junto\/([A-Za-z0-9-]+)/);
+      return m && m[1] ? normalizeClientRoomId(m[1]) : '';
+    }
+
     async function sendRoomCommand(action, extra = {}) {
-      const resolvedRoomId = normalizeRoomId(
-        activeRoomId || (roomState && roomState.roomId) || parseWatchTogetherRoute().roomId
+      const resolvedRoomId = normalizeClientRoomId(
+        activeRoomId || (roomState && roomState.roomId) || extractRouteRoomId()
       );
       if (resolvedRoomId && !activeRoomId) {
         activeRoomId = resolvedRoomId;
