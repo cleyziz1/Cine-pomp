@@ -1415,38 +1415,74 @@
 
     let queueRenderKey = '';
     function renderSharedQueue(state, canCtrl) {
-      const list = document.getElementById('wtSharedQueue');
+      const list = document.getElementById('wtQueueList');
       if (!list) return;
       const queue = state.queue || [];
-      const key = `${state.roomId}:${state.queueVersion}:${canCtrl}`;
+      const key = `${state.roomId}:${state.queueVersion}:${state.currentQueueItemId}:${state.closed}:${canCtrl}`;
       if (key === queueRenderKey) return;
       queueRenderKey = key;
+      document.getElementById('wtQueueCountBadge').textContent = String(queue.length);
+      document.getElementById('wtQueueQuickInput').disabled = Boolean(state.closed);
+      document.getElementById('wtQueueQuickAddBtn').disabled = Boolean(state.closed);
+      document.getElementById('wtPlayNowBtn').disabled = !canCtrl;
+      const summary = document.getElementById('wtQueueNowNextSummary');
+      summary.replaceChildren();
+      const titleFor = media => !media ? '—' : media.title === 'Vídeo do YouTube' ? media.videoId : media.title;
+      for (const line of [`Tocando: ${titleFor(state.media)}`, `Próximo: ${titleFor(queue[0]?.media)}`]) {
+        const row = document.createElement('div');
+        row.textContent = line;
+        summary.append(row);
+      }
       list.replaceChildren();
+      if (!queue.length) {
+        list.textContent = 'Nenhum vídeo na fila.';
+        return;
+      }
       for (const [index, item] of queue.entries()) {
-        const row = document.createElement('li');
-        row.textContent = item.media.title === 'Vídeo do YouTube' ? item.media.videoId : item.media.title;
+        const row = document.createElement('div');
+        row.className = 'wt-queue-item';
+        row.setAttribute('role', 'listitem');
+        const thumb = document.createElement('img');
+        thumb.className = 'wt-queue-thumb';
+        thumb.alt = '';
+        thumb.loading = 'lazy';
+        if (/^[A-Za-z0-9_-]{11}$/.test(item.media.videoId)) {
+          thumb.src = `https://i.ytimg.com/vi/${item.media.videoId}/hqdefault.jpg`;
+        }
+        const title = document.createElement('span');
+        title.className = 'wt-queue-item-title';
+        title.textContent = titleFor(item.media);
+        title.title = title.textContent;
+        const actions = document.createElement('div');
+        actions.className = 'wt-queue-actions';
         if (canCtrl) {
           for (const [label, action, toIndex] of [
             ['Subir', 'queue_reorder', index - 1], ['Descer', 'queue_reorder', index + 1], ['Remover', 'queue_remove']
           ]) {
             const button = document.createElement('button');
+            button.className = 'wt-queue-mini-btn';
             button.type = 'button';
             button.textContent = label;
             button.disabled = toIndex === -1 || toIndex === queue.length;
             button.addEventListener('click', async () => {
               const result = await sendRoomCommand(action, { queueItemId: item.id, queueVersion: state.queueVersion, toIndex });
-              showQueueStatus(result?.ok ? 'Fila atualizada.' : result?.error || 'Não foi possível atualizar a fila.');
+              showQueueStatus(result?.ok ? 'Fila atualizada.' : result?.error || 'Não foi possível atualizar a fila.', !result?.ok);
             });
-            row.append(' ', button);
+            actions.append(button);
           }
         }
+        row.append(thumb, title, actions);
         list.append(row);
       }
     }
 
-    function showQueueStatus(message) {
-      const status = document.getElementById('wtSharedQueueStatus');
-      if (status) status.textContent = message;
+    function showQueueStatus(message, error = false) {
+      const status = document.getElementById('wtQueueQuickStatus');
+      if (status) {
+        status.textContent = message;
+        status.classList.toggle('hidden', !message);
+        status.classList.toggle('error', error);
+      }
     }
 
     function renderRoomMetadataAndSocial(state) {
@@ -2968,40 +3004,53 @@
       });
     }
 
-    if (changeVideoBar) {
-      changeVideoBar.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const nextUrl = (changeVideoInput && changeVideoInput.value || '').trim();
-        if (!nextUrl) return;
-        if (changeVideoError) changeVideoError.classList.add('hidden');
-        let host;
-        try { host = new URL(nextUrl).hostname.toLowerCase(); } catch { return; }
-        const isYouTube = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be', 'www.youtu.be',
-          'youtube-nocookie.com', 'www.youtube-nocookie.com'].includes(host);
-        if (!isYouTube && !iCanControl()) {
-          showQueueStatus('Somente um controlador pode trocar a mídia por outro provedor.');
-          return;
-        }
-        if (changeVideoBar.dataset.pending === 'true') return;
-        changeVideoBar.dataset.pending = 'true';
-        let res;
-        try {
-          res = await sendRoomCommand(isYouTube ? 'queue_add' : 'change_video', { url: nextUrl });
-        } finally {
-          changeVideoBar.dataset.pending = 'false';
-        }
-        if (!res || !res.ok) {
-          if (changeVideoError) {
-            changeVideoError.textContent = (res && res.error) || 'Não foi possível trocar para este vídeo.';
+    async function submitQueueLink(event) {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const input = form.querySelector('input');
+      const url = input.value.trim();
+      if (!url || form.dataset.pending === 'true') return;
+      form.dataset.pending = 'true';
+      try {
+        const result = await sendRoomCommand('queue_add', { url });
+        if (result?.ok) {
+          input.value = '';
+          if (form === changeVideoBar) form.classList.add('hidden');
+          showQueueStatus('Link adicionado à fila.');
+        } else {
+          const message = result?.error || 'Não foi possível adicionar este link.';
+          showQueueStatus(message, true);
+          if (form === changeVideoBar && changeVideoError) {
+            changeVideoError.textContent = message;
             changeVideoError.classList.remove('hidden');
           }
-          return;
         }
-        if (isYouTube) showQueueStatus('Link adicionado à fila.');
+      } finally {
+        form.dataset.pending = 'false';
+      }
+    }
+
+    changeVideoBar?.addEventListener('submit', submitQueueLink);
+    document.getElementById('wtQueueQuickAddForm')?.addEventListener('submit', submitQueueLink);
+    document.getElementById('wtPlayNowBtn')?.addEventListener('click', async () => {
+      if (!iCanControl()) return;
+      const url = changeVideoInput?.value.trim();
+      if (!url) return;
+      const result = await sendRoomCommand('change_video', { url });
+      if (result?.ok) {
         changeVideoInput.value = '';
         changeVideoBar.classList.add('hidden');
-      });
-    }
+      } else if (changeVideoError) {
+        changeVideoError.textContent = result?.error || 'Não foi possível trocar o vídeo.';
+        changeVideoError.classList.remove('hidden');
+      }
+    });
+    document.getElementById('wtToggleQueueCollapseBtn')?.addEventListener('click', event => {
+      const button = event.currentTarget;
+      const collapsed = document.getElementById('wtQueuePanel').classList.toggle('collapsed');
+      button.setAttribute('aria-expanded', String(!collapsed));
+      button.textContent = collapsed ? 'Expandir' : 'Recolher';
+    });
 
     const copyInviteHandler = async (btnEl) => {
       if (!activeRoomId) return;
