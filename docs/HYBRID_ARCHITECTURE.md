@@ -28,7 +28,7 @@
 ## Ambientes: Homologação vs. Produção
 - **Cloudflare Staging:** `npx wrangler deploy --env staging` (`cine-pomp-staging`)
 - **Cloudflare Production:** `npx wrangler deploy` (`cine-pomp`)
-- **Vercel Preview (Homologação):** o workflow prevê publicação em PR para main; outros gatilhos de branches dependem da integração Vercel e precisam ser confirmados no painel.
+- **Vercel Preview (Homologação):** a integração Git produz previews de branches/PRs (observado no PR #1). O job Actions é complementar, opt-in e manual (`target_env=preview`, `ENABLE_VERCEL_PREVIEW=true`); não é dependência de lint/build/testes. Ver pré-requisitos em `MULTIAGENT_COLLABORATION.md`.
 - **Vercel Production:** requer aprovação explícita no processo da equipe; essa regra documental não desativa integrações Git. Confirmar gatilhos no painel antes de publicar branches ou integrar PRs.
 
 ## Custos e Limites dos Planos Gratuitos

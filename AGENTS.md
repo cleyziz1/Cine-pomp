@@ -22,13 +22,20 @@ Este arquivo é a fonte comum das instruções do repositório. Antes de editar,
 - Codex: backend, API, segurança, infraestrutura, CI/CD e testes.
 - Antigravity: frontend, UX, players, catálogo e funcionalidades interativas.
 - Qualquer agente pode propor correções em outras áreas por meio de pull requests.
-- Essas preferências não autorizam trabalho concorrente na mesma tarefa. O autor implementa e valida; o revisor verifica o commit indicado; o mantenedor decide impasses e autoriza integração/publicação. Não há acionamento automático comprovado entre Codex e Antigravity.
+- Essas preferências não autorizam trabalho concorrente na mesma tarefa. O autor implementa e valida; o revisor verifica o commit indicado. Desacordos técnicos comuns são resolvidos por testes, contratos e evidências. O mantenedor decide escopo/risco residual e autoriza ações críticas. Não há acionamento automático comprovado entre Codex e Antigravity.
+
+## Autonomia por risco
+- **Nível A — rotineiro:** documentação, lint, testes e correções pequenas/isoladas. Inspecionar, implementar, validar, commitar e abrir/atualizar PR sem nova confirmação, dentro do escopo autorizado.
+- **Nível B — moderado:** frontend/backend, integrações e arquitetura reversível. Implementação e PR autônomos; exigir CI e revisão técnica, respeitando as regras de merge. Não converter uma falha real em sucesso para avançar.
+- **Nível C — crítico:** produção, credenciais, permissões, pagamentos, exclusões, migrações destrutivas e dados reais. Preparar proposta verificável e exigir autorização humana antes da ação crítica. Não contornar autenticação, consentimento, branch protection ou simular aprovação.
+- A falta de acesso a um serviço opcional bloqueia somente a operação dependente. Registrar recurso, evidência e próximo passo no PR/issue, continuar o trabalho independente e não repetir pedidos de consentimento indefinidamente.
+- Commits, PRs e revisões no GitHub estão autorizados para tarefas A/B. Publicar em branch de tarefa; não fazer push direto em main/staging. Previews de branch são complementares; não promovê-los para produção nem testar fluxos que alterem dados reais sem autorização.
 
 ## Arquitetura e comandos reais
 - Frontend estático em `public/`, servido pela Vercel: portal `/`, `/filmes` e `/assistir-junto`. Rewrites de API/mídia em `vercel.json`.
 - Backend local: `server.js` (Express/Socket.IO, FFmpeg/FFprobe). Backend Cloudflare: `src/worker.js`, assets, crons e `WatchTogetherRoomDO` SQLite em `wrangler.jsonc`, incluindo estado do catálogo `__CATALOG_STATE__`. Lógica comum em `src/shared/`.
 - Integrações: Drive, TMDB (Bearer prioritário, chave v3 alternativa), fallback iTunes, HTML5/HLS, YouTube IFrame/playlist, Vimeo, Dailymotion e PeerJS/WebRTC. Preservar contratos HTTP/eventos e diferenças entre runtimes; não assumir equivalência Socket.IO/WebSocket.
-- CI usa Node 22: `npm ci`, `npm run lint`, `npm run build:vercel`, `npm test`. Não existe `npm run build`. O lint é checagem parcial de sintaxe, não auditoria de segurança.
+- CI usa Node 22: actionlint (workflows), `npm ci`, `npm run lint`, `npm run build:vercel`, `npm test`. Não depende de token Vercel/Cloudflare. Não existe `npm run build`. O lint JS é checagem parcial de sintaxe, não auditoria de segurança. O preview Actions é opt-in manual e não é pré-requisito do job verify.
 - Build e teste híbrido reescrevem `public/env-config.js`, inclusive backend e timestamp. Para preservar o estado do site ou alterações anteriores, execute em cópia temporária dos arquivos versionados, sem `.git` nem `.env`; inclua explicitamente os novos arquivos relevantes da tarefa. Não execute build/teste em paralelo na mesma cópia nem restaure esse arquivo cegamente de HEAD.
 - `verify:deploy` cria/manipula salas e consulta produção por padrão; `verify:multienv` faz login administrativo e acessa produção. Exigem ambiente explicitamente selecionado e autorização compatível; não são testes locais inofensivos.
 - Auditoria audiovisual e geração de áudio escrevem catálogos/metadados/mídia; não executá-las como validação documental. Consulte o guia para comandos e efeitos completos.
@@ -65,14 +72,14 @@ Este arquivo é a fonte comum das instruções do repositório. Antes de editar,
 7. Corrigir observações.
 8. Integrar após aprovação.
 
-O fluxo detalhado e os critérios de merge estão em `docs/MULTIAGENT_COLLABORATION.md`. Antes de push/PR, conferir gatilhos GitHub, Vercel e Cloudflare. Se houver restrição de não deploy e gatilhos ativos/desconhecidos, concluir commit e descrição locais e resolver essa condição antes de publicar; draft e ausência de mudanças no runtime não impedem deploy. Não desabilitar CI ou usar skip-ci como substituto dessa verificação.
+O fluxo detalhado e os critérios de merge estão em `docs/MULTIAGENT_COLLABORATION.md`. Antes de push/PR, conferir gatilhos conhecidos e publicar em branch de tarefa, sem promover produção. Falta de acesso ao painel de preview não bloqueia CI independente, commits ou PRs autorizados. Registrar a limitação; draft não suprime integrações externas. Se a tarefa proibir também previews, resolver esse requisito específico antes da publicação. Não desabilitar CI ou usar skip-ci para ocultar falhas.
 
-Solicitação ao Antigravity é manual: entregar link do PR, SHA, escopo e perguntas ao operador; pedir comentários no PR se a ferramenta tiver acesso. Não inventar identidade GitHub do aplicativo. Limitar a duas rodadas de correção por conjunto de achados; impasses viram pendência para decisão humana, sem merge automático. Mudança de escopo abre tarefa separada.
+Publicar solicitação de revisão ao Antigravity no PR com SHA, escopo, dependências e perguntas verificáveis; o agente ou operador precisa abrir essa tarefa. Não inventar identidade GitHub do aplicativo nem declarar acionamento automático sem teste do mecanismo. Aceitar correções tecnicamente validadas; resolver divergências comuns com evidências. Máximo de três ciclos automáticos para o mesmo problema; persistindo, registrar diagnóstico, responsável e critério de desbloqueio e continuar tarefas independentes. Mudança de escopo abre tarefa separada.
 
 ## Produção
 - Main/staging devem receber mudanças revisadas. Proteção efetiva depende dos rulesets/checks configurados no GitHub; não é criada por este arquivo. Na auditoria de 2026-11-22, main retornou `protected: false` e o ruleset main estava desativado; reconferir antes de integrar.
 - Não executar deploy direto, migrações destrutivas ou alterações de credenciais sem aprovação.
 - Manter plano de rollback para alterações críticas.
-- Não realizar deploy, exclusões ou mudanças de credenciais durante esta auditoria. Não fazer merge automaticamente. Publicação de branch/PR deve respeitar a mesma restrição de deploy.
-- Apenas um responsável por publicação de cada ambiente; registrar ambiente e SHA antes de iniciar e aguardar o término anterior. Serialização técnica requer configuração de CI/provedor; atualmente o workflow não declara `concurrency`.
+- Nesta etapa, não realizar deploy de produção, exclusões ou mudanças de credenciais/permissões. Não fazer merge automaticamente nem integrar com checks obrigatórios falhando. A autorização de PR não autoriza promoção para produção.
+- Apenas um responsável por publicação de cada ambiente; registrar ambiente e SHA. O preview manual Actions usa concurrency por branch; isso não serializa Workers Builds, Vercel Git nem os jobs de produção/staging. Controles entre provedores continuam pendentes.
 - Estas regras orientam os agentes; não são locks, permissões de sistema ou proteção de branch. Ferramentas disponíveis, sandbox e autorização do usuário determinam quais ações podem ser executadas.

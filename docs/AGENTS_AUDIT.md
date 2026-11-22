@@ -1,5 +1,7 @@
 # Auditoria das instruções multiagente — 2026-11-22
 
+> Registro da auditoria anterior à autorização de autonomia. O bloqueio de publicação e o limite de duas rodadas abaixo são históricos: a orientação atual em AGENTS.md e MULTIAGENT_COLLABORATION.md autoriza PRs A/B, usa três ciclos e separa CI do preview opcional. A configuração de workflow foi atualizada depois desta auditoria; ver o PR de autonomia para validação atual. Nenhuma ausência de acesso a preview deve bloquear trabalho independente.
+
 ## Escopo e estado inspecionado
 
 Auditoria documental, sem alteração de runtime, deploy, merge, exclusão de arquivos ou credenciais. A inspeção local/remota foi concluída antes das edições.
