@@ -465,7 +465,51 @@ a:focus-visible,
 .stream-card-poster {
   position: relative;
   overflow: hidden;
+  aspect-ratio: 2 / 3;
+  background: linear-gradient(110deg, #10121b 25%, #1a1e2e 50%, #10121b 75%);
+  background-size: 200% 100%;
+  animation: pompeiaPosterShimmer 1.6s ease-in-out infinite;
+}
+
+.stream-card-poster.poster-ready {
+  animation: none;
   background: #0c0d14;
+}
+
+.stream-card-poster img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  opacity: 0;
+  transition: opacity 0.28s ease, transform 0.35s ease;
+}
+
+.stream-card-poster img.is-loaded {
+  opacity: 1;
+}
+
+@keyframes pompeiaPosterShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.detail-rich-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-bottom: 0.85rem;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.detail-rich-pill {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #e2e8f0;
+  padding: 0.22rem 0.6rem;
+  border-radius: 999px;
+  font-weight: 600;
 }
 
 .card-scene-preview {

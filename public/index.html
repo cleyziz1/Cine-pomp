@@ -281,6 +281,34 @@
           <div id="managerMoviesList" class="stremio-addons-list" style="max-height: 210px;"></div>
         </div>
 
+        <!-- SEÇÃO: IDENTIFICAÇÃO DE FILMES (TMDB + CAPAS AUTOMÁTICAS + REVISÃO) -->
+        <div id="movieIdentificationSection" style="margin-top: 1rem; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 0.85rem;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.55rem; flex-wrap:wrap;">
+            <div>
+              <h4 style="color:#fff; margin:0;">Identificação de Filmes (<span id="movieIdentSummaryBadge">carregando...</span>)</h4>
+              <div id="movieIdentLastSyncText" style="font-size:0.72rem; color:var(--text-muted); margin-top:2px;">Última sincronização: -</div>
+            </div>
+            <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
+              <button type="button" id="runBatchIdentifyBtn" class="btn-gold btn-sm">Atualizar capas de todos os filmes</button>
+              <button type="button" id="refreshMovieIdentBtn" class="btn-secondary btn-sm">Atualizar</button>
+            </div>
+          </div>
+          <div id="batchIdentifyProgress" class="hidden" style="margin-bottom:0.6rem; padding:0.55rem 0.75rem; border-radius:8px; background:rgba(59,130,246,0.14); border:1px solid rgba(59,130,246,0.35); font-size:0.76rem; color:#bfdbfe;"></div>
+          <div id="movieIdentKpis" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:0.45rem; margin-bottom:0.65rem; font-size:0.74rem;"></div>
+          <div id="movieIdentFilterBar" style="display:flex; gap:0.35rem; flex-wrap:wrap; margin-bottom:0.55rem;">
+            <button type="button" class="btn-secondary btn-sm ident-filter-btn active" data-ident-filter="all">Todos</button>
+            <button type="button" class="btn-secondary btn-sm ident-filter-btn" data-ident-filter="ambiguous">Duvidosos</button>
+            <button type="button" class="btn-secondary btn-sm ident-filter-btn" data-ident-filter="missing">Sem capa</button>
+            <button type="button" class="btn-secondary btn-sm ident-filter-btn" data-ident-filter="error">Com erros</button>
+            <button type="button" class="btn-secondary btn-sm ident-filter-btn" data-ident-filter="locked">Travados</button>
+          </div>
+          <div id="movieIdentList" class="stremio-addons-list" style="max-height: 260px;"></div>
+          <details style="margin-top:0.55rem;">
+            <summary style="cursor:pointer; font-size:0.76rem; color:var(--text-muted);">Histórico de processamento</summary>
+            <div id="identificationHistoryList" class="stremio-addons-list" style="max-height: 150px; margin-top:0.4rem;"></div>
+          </details>
+        </div>
+
         <!-- SEÇÃO 11 & FASE 8: INTEGRIDADE AUDIOVISUAL & SAÚDE DOS FILMES (ADMIN) -->
         <div style="margin-top: 1rem; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 0.85rem;">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.55rem; flex-wrap:wrap;">
@@ -292,6 +320,34 @@
           </div>
           <div id="audiovisualAuditKpis" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(135px, 1fr)); gap:0.45rem; margin-bottom:0.65rem; font-size:0.74rem;"></div>
           <div id="adminMoviesHealthList" class="stremio-addons-list" style="max-height: 240px;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL DE SELEÇÃO MANUAL DE CORRESPONDÊNCIA TMDB / CAPA MANUAL -->
+  <div id="tmdbPickerModal" class="modal-backdrop hidden" style="z-index: 10050;">
+    <div class="detail-modal-card" style="max-width: 680px;">
+      <div class="modal-header" style="padding: 1rem 1.4rem 0.5rem;">
+        <div>
+          <h3 id="tmdbPickerTitle" style="color: var(--gold); margin:0;">Selecionar Correspondência</h3>
+          <p id="tmdbPickerSubtitle" style="font-size: 0.78rem; color: var(--text-muted); margin-top:2px;"></p>
+        </div>
+        <button id="closeTmdbPickerBtn" class="btn-icon" title="Fechar">✕</button>
+      </div>
+      <div class="detail-body" style="padding-top:0.65rem;">
+        <form id="tmdbPickerSearchForm" style="display:flex; gap:0.45rem; margin-bottom:0.75rem; flex-wrap:wrap;">
+          <input type="text" id="tmdbPickerQueryInput" class="detail-input" style="flex:1; min-width:180px;" placeholder="Pesquisar título no TMDB..." required />
+          <input type="text" id="tmdbPickerYearInput" class="detail-input" style="width:86px;" placeholder="Ano" />
+          <button type="submit" class="btn-blue-pill btn-sm">🔍 Buscar</button>
+        </form>
+        <div id="tmdbPickerResults" class="stremio-addons-list" style="max-height: 260px;"></div>
+        <div style="margin-top:0.85rem; padding-top:0.75rem; border-top:1px solid rgba(255,255,255,0.08);">
+          <div style="font-size:0.78rem; color:#e2e8f0; margin-bottom:0.4rem;">Ou definir URL de capa manualmente (fica travada contra sobrescrita automática):</div>
+          <div style="display:flex; gap:0.45rem;">
+            <input type="url" id="tmdbManualPosterInput" class="detail-input" style="flex:1;" placeholder="https://..." />
+            <button type="button" id="saveManualPosterBtn" class="btn-gold btn-sm">💾 Salvar Capa Manual</button>
+          </div>
         </div>
       </div>
     </div>
@@ -313,6 +369,7 @@
       </div>
 
       <div class="detail-body">
+        <div id="detailRichMeta" class="detail-rich-meta hidden"></div>
         <p id="detailOverview" class="detail-overview"></p>
 
         <div style="display:flex; gap:0.75rem; flex-wrap:wrap; justify-content:space-between; align-items:center;">

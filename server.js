@@ -28,8 +28,21 @@ const {
   WatchTogetherManager,
   normalizeWatchTogetherRoomId
 } = require('./src/shared/watch-together-engine.mjs');
+const {
+  IDENTIFICATION_STATUS,
+  identifyMovieWithTmdb,
+  searchTmdbCandidates,
+  scoreTmdbCandidate,
+  selectBestPosterAndBackdrop,
+  applyIdentificationResultToMovie,
+  applyManualSelectionToMovie,
+  analyzeCatalogIdentification,
+  createIdentificationBatchManager,
+  runBatchIdentificationJob
+} = require('./src/shared/tmdb-catalog-engine.mjs');
 
 const localAuditQueue = new AudiovisualAuditQueue({ maxConcurrent: 2, maxRetries: 3 });
+const localIdentificationManager = createIdentificationBatchManager();
 const watchTogether = new WatchTogetherManager({ defaultMaxParticipants: 12 });
 
 let FFMPEG_BIN = 'ffmpeg';
@@ -553,66 +566,59 @@ function computeTitleSimilarity(a, b) {
   return overlap / Math.max(wordsA.size, wordsB.size);
 }
 
-// Busca automática de capa/sinopse pelo título (TMDB PT-BR + Apple iTunes Brasil API + Fallback Frame FFmpeg)
-async function fetchMetadataByTitle(title, year, driveFileId = null) {
-  if (!title) return null;
+// Busca automática de capa/sinopse pelo título (Motor Inteligente TMDB PT-BR + Apple iTunes Brasil API + Fallback Frame FFmpeg)
+async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = '') {
+  if (!title && !fileName) return null;
   const tmdbKey = (process.env.TMDB_API_KEY || '').trim();
 
   if (tmdbKey) {
-    try {
-      const url = new URL('https://api.themoviedb.org/3/search/multi');
-      url.searchParams.set('api_key', tmdbKey);
-      url.searchParams.set('language', 'pt-BR');
-      url.searchParams.set('query', title);
-      if (year) url.searchParams.set('year', year);
-
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3200);
-      const res = await fetch(url.toString(), { signal: controller.signal });
-      clearTimeout(timer);
-      if (res.ok) {
-        const data = await res.json();
-        const hit =
-          (data.results || []).find((r) => r.media_type === 'movie' || r.media_type === 'tv') ||
-          (data.results || [])[0];
-        if (hit && hit.poster_path) {
-          const genreMap = {
-            28: 'Ação & Aventura',
-            12: 'Ação & Aventura',
-            878: 'Ficção & Fantasia',
-            14: 'Ficção & Fantasia',
-            27: 'Terror & Suspense',
-            53: 'Terror & Suspense',
-            35: 'Comédia',
-            16: 'Animação & Família',
-            10751: 'Animação & Família',
-            18: 'Drama & Aclamados'
-          };
-          const firstGenreId = Array.isArray(hit.genre_ids) && hit.genre_ids[0];
-          const category =
-            hit.media_type === 'tv'
-              ? 'Séries & Episódios'
-              : genreMap[firstGenreId] || 'Lançamentos & Destaques';
-          const hitTitle = hit.title || hit.name || title;
-          const sim = computeTitleSimilarity(title, hitTitle);
-
-          return {
-            title: hitTitle,
-            year: (hit.release_date || hit.first_air_date || year || '').slice(0, 4),
-            rating: hit.vote_average ? hit.vote_average.toFixed(1) : '8.5',
-            category,
-            poster: `https://image.tmdb.org/t/p/w500${hit.poster_path}`,
-            backdrop: hit.backdrop_path
-              ? `https://image.tmdb.org/t/p/original${hit.backdrop_path}`
-              : `https://image.tmdb.org/t/p/w500${hit.poster_path}`,
-            overview: hit.overview || '',
-            posterSource: 'tmdb_api',
-            matchScore: Number(sim.toFixed(2)),
-            needsReview: sim < 0.65
-          };
-        }
-      }
-    } catch (_) {}
+    const tempMovie = { title: title || '', year: year || '', fileName: fileName || '', driveFileId };
+    const ident = await identifyMovieWithTmdb(tempMovie, { tmdbKey });
+    if (ident.status === IDENTIFICATION_STATUS.AUTO_MATCHED && ident.match) {
+      const m = ident.match;
+      return {
+        tmdbId: m.tmdbId,
+        mediaType: m.mediaType,
+        title: m.title,
+        identifiedTitle: m.title,
+        originalTitle: m.originalTitle,
+        year: m.year,
+        releaseDate: m.releaseDate,
+        runtimeMinutes: m.runtimeMinutes,
+        genres: m.genres,
+        originalLanguage: m.originalLanguage,
+        rating: m.rating || '8.5',
+        category: m.category || 'Lançamentos & Destaques',
+        poster: m.poster,
+        backdrop: m.backdrop,
+        overview: m.overview || '',
+        metadataSource: 'tmdb_api',
+        posterSource: m.posterLang === 'pt-BR' ? 'tmdb_pt_br' : `tmdb_${m.posterLang || 'api'}`,
+        matchScore: m.confidence,
+        matchConfidence: m.confidence,
+        identificationStatus: IDENTIFICATION_STATUS.AUTO_MATCHED,
+        needsReview: false,
+        matchCandidates: ident.candidates || []
+      };
+    }
+    if (ident.status === IDENTIFICATION_STATUS.AMBIGUOUS || ident.status === IDENTIFICATION_STATUS.PENDING) {
+      return {
+        title: title || (ident.parsedQuery && ident.parsedQuery.primaryTitle) || 'Filme',
+        year: year || (ident.parsedQuery && ident.parsedQuery.year) || '',
+        rating: '8.0',
+        category: 'Filmes do Google Drive',
+        poster: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
+        backdrop: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
+        overview: `Filme disponível no catálogo POMPEIA (${title}).`,
+        metadataSource: 'pending_review',
+        posterSource: driveFileId ? 'ffmpeg_frame_fallback' : 'pending_placeholder',
+        matchScore: ident.confidence || 0,
+        matchConfidence: ident.confidence || 0,
+        identificationStatus: ident.status,
+        needsReview: true,
+        matchCandidates: ident.candidates || []
+      };
+    }
   }
 
   // Fallback 2: Apple iTunes Movies API Brasil (PT-BR, sem necessidade de API Key)
@@ -876,21 +882,30 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
     let finalBackdrop = String(backdrop || '').trim();
     let finalOverview = String(overview || '').trim();
 
+    let autoMeta = null;
+    const parsedFromRawTitle = parseMovieFilename(finalTitle);
+    if (/\.(mp4|mkv|webm|avi|mov|m4v|ts)$/i.test(finalTitle) && parsedFromRawTitle.title) {
+      finalTitle = parsedFromRawTitle.title;
+      if (!finalYear && parsedFromRawTitle.year) finalYear = parsedFromRawTitle.year;
+    }
     if (autoFetchCover && (!finalPoster || !finalBackdrop || !finalOverview)) {
-      const parsed = parseMovieFilename(finalTitle);
-      const meta = await fetchMetadataByTitle(parsed.title, finalYear || parsed.year);
-      if (meta) {
-        if (!finalPoster && meta.poster) finalPoster = meta.poster;
-        if (!finalBackdrop && meta.backdrop) finalBackdrop = meta.backdrop;
-        if (!finalOverview && meta.overview) finalOverview = meta.overview;
-        if (!finalYear && meta.year) finalYear = meta.year;
-        if (meta.rating) finalRating = meta.rating;
-        if (finalCategory === 'Auto' && meta.category) finalCategory = meta.category;
+      autoMeta = await fetchMetadataByTitle(parsedFromRawTitle.title, finalYear || parsedFromRawTitle.year, driveFileId, req.body.title);
+      if (autoMeta) {
+        if (!finalPoster && autoMeta.poster) finalPoster = autoMeta.poster;
+        if (!finalBackdrop && autoMeta.backdrop) finalBackdrop = autoMeta.backdrop;
+        if (!finalOverview && autoMeta.overview) finalOverview = autoMeta.overview;
+        if (!finalYear && autoMeta.year) finalYear = autoMeta.year;
+        if (autoMeta.rating) finalRating = autoMeta.rating;
+        if (finalCategory === 'Auto' && autoMeta.category) finalCategory = autoMeta.category;
+        if (autoMeta.identifiedTitle && !poster) finalTitle = autoMeta.identifiedTitle;
       }
     }
 
+    const manualPosterProvided = Boolean(String(poster || '').trim());
     if (!finalPoster) {
-      finalPoster = `https://placehold.co/500x750/151828/f5c518?text=${encodeURIComponent(finalTitle)}`;
+      finalPoster = driveFileId
+        ? `/media_cache/${driveFileId}/poster_fallback.jpg`
+        : `https://placehold.co/500x750/151828/f5c518?text=${encodeURIComponent(finalTitle)}`;
     }
     if (!finalBackdrop) {
       finalBackdrop = finalPoster;
@@ -902,7 +917,15 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
     const movieObj = {
       id: id || (driveFileId ? `drive_${driveFileId}` : `drive_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
       title: finalTitle,
+      originalTitle: (autoMeta && autoMeta.originalTitle) || '',
+      identifiedTitle: (autoMeta && autoMeta.identifiedTitle) || '',
       year: finalYear || new Date().getFullYear().toString(),
+      releaseDate: (autoMeta && autoMeta.releaseDate) || '',
+      runtimeMinutes: (autoMeta && autoMeta.runtimeMinutes) || null,
+      genres: Array.isArray(autoMeta && autoMeta.genres) ? autoMeta.genres : [],
+      originalLanguage: (autoMeta && autoMeta.originalLanguage) || '',
+      tmdbId: (autoMeta && autoMeta.tmdbId) || null,
+      mediaType: (autoMeta && autoMeta.mediaType) || 'movie',
       rating: finalRating,
       category: finalCategory === 'Auto' ? 'Lançamentos & Destaques' : finalCategory,
       featured: Boolean(featured),
@@ -912,6 +935,18 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       poster: finalPoster,
       backdrop: finalBackdrop,
       overview: finalOverview,
+      metadataSource: manualPosterProvided ? 'manual_custom' : (autoMeta && autoMeta.metadataSource) || 'pending_review',
+      posterSource: manualPosterProvided ? 'manual_custom' : (autoMeta && autoMeta.posterSource) || 'ffmpeg_frame_fallback',
+      matchScore: manualPosterProvided ? 1.0 : (autoMeta && autoMeta.matchScore) || 0,
+      matchConfidence: manualPosterProvided ? 1.0 : (autoMeta && autoMeta.matchConfidence) || 0,
+      identificationStatus: manualPosterProvided
+        ? IDENTIFICATION_STATUS.MANUAL_LOCKED
+        : (autoMeta && autoMeta.identificationStatus) || IDENTIFICATION_STATUS.PENDING,
+      matchCandidates: Array.isArray(autoMeta && autoMeta.matchCandidates) ? autoMeta.matchCandidates : [],
+      needsReview: manualPosterProvided ? false : Boolean(autoMeta && autoMeta.needsReview),
+      manualOverride: manualPosterProvided,
+      posterLocked: manualPosterProvided,
+      lastMetadataUpdatedAt: new Date().toISOString(),
       addedAt: Date.now()
     };
 
@@ -944,7 +979,8 @@ app.put('/api/drive/movies/:id', requireAdmin, (req, res) => {
     return res.status(404).json({ error: 'Filme não encontrado no catálogo.' });
   }
   const existing = driveCatalog.movies[idx];
-  const { title, year, rating, category, poster, backdrop, overview, featured } = req.body || {};
+  const { title, year, rating, category, poster, backdrop, overview, featured, manualOverride, posterLocked } = req.body || {};
+  const posterEdited = poster !== undefined && String(poster).trim() !== String(existing.poster || '').trim();
 
   driveCatalog.movies[idx] = {
     ...existing,
@@ -956,6 +992,11 @@ app.put('/api/drive/movies/:id', requireAdmin, (req, res) => {
     backdrop: backdrop !== undefined ? String(backdrop).trim() : existing.backdrop,
     overview: overview !== undefined ? String(overview).trim() : existing.overview,
     featured: featured !== undefined ? Boolean(featured) : existing.featured,
+    customEdited: true,
+    manualOverride: posterEdited ? true : (manualOverride !== undefined ? Boolean(manualOverride) : Boolean(existing.manualOverride)),
+    posterLocked: posterEdited ? true : (posterLocked !== undefined ? Boolean(posterLocked) : Boolean(existing.posterLocked)),
+    identificationStatus: posterEdited ? IDENTIFICATION_STATUS.MANUAL_LOCKED : existing.identificationStatus,
+    lastMetadataUpdatedAt: new Date().toISOString(),
     updatedAt: Date.now()
   };
 
@@ -1231,12 +1272,20 @@ async function syncDriveFolderById(folderId, options = {}) {
   const createdMovies = await Promise.all(
     newFiles.map(async (file, idx) => {
       const parsed = parseMovieFilename(file.fileName);
-      const meta = await fetchMetadataByTitle(parsed.title, parsed.year, file.fileId);
+      const meta = await fetchMetadataByTitle(parsed.title, parsed.year, file.fileId, file.fileName);
 
       return {
         id: `drive_${file.fileId}`,
         title: (meta && meta.title) || parsed.title,
+        originalTitle: (meta && meta.originalTitle) || '',
+        identifiedTitle: (meta && meta.identifiedTitle) || (meta && meta.title) || '',
         year: (meta && meta.year) || parsed.year,
+        releaseDate: (meta && meta.releaseDate) || '',
+        runtimeMinutes: (meta && meta.runtimeMinutes) || null,
+        genres: Array.isArray(meta && meta.genres) ? meta.genres : [],
+        originalLanguage: (meta && meta.originalLanguage) || '',
+        tmdbId: (meta && meta.tmdbId) || null,
+        mediaType: (meta && meta.mediaType) || 'movie',
         rating: (meta && meta.rating) || '8.0',
         category:
           defaultCategory !== 'Auto'
@@ -1257,9 +1306,16 @@ async function syncDriveFolderById(folderId, options = {}) {
           (meta && meta.poster) ||
           `/media_cache/${file.fileId}/poster_fallback.jpg`,
         posterFallbackUrl: `/media_cache/${file.fileId}/poster_fallback.jpg`,
+        metadataSource: (meta && meta.metadataSource) || 'pending_review',
         posterSource: (meta && meta.posterSource) || 'ffmpeg_frame_fallback',
-        matchScore: (meta && meta.matchScore) || 0.9,
+        matchScore: (meta && meta.matchScore) || 0,
+        matchConfidence: (meta && meta.matchConfidence) || 0,
+        identificationStatus: (meta && meta.identificationStatus) || IDENTIFICATION_STATUS.PENDING,
+        matchCandidates: Array.isArray(meta && meta.matchCandidates) ? meta.matchCandidates : [],
         needsReview: Boolean(meta && meta.needsReview),
+        manualOverride: false,
+        posterLocked: false,
+        lastMetadataUpdatedAt: new Date().toISOString(),
         overview:
           (meta && meta.overview) ||
           `Arquivo sincronizado da pasta oficial do Google Drive (${file.fileName}).`,
@@ -1679,6 +1735,133 @@ app.get('/api/admin/movies-health', requireAdmin, (req, res) => {
     summary,
     movies: items
   });
+});
+
+// POMPEIA2GETHER — Endpoints Administrativos de Identificação Automática de Filmes (TMDB)
+app.get('/api/admin/movie-identification/summary', requireAdmin, (_req, res) => {
+  const summary = analyzeCatalogIdentification(driveCatalog.movies || [], {
+    lastSyncAt: driveCatalog.lastMetadataSyncAt || driveCatalog.lastReconciledAt || null,
+    activeJob: localIdentificationManager.activeJob,
+    history: localIdentificationManager.history
+  });
+  res.json(summary);
+});
+
+app.get('/api/admin/movie-identification/status', requireAdmin, (_req, res) => {
+  res.json({
+    ok: true,
+    activeJob: localIdentificationManager.activeJob,
+    history: localIdentificationManager.history
+  });
+});
+
+app.post('/api/admin/movie-identification/run-batch', requireAdmin, async (req, res) => {
+  const tmdbKey = (process.env.TMDB_API_KEY || '').trim();
+  if (!tmdbKey) {
+    return res.status(500).json({ error: 'TMDB_API_KEY não configurada no servidor.' });
+  }
+  const { movieIds = null, force = false, checkBrokenImages = false, wait = false } = req.body || {};
+  const batchPromise = runBatchIdentificationJob(
+    localIdentificationManager,
+    () => driveCatalog.movies,
+    async (updatedMap) => {
+      driveCatalog.movies = driveCatalog.movies.map((m) => updatedMap.get(m.id) || m);
+      driveCatalog.lastMetadataSyncAt = new Date().toISOString();
+      saveDriveCatalog(driveCatalog);
+      io.emit('catalog_synced', {
+        movies: driveCatalog.movies.map(enrichMovieWithPlaybackInfo),
+        lastReconciledAt: driveCatalog.lastReconciledAt
+      });
+    },
+    { tmdbKey, movieIds, force, checkBrokenImages, concurrency: 2, reason: 'admin_batch' }
+  );
+
+  if (wait === true) {
+    const result = await batchPromise;
+    return res.json({ ok: true, ...result });
+  }
+  batchPromise.catch(() => {});
+  res.status(202).json({
+    ok: true,
+    started: true,
+    activeJob: localIdentificationManager.activeJob
+  });
+});
+
+app.post('/api/admin/movie-identification/identify/:movieId', requireAdmin, async (req, res) => {
+  const tmdbKey = (process.env.TMDB_API_KEY || '').trim();
+  const targetId = req.params.movieId;
+  const idx = (driveCatalog.movies || []).findIndex((m) => m.id === targetId);
+  if (idx === -1) return res.status(404).json({ error: 'Filme não encontrado.' });
+  const force = req.body && req.body.force !== undefined ? Boolean(req.body.force) : true;
+  const result = await identifyMovieWithTmdb(driveCatalog.movies[idx], { tmdbKey, force });
+  if (!result.skipped) {
+    driveCatalog.movies[idx] = applyIdentificationResultToMovie(driveCatalog.movies[idx], result);
+    driveCatalog.lastMetadataSyncAt = new Date().toISOString();
+    saveDriveCatalog(driveCatalog);
+    io.emit('catalog_synced', {
+      movies: driveCatalog.movies.map(enrichMovieWithPlaybackInfo),
+      lastReconciledAt: driveCatalog.lastReconciledAt
+    });
+  }
+  res.json({ ok: true, result, movie: driveCatalog.movies[idx] });
+});
+
+app.get('/api/admin/movie-identification/search', requireAdmin, async (req, res) => {
+  const tmdbKey = (process.env.TMDB_API_KEY || '').trim();
+  const query = String(req.query.query || '').trim();
+  const year = String(req.query.year || '').trim();
+  if (!query) return res.status(400).json({ error: 'Informe o título para pesquisa.' });
+  try {
+    const details = await searchTmdbCandidates(query, year, tmdbKey, { maxCandidates: 6 });
+    const candidates = details.map((det) => {
+      const imgs = selectBestPosterAndBackdrop(det);
+      const s = scoreTmdbCandidate({ primaryTitle: query, year }, det);
+      return {
+        tmdbId: Number(det.id),
+        mediaType: det.media_type || 'movie',
+        title: det.title || det.name || '',
+        originalTitle: det.original_title || det.original_name || '',
+        releaseDate: det.release_date || det.first_air_date || '',
+        year: (det.release_date || det.first_air_date || '').slice(0, 4),
+        runtimeMinutes: Number(det.runtime || 0) || null,
+        genres: Array.isArray(det.genres) ? det.genres.map((g) => g.name).filter(Boolean) : [],
+        originalLanguage: det.original_language || '',
+        rating: det.vote_average ? Number(det.vote_average).toFixed(1) : '',
+        poster: imgs.poster,
+        backdrop: imgs.backdrop,
+        overview: det.overview || '',
+        confidence: s.confidence
+      };
+    });
+    res.json({ ok: true, candidates });
+  } catch (err) {
+    res.status(502).json({ error: err.message || 'Falha ao consultar TMDB.' });
+  }
+});
+
+app.post('/api/admin/movie-identification/select/:movieId', requireAdmin, (req, res) => {
+  const targetId = req.params.movieId;
+  const idx = (driveCatalog.movies || []).findIndex((m) => m.id === targetId);
+  if (idx === -1) return res.status(404).json({ error: 'Filme não encontrado.' });
+  const body = req.body || {};
+  if (body.unlockOnly) {
+    driveCatalog.movies[idx] = {
+      ...driveCatalog.movies[idx],
+      manualOverride: false,
+      posterLocked: false,
+      identificationStatus: driveCatalog.movies[idx].tmdbId ? IDENTIFICATION_STATUS.AUTO_MATCHED : IDENTIFICATION_STATUS.PENDING
+    };
+  } else {
+    driveCatalog.movies[idx] = applyManualSelectionToMovie(driveCatalog.movies[idx], body);
+  }
+  driveCatalog.lastMetadataSyncAt = new Date().toISOString();
+  saveDriveCatalog(driveCatalog);
+  io.emit('catalog_synced', {
+    movies: driveCatalog.movies.map(enrichMovieWithPlaybackInfo),
+    lastReconciledAt: driveCatalog.lastReconciledAt
+  });
+  res.json({ ok: true, movie: driveCatalog.movies[idx] });
 });
 
 // Diagnóstico técnico completo de Observabilidade e Performance para Administradores (FASE 10)

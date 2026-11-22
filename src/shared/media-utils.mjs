@@ -203,9 +203,10 @@ export function parseMovieFilename(filename) {
     .replace(/&amp;/gi, '&')
     .replace(/&#39;/g, "'")
     .replace(/&quot;/g, '"')
-    .replace(/\.(mp4|mkv|webm|avi|mov|m4v)$/i, '')
+    .replace(/\.(mp4|mkv|webm|avi|mov|m4v|ts)$/i, '')
     .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/\(\s*(?:SeriesZoiudo|Dublado|Legendado|Dual|1080p|720p)[^)]*\)/gi, ' ')
+    .replace(/\(\s*(?:SeriesZoiudo|Dublado|Legendado|Dual|1080p|720p|2160p|4k|WEB-?DL|BluRay)[^)]*\)/gi, ' ')
+    .replace(/www\.[a-z0-9.-]+\.[a-z]{2,}/gi, ' ')
     .replace(/[._]/g, ' ')
     .replace(/^\s*\d{1,3}\s*[-.]\s*/, '');
 
@@ -225,17 +226,40 @@ export function parseMovieFilename(filename) {
     return { title: 'Hot Wheels AcceleRacers 4: A Corrida Final', year: '2005' };
   }
 
-  const yearMatch = clean.match(/\b(19\d{2}|20\d{2})\b/);
-  const year = yearMatch ? yearMatch[1] : '';
+  // Extrai todos os possíveis anos (1900-2099); prefere o último ano quando não está no início do título
+  const allYears = Array.from(clean.matchAll(/\b(19\d{2}|20\d{2})\b/g)).map((m) => ({
+    value: m[1],
+    index: m.index || 0
+  }));
+  let year = '';
+  let yearTokenToStrip = '';
+  if (allYears.length > 0) {
+    const candidate = allYears[allYears.length - 1];
+    const beforeCandidate = clean.slice(0, candidate.index).trim();
+    if (beforeCandidate.length > 0) {
+      year = candidate.value;
+      yearTokenToStrip = candidate.value;
+    } else if (allYears.length > 1) {
+      year = allYears[allYears.length - 1].value;
+      yearTokenToStrip = year;
+    }
+  }
+
+  if (yearTokenToStrip) {
+    clean = clean
+      .replace(new RegExp(`\\(\\s*${yearTokenToStrip}\\s*\\)`, 'g'), ' ')
+      .replace(new RegExp(`\\b${yearTokenToStrip}\\b(?=\\s|$)`, 'g'), ' ');
+  }
 
   clean = clean
-    .replace(/\(\s*(19\d{2}|20\d{2})\s*\)/g, ' ')
-    .replace(/\b(19\d{2}|20\d{2})\b/g, ' ')
+    .replace(/\b(full\s*hd|web\s*dl|blu\s*ray|ddp?\s*5\s*1|5\s*1|7\s*1)\b/gi, ' ')
     .replace(
-      /\b(1080p|720p|480p|2160p|4k|uhd|hdr|remastered|bluray|blu-ray|brrip|bdrip|web-dl|webdl|webrip|hdrip|dvdrip|x264|x265|h264|h265|hevc|avc|aac|ac3|eac3|dd5|ddp5|5\.1|6ch|2ch|dts|dual|dublado|legendado|nacional|pt-br|ptbr|multi|totti9|210gji|wolverdonfilmes|comandotorrents|tdf|sf|com)\b/gi,
+      /\b(1080p|720p|480p|2160p|4k|uhd|hdr|hdr10|dv|imax|extended|unrated|repack|proper|remastered|bluray|blu-ray|brrip|bdrip|web-dl|webdl|webrip|hdrip|dvdrip|hdts|ts|cam|x264|x265|h264|h265|hevc|avc|10bit|aac|ac3|eac3|atmos|truehd|dd5|ddp5|6ch|2ch|dts|dual|dublado|legendado|nacional|pt-br|ptbr|multi|audio|totti9|210gji|wolverdonfilmes|comandotorrents|starckfilmes|bludv|andretpf|tdf|sf|com)\b/gi,
       ' '
     )
-    .replace(/\s*[-–—]\s*$/g, ' ')
+    .replace(/\s*[-–—]+\s*$/g, ' ')
+    .replace(/^\s*[-–—]+\s*/g, ' ')
+    .replace(/\s*[-–—]\s*[-–—]+\s*/g, ' - ')
     .replace(/\s+/g, ' ')
     .trim();
 
