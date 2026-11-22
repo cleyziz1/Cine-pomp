@@ -19,6 +19,9 @@ on:
       preview_url:
         description: URL imutável do deployment Vercel Preview (smoke-vercel)
         type: string
+      preview_sha:
+        description: SHA completo entregue pelo deployment Vercel Preview (smoke-vercel)
+        type: string
 
 permissions:
   contents: read
@@ -94,10 +97,13 @@ jobs:
   smoke-vercel:
     name: Validar preview Vercel protegido
     needs: verify
-    if: github.event_name == 'workflow_dispatch' && inputs.target_env == 'smoke-vercel'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.target_env == 'smoke-vercel'
     environment: vercel-preview
+    permissions:
+      contents: read
+      id-token: write
     concurrency:
-      group: cine-pompeia-vercel-smoke-${{ github.sha }}
+      group: cine-pompeia-vercel-smoke-${{ inputs.preview_sha }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
@@ -110,5 +116,5 @@ jobs:
       - name: Testar o deployment criado pela integração Git
         env:
           VERCEL_PREVIEW_URL: ${{ inputs.preview_url }}
-          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          VERCEL_PREVIEW_SHA: ${{ inputs.preview_sha }}
         run: node scripts/smoke-release.mjs vercel verify
