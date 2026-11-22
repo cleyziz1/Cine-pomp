@@ -11,7 +11,7 @@ Este arquivo é a fonte comum das instruções do repositório. Antes de editar,
 - Consultar o histórico Git e as alterações mais recentes antes de começar.
 - Registrar decisões técnicas e mudanças de contratos entre módulos.
 - Criar pull requests para revisão cruzada.
-- Não fazer merge ou deploy de produção sem validação e aprovação humana.
+- Integrar só com validação do SHA, revisão exigida e as regras do GitHub satisfeitas.
 - Confira diretório, `git status --short --branch`, `git worktree list`, origin e histórico antes de editar. Consulte `git fetch --no-tags origin main` e PRs abertos; confirme a base remota sem pull/rebase sobre mudanças locais.
 - Use branch por tarefa, preferencialmente `codex/<tarefa>` ou `antigravity/<tarefa>`; branches existentes `docs/`, `fix/` e `feat/` podem ser mantidas se seu responsável estiver identificado. Saia de HEAD destacado para uma branch de tarefa. Não desenvolva diretamente em main/staging.
 - Declare agente responsável, objetivo, worktree, branch, arquivos, dependências e validações no chat/issue. Coordene sobreposição antes de implementar, especialmente em `server.js`, `src/worker.js`, `public/app.js` e neste arquivo.
@@ -27,7 +27,7 @@ Este arquivo é a fonte comum das instruções do repositório. Antes de editar,
 ## Autonomia por risco
 - **Nível A — rotineiro:** documentação, lint, testes e correções pequenas/isoladas. Inspecionar, implementar, validar, commitar e abrir/atualizar PR sem nova confirmação, dentro do escopo autorizado.
 - **Nível B — moderado:** frontend/backend, integrações e arquitetura reversível. Implementação e PR autônomos; exigir CI e revisão técnica, respeitando as regras de merge. Não converter uma falha real em sucesso para avançar.
-- **Nível C — crítico:** produção, credenciais, permissões, pagamentos, exclusões, migrações destrutivas e dados reais. Preparar proposta verificável e exigir autorização humana antes da ação crítica. Não contornar autenticação, consentimento, branch protection ou simular aprovação.
+- **Nível C — crítico:** produção, credenciais, permissões, pagamentos, exclusões, migrações destrutivas e dados reais. Preparar uma proposta verificável e usar a autorização vigente. Obter aprovação específica para alterar ou girar credenciais reais ou para ações destrutivas. Não contornar autenticação, consentimento, branch protection ou simular aprovação.
 - A falta de acesso a um serviço opcional bloqueia somente a operação dependente. Registrar recurso, evidência e próximo passo no PR/issue, continuar o trabalho independente e não repetir pedidos de consentimento indefinidamente.
 - Commits, PRs e revisões no GitHub estão autorizados para tarefas A/B. Publicar em branch de tarefa; não fazer push direto em main/staging. Previews de branch são complementares; não promovê-los para produção nem testar fluxos que alterem dados reais sem autorização.
 
@@ -80,6 +80,6 @@ Publicar solicitação de revisão ao Antigravity no PR com SHA, escopo, depend�
 - Main/staging devem receber mudanças revisadas. Proteção efetiva depende dos rulesets/checks configurados no GitHub; não é criada por este arquivo. Na auditoria de 2026-11-22, main retornou `protected: false` e o ruleset main estava desativado; reconferir antes de integrar.
 - Não executar deploy direto, migrações destrutivas ou alterações de credenciais sem aprovação.
 - Manter plano de rollback para alterações críticas.
-- Nesta etapa, não realizar deploy de produção, exclusões ou mudanças de credenciais/permissões. Não fazer merge automaticamente nem integrar com checks obrigatórios falhando. A autorização de PR não autoriza promoção para produção.
-- Apenas um responsável por publicação de cada ambiente; registrar ambiente e SHA. O preview manual Actions usa concurrency por branch; isso não serializa Workers Builds, Vercel Git nem os jobs de produção/staging. Controles entre provedores continuam pendentes.
+- Confirme CI, revisão, ambiente, SHA e smoke aplicável antes de integrar ou iniciar uma publicação autorizada.
+- Vercel Git publica o frontend. Workers Builds publica previews do Worker. O Actions é o operador Cloudflare para releases persistentes quando o environment está habilitado e não há outro gatilho para o mesmo destino. Consulte o estado ativo antes de publicar, registre ambiente e SHA e coordene rollback pela mesma trilha.
 - Estas regras orientam os agentes; não são locks, permissões de sistema ou proteção de branch. Ferramentas disponíveis, sandbox e autorização do usuário determinam quais ações podem ser executadas.

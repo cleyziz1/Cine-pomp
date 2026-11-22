@@ -14,9 +14,15 @@ on:
         type: choice
         options:
           - verify
-          - preview
+          - smoke-vercel
           - staging
           - production
+      preview_url:
+        description: URL imutável do deployment Vercel Preview (smoke-vercel)
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
   verify:
@@ -44,72 +50,62 @@ jobs:
       - run: npm run build:vercel
       - run: npm test
 
-  deploy-cloudflare-staging:
-    name: Deploy Cloudflare Worker (Homologação)
-    needs: verify
-    if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/staging') ||
-      (github.event_name == 'workflow_dispatch' && github.event.inputs.target_env == 'staging')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Deploy Wrangler Staging
-        if: env.CLOUDFLARE_API_TOKEN != ''
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler deploy --env staging
-      - name: Verificação Pós-Deploy Cloudflare Staging
-        if: env.CLOUDFLARE_API_TOKEN != ''
-        run: node scripts/verify-deploy-sync.mjs --target https://cine-pomp-staging.cz-santosf.workers.dev --strict
 
-  deploy-cloudflare-production:
-    name: Deploy Cloudflare Worker (Produção — Back-end Primeiro)
+  release-cloudflare:
+    name: Publicar Worker Cloudflare
     needs: verify
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.target_env == 'production'
-    environment: production
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Deploy Wrangler Production
-        if: env.CLOUDFLARE_API_TOKEN != ''
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler deploy
-      - name: Verificação Pós-Deploy Cloudflare Produção (Contrato API & Salas)
-        if: env.CLOUDFLARE_API_TOKEN != ''
-        run: node scripts/verify-deploy-sync.mjs --target https://cine-pomp.cz-santosf.workers.dev --strict
-
-  deploy-vercel-preview:
-    name: Preview Vercel opcional (manual)
-    needs: verify
-    # A integração Git da Vercel é independente deste job.
-    # Habilitar somente após configurar o environment com revisão do SHA.
     if: >-
       github.event_name == 'workflow_dispatch' &&
-      inputs.target_env == 'preview' &&
-      vars.ENABLE_VERCEL_PREVIEW == 'true' &&
-      github.ref_type == 'branch' &&
-      github.ref != 'refs/heads/main' &&
-      github.ref != 'refs/heads/staging'
-    runs-on: ubuntu-latest
-    environment: vercel-preview
-    permissions:
-      contents: read
+      ((inputs.target_env == 'staging' && github.ref == 'refs/heads/staging') ||
+       (inputs.target_env == 'production' && github.ref == 'refs/heads/main'))
+    environment: ${{ inputs.target_env }}
     concurrency:
-      group: vercel-preview-${{ github.ref }}
-      cancel-in-progress: true
+      group: cine-pompeia-cloudflare-release
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
     env:
-      VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
-      VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
-      VERCEL_CLI_VERSION: ${{ vars.VERCEL_CLI_VERSION }}
+      RELEASE_ENV: ${{ inputs.target_env }}
+      RELEASE_ENABLED: ${{ vars.CLOUDFLARE_RELEASE_ENABLED }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Validar a revisão e verificar a versão ativa
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RELEASE_ENABLED" = true || { echo 'Publicação Cloudflare indisponível neste environment.'; exit 1; }
+          remote_sha="$(git ls-remote --exit-code origin "$GITHUB_REF" | cut -f1)"
+          test "$remote_sha" = "$GITHUB_SHA" || { echo 'A branch avançou. Selecione a revisão atual.'; exit 1; }
+          node scripts/smoke-release.mjs cloudflare gate >> "$GITHUB_OUTPUT"
+      - name: Publicar o SHA verificado
+        if: steps.gate.outputs.deploy == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo 'Credenciais Cloudflare ausentes no environment.'; exit 1; }
+          remote_sha="$(git ls-remote --exit-code origin "$GITHUB_REF" | cut -f1)"
+          test "$remote_sha" = "$GITHUB_SHA" || { echo 'A branch avançou durante a validação.'; exit 1; }
+          args=(deploy --var "RELEASE_SHA:$GITHUB_SHA")
+          if [[ "$RELEASE_ENV" == staging ]]; then args+=(--env staging); fi
+          npx --yes wrangler@4.166.0 "${args[@]}"
+      - name: Confirmar SHA e capabilities publicados
+        run: node scripts/smoke-release.mjs cloudflare verify
+
+  smoke-vercel:
+    name: Validar preview Vercel protegido
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && inputs.target_env == 'smoke-vercel'
+    environment: vercel-preview
+    concurrency:
+      group: cine-pompeia-vercel-smoke-${{ github.sha }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -117,24 +113,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
-      - name: Validar configuração de preview
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -n "$VERCEL_ORG_ID" || { echo 'VERCEL_ORG_ID ausente'; exit 1; }
-          test -n "$VERCEL_PROJECT_ID" || { echo 'VERCEL_PROJECT_ID ausente'; exit 1; }
-          [[ "$VERCEL_CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Defina VERCEL_CLI_VERSION exata e revisada'; exit 1; }
-      - name: Instalar CLI fixada
-        run: npm install --global "vercel@$VERCEL_CLI_VERSION"
-      - name: Obter configuração de preview
+      - name: Testar o deployment criado pela integração Git
         env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-        run: |
-          test -n "$VERCEL_TOKEN" || { echo 'VERCEL_TOKEN ausente no environment de preview'; exit 1; }
-          vercel pull --yes --environment=preview
-      - name: Build de preview
-        run: vercel build
-      - name: Publicar apenas preview
-        env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-        run: vercel deploy --prebuilt
+          VERCEL_PREVIEW_URL: ${{ inputs.preview_url }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: node scripts/smoke-release.mjs vercel verify

@@ -51,19 +51,11 @@ Abra a raiz da worktree no Antigravity e inicie uma nova conversa após receber 
 
 Para preservar alterações existentes, copie os arquivos versionados para um diretório temporário novo, sem `.git`, `.env` ou arquivos ignorados; execute instalação, build e testes nessa cópia. Não use restauração de `env-config.js` a partir de HEAD, pois isso descartaria mudanças anteriores. Não execute build e teste simultaneamente na mesma cópia. Não é necessário criar testes para mudanças exclusivamente documentais.
 
-## CI/CD encontrado
+## CI/CD e responsabilidades
 
-Fonte executável: `.github/workflows/ci-hybrid.yml`.
+Verificação em Node 22 no GitHub Actions para PRs à main, push nas branches principais e disparo manual. A integração Git da Vercel é a única que publica o frontend. O job manual `smoke-vercel` verifica o preview protegido usando o secret do environment `vercel-preview` e exige que o SHA entregue em `env-config.js` corresponda ao SHA do workflow.
 
-- Verificação: push em `main`/`staging`, PR direcionado a `main` e execução manual (default `verify`). Executa actionlint 1.7.12 com checksum fixo, `npm ci`, lint, build local Vercel e testes em Node 22, sem credenciais dos provedores.
-- Cloudflare staging: job previsto em push para `staging` ou execução manual para staging, condicionado ao token.
-- Cloudflare produção no GitHub Actions: job previsto somente por execução manual com destino production e `environment: production`. Isso não abrange o Workers Builds externo descrito abaixo. A existência de revisão obrigatória desse environment não foi verificada.
-- Vercel preview Actions: complementar, opt-in por `ENABLE_VERCEL_PREVIEW=true` e disparo manual `target_env=preview` em branch diferente de main/staging. Não executa em PR/fork, depende de verify e usa environment `vercel-preview`, com concurrency por branch. Erros reais desse job continuam falhas; verify não depende dele.
-- O YAML não contém job de deploy Vercel production. Na auditoria de 2026-11-22, o status Vercel do commit `ef73026` estava em sucesso. A consulta ao projeto Vercel retornou 403 por falta de autorização do escopo; filtros de branch/preview ainda não foram confirmados.
-- A API Cloudflare confirmou Workers Builds conectado a este repositório com `branch_includes: [main]`, `path_includes: [*]` e sem exclusões. Existe automação externa para main além dos jobs do Actions; o commit `ef73026` tem check Workers Builds bem-sucedido.
-- GitHub retornou main com `protected: false` e ruleset main `disabled` na auditoria. Nenhuma proteção foi habilitada por estes documentos.
-- Os passos de verificação pós-deploy Cloudflare consultam `env.CLOUDFLARE_API_TOKEN`, mas o token está declarado apenas no passo anterior de deploy. Há risco de essas verificações serem puladas; correção deve ser uma tarefa separada.
-- O guia `HYBRID_ARCHITECTURE.md` descreve rollback automático Cloudflare após push para main. Existe gatilho externo para main, mas isso não garante restauração de dados/estado, duração ou sucesso do rollback. O guia foi corrigido para distinguir os mecanismos.
+Cloudflare Workers Builds publica previews do Worker em namespaces próprios de Durable Objects. O GitHub Actions coordena releases persistentes em staging e produção. Habilite cada environment do Actions somente quando os gatilhos persistentes do mesmo Worker estiverem atribuídos a ele. O fluxo serializa releases Cloudflare, exige a branch certa, recusa SHA ultrapassado e consulta o SHA ativo antes de publicar. O smoke confirma a revisão entregue. Veja [o diagnóstico de publicação](CINE_POMPEIA_RELEASE_AUDIT.md).
 
 ## Aplicação pelo Codex e limites de automação
 
@@ -77,23 +69,13 @@ Git permite worktrees e commits; GitHub permite PRs e checks quando há ferramen
 
 1. Autor registra escopo, caminhos, base e dependências no chat/issue. Se já existir tarefa/PR sobre os mesmos arquivos, registrar a sobreposição e combinar sequência; não editar a branch do outro agente.
 2. Autor prepara commit com arquivos explícitos, diff revisado e evidências. Conferir gatilhos conhecidos, publicar em branch de tarefa e registrar limitações de acesso. PRs autorizados não dependem de acesso administrativo ao preview. Somente ações dependentes de consentimento ou risco de produção ficam pendentes; draft não suprime deploys.
-3. Quando a publicação estiver autorizada e compatível com os gatilhos, abrir PR para main com problema, solução, comportamento preservado, arquivos, validações, riscos, dependências e SHA. Não habilitar auto-merge.
+3. Quando a publicação estiver autorizada e compatível com os gatilhos, abrir PR para main com problema, solução, comportamento preservado, arquivos, validações, riscos, dependências e SHA. Auto-merge pode ser usado se as regras e todos os checks exigidos estiverem satisfeitos.
 4. Autor registra pedido de revisão ao Antigravity no GitHub com URL, SHA e arquivos prioritários. O agente deve consultar PRs abertos ao iniciar sua tarefa; o operador pode encaminhar o link, mas não há acionamento automático demonstrado. Não inventar identidade GitHub de bot. Resultados retornam por comentários identificados como revisão do agente, sem simular aprovação humana.
 5. Revisor aponta achados verificáveis com severidade, arquivo/linha e cenário. Autor responde com correção/evidência ou justificativa e aceita correções validadas. Resolver divergências técnicas comuns com testes/contratos sem pedir decisão humana a cada rodada. Máximo de três ciclos por problema; persistindo, registrar diagnóstico, responsável, dependências e critério de desbloqueio. Continuar tarefas independentes; não reabrir discussão resolvida sem evidência nova.
 6. Pendências ficam em issue ou seção explícita do PR com responsável, dependências, critério de conclusão e status. Não descartar bloqueador como melhoria futura sem decisão humana. Mudanças de contrato incluem exemplos de payload/eventos, estados de erro e compatibilidade entre frontend, Node e Worker.
-7. Antes do merge: reconferir base remota, diff final e SHA revisado; resolver conflitos preservando comportamento; verificar testes aplicáveis ao resultado final, ausência de segredos adicionados, bloqueadores encerrados, plano de reversão quando necessário e aprovação humana. Confirmar consequências de publicação. Merge é ação separada e não automática.
+7. Antes do merge: reconferir base remota, diff final e SHA revisado; resolver conflitos preservando comportamento; verificar testes aplicáveis ao resultado final, ausência de segredos adicionados, bloqueadores encerrados, plano de reversão quando necessário e as aprovações exigidas. Confirmar consequências de publicação e registrar o SHA integrado.
 
-Serialização de preview manual por branch está implementada no Actions. Serialização entre provedores, regras de branch ativas e revisão obrigatória são controles técnicos ainda pendentes. Um acordo de responsabilidade reduz conflitos; ele não impede mecanicamente dois agentes de escreverem ou publicarem simultaneamente.
-
-### Autonomia e operação do preview
-
-Aplicar os níveis A/B/C de AGENTS.md: A executa operações rotineiras sem confirmação adicional; B permite implementação/PR e exige CI/revisão técnica; C exige autorização humana para a ação crítica. Publicação de PR não equivale a aprovação de merge/produção. Até três ciclos de correção por problema; depois registrar diagnóstico reproduzível e continuar tarefas independentes. Não mascarar falhas nem alterar checks obrigatórios para integrar.
-
-O preview já era um job posterior a verify: nunca foi necessário aos testes. O bloqueio anterior misturava a proibição de qualquer deploy com o acesso administrativo Vercel. Com a autorização atual de PRs e proibição de produção, o 403 fica restrito à administração/CLI dependente; não impede trabalho no GitHub. O PR #1 mostra Vercel Git funcionando com preview Ready e Cloudflare tentando preview (falhou). A condição de branch do trigger Cloudflare não deve ser interpretada como ausência de integração de PR.
-
-O job opcional não está habilitado por esta mudança. Antes de habilitá-lo, o responsável configura o environment `vercel-preview` com revisão do SHA, token restrito no secret `VERCEL_TOKEN`, IDs nas variables `VERCEL_ORG_ID`/`VERCEL_PROJECT_ID` e versão exata revisada em `VERCEL_CLI_VERSION`; só então define a variável de repositório `ENABLE_VERCEL_PREVIEW=true`. Não foram criados ou alterados secrets, permissões ou environments. O fluxo manual novo só fica disponível no catálogo de Actions quando o workflow existir na branch padrão; até lá não foi testado um deploy CLI real.
-
-A integração Git da Vercel pode continuar criando previews independentemente desse job. Não a desativamos nem duplicamos deploy em cada PR. Esses previews mantêm rewrites existentes para o backend atual; não usar a interface de preview para modificar dados reais. Um 403 da conexão do agente não prova falha da integração instalada no GitHub. Não usar outra conta/token para contornar a recusa de escopo.
+O GitHub registra review, dependências, checks, merge e o SHA entregue. A integração Git da Vercel e os previews do Worker têm seus próprios estados. A concorrência do Actions cobre somente o workflow que a usa. O operador do release confere os estados dos provedores antes de iniciar publicação ou rollback.
 
 ## Passagem entre agentes
 
