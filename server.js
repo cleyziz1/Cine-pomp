@@ -4245,7 +4245,38 @@ app.get('/api/rooms', (req, res) => {
 io.on('connection', (socket) => {
   let currentRoomId = null;
 
-  socket.on('join_room', ({ roomId, roomName, password, userName, avatar, preferredSeat }, callback) => {
+  function leaveCurrentRoom() {
+    if (!currentRoomId || !rooms.has(currentRoomId)) return;
+    const room = rooms.get(currentRoomId);
+    socket.leave(currentRoomId);
+    const participant = room.participants.get(socket.id);
+
+    if (participant) {
+      if (participant.seatIndex >= 0 && participant.seatIndex < MAX_SEATS) {
+        room.seats[participant.seatIndex] = null;
+      }
+      room.participants.delete(socket.id);
+      addSystemMessage(room, `${participant.avatar} ${participant.name} saiu da sala.`);
+    }
+
+    if (room.participants.size === 0) {
+      rooms.delete(currentRoomId);
+    } else {
+      if (room.hostSocketId === socket.id) {
+        const nextHost = room.participants.keys().next().value;
+        room.hostSocketId = nextHost;
+        const promoted = room.participants.get(nextHost);
+        if (promoted) {
+          addSystemMessage(room, `👑 ${promoted.name} assumiu o controle como novo Anfitrião.`);
+        }
+      }
+      io.to(room.id).emit('room_state', serializeRoom(room));
+    }
+    currentRoomId = null;
+  }
+
+  socket.on('join_room', (payload, callback) => {
+    const { roomId, roomName, password, userName, avatar, preferredSeat } = payload || {};
     try {
       const cleanRoomId = String(roomId || 'SALA-POMPEIA')
         .trim()
@@ -4268,9 +4299,13 @@ io.on('connection', (socket) => {
         }
       }
 
+      if (room.participants.has(socket.id)) {
+        return callback?.({ success: true, room: serializeRoom(room), mySocketId: socket.id });
+      }
+
       let seatIndex = -1;
       if (
-        typeof preferredSeat === 'number' &&
+        Number.isInteger(preferredSeat) &&
         preferredSeat >= 0 &&
         preferredSeat < MAX_SEATS &&
         !room.seats[preferredSeat]
@@ -4284,6 +4319,7 @@ io.on('connection', (socket) => {
         return callback && callback({ error: 'Não há poltronas disponíveis na sala.' });
       }
 
+      leaveCurrentRoom();
       const participant = {
         socketId: socket.id,
         name: String(userName || 'Convidado').trim().slice(0, 22) || 'Convidado',
@@ -4313,14 +4349,18 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('select_seat', ({ seatIndex }, callback) => {
+  socket.on('select_seat', (payload, callback) => {
+    const seatIndex = payload?.seatIndex;
     if (!currentRoomId || !rooms.has(currentRoomId)) return;
     const room = rooms.get(currentRoomId);
     const participant = room.participants.get(socket.id);
     if (!participant) return;
 
     const idx = Number(seatIndex);
-    if (Number.isNaN(idx) || idx < 0 || idx >= MAX_SEATS) return;
+    if ((typeof seatIndex !== 'number' && typeof seatIndex !== 'string') ||
+        String(seatIndex).trim() === '' || !Number.isInteger(idx) || idx < 0 || idx >= MAX_SEATS) {
+      return callback?.({ error: 'Poltrona inválida.' });
+    }
 
     if (room.seats[idx] && room.seats[idx].socketId !== socket.id) {
       return callback && callback({ error: 'Esta poltrona já está ocupada por outro amigo!' });
@@ -4512,7 +4552,8 @@ io.on('connection', (socket) => {
     io.to(room.id).emit('chat_message', msg);
   });
 
-  socket.on('send_reaction', ({ emoji }) => {
+  socket.on('send_reaction', (payload) => {
+    const emoji = payload?.emoji;
     if (!currentRoomId || !rooms.has(currentRoomId)) return;
     const room = rooms.get(currentRoomId);
     const participant = room.participants.get(socket.id);
@@ -4522,37 +4563,11 @@ io.on('connection', (socket) => {
       socketId: socket.id,
       userName: participant.name,
       seatIndex: participant.seatIndex,
-      emoji: emoji || '🍿'
+      emoji: typeof emoji === 'string' && emoji.trim() ? emoji.slice(0, 32) : '🍿'
     });
   });
 
-  socket.on('disconnect', () => {
-    if (!currentRoomId || !rooms.has(currentRoomId)) return;
-    const room = rooms.get(currentRoomId);
-    const participant = room.participants.get(socket.id);
-
-    if (participant) {
-      if (participant.seatIndex >= 0 && participant.seatIndex < MAX_SEATS) {
-        room.seats[participant.seatIndex] = null;
-      }
-      room.participants.delete(socket.id);
-      addSystemMessage(room, `${participant.avatar} ${participant.name} saiu da sala.`);
-    }
-
-    if (room.participants.size === 0) {
-      rooms.delete(currentRoomId);
-    } else {
-      if (room.hostSocketId === socket.id) {
-        const nextHost = room.participants.keys().next().value;
-        room.hostSocketId = nextHost;
-        const promoted = room.participants.get(nextHost);
-        if (promoted) {
-          addSystemMessage(room, `👑 ${promoted.name} assumiu o controle como novo Anfitrião.`);
-        }
-      }
-      io.to(room.id).emit('room_state', serializeRoom(room));
-    }
-  });
+  socket.on('disconnect', leaveCurrentRoom);
 });
 
 // ============================================================================
