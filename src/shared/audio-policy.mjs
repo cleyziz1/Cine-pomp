@@ -105,6 +105,10 @@ export function withAudioSelection(diag, options) {
   // Consumers of v1 must not interpret these compatibility fields as track zero.
   const legacyUrl = diag.sidecarAudioComplete === true
     ? diag.sidecarAudioHlsUrl || diag.sidecarAudioUrl || null : null;
+  const legacySidecarNeeded = Boolean(legacyUrl && !diag.primaryTrackCompat && diag.browserVideoSupported !== false);
+  const preparedVideo = diag.hasCompatMp4 && diag.compatComplete !== false;
+  const remuxNeeded = preferred?.delivery.mode === 'remux' && !legacySidecarNeeded &&
+    (!diag.primaryTrackCompat || preferred.trackIndex !== 0);
   return { ...diag, audioTracks: audioSelection.tracks,
     audioTrackCount: audioSelection.tracks.length,
     legacyAudioDelivery: legacyUrl ? { url: legacyUrl, language: 'und', selectionGuaranteed: false } : null,
@@ -112,8 +116,10 @@ export function withAudioSelection(diag, options) {
     sidecarAudioUrl: track0?.sidecarAudioUrl || legacyUrl,
     sidecarAudioHlsUrl: track0?.sidecarAudioHlsUrl || (legacyUrl?.endsWith('.m3u8') ? legacyUrl : null),
     sidecarAudioComplete: Boolean(track0?.sidecarAudioUrl || legacyUrl),
-    requiresSidecarAudio: preferred?.delivery.mode === 'sidecar',
-    requiresAudioFallbackOrRemux: preferred?.delivery.mode === 'remux',
+    requiresSidecarAudio: legacySidecarNeeded || track0?.delivery.mode === 'sidecar',
+    requiresAudioFallbackOrRemux: Boolean(preparedVideo || remuxNeeded),
+    recommendedCustomPlayerUrl: remuxNeeded && !preparedVideo
+      ? preferred.delivery.url : diag.recommendedCustomPlayerUrl,
     languages: [...new Map(audioSelection.tracks.map(t => [t.language, { code: t.language, label: t.languageLabel }])).values()],
     preferredAudioTrackIndex: audioSelection.preferredAudioTrackIndex, audioSelection };
 }

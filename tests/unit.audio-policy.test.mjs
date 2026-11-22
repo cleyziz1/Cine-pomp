@@ -57,3 +57,19 @@ test('partial, legacy and wrong-source caches cannot claim a selected Portuguese
   const legacy = withAudioSelection({ ...d, audioTracks: [{ language: 'pt-BR', codec: 'aac', browserSupported: true }] });
   assert.equal(legacy.audioTracks[0].language, 'und');
 });
+
+test('complete legacy playback stays active for incompatible originals without claiming a language', () => {
+  const legacy = withAudioSelection({
+    fileId: 'fixture', primaryTrackCompat: false, sidecarAudioComplete: true,
+    sidecarAudioHlsUrl: '/media_cache/fixture/audio_0/index.m3u8',
+    audioTracks: tracks(audio(1, 'por', 'ac3'))
+  });
+  assert.equal(legacy.requiresSidecarAudio, true);
+  assert.equal(legacy.legacyAudioDelivery.language, 'und');
+  assert.equal(legacy.audioTracks[0].delivery.mode, 'unavailable');
+
+  const node = withAudioSelection({ fileId: 'fixture', primaryTrackCompat: false, ffmpegAvailable: true,
+    audioTracks: tracks(audio(1, 'por', 'ac3')) }, { runtime: 'node' });
+  assert.equal(node.requiresAudioFallbackOrRemux, true);
+  assert.equal(node.recommendedCustomPlayerUrl, '/api/videos/fixture/remux.mp4?audioTrack=0');
+});

@@ -47,3 +47,13 @@ Esses pontos foram publicados na revisão do PR #5. Não há acionamento automá
 ## Reprodução dos testes locais
 
 Em cópia isolada: `npm ci`, `npm run lint`, `npm run build:vercel`, `npm test`. Se npm bloquear o script de instalação do FFmpeg, disponibilizar binário aprovado via `CINE_TEST_FFMPEG`; o teste de mídia registra skip explicitamente quando ausente. O teste de mídia informa o diretório temporário gerado e não o remove. Não executar a aplicação completa apenas para testar: sua inicialização pode sincronizar catálogo e gerar mídia.
+
+## Inventário e transmissão dos filmes
+
+`node scripts/audit-audio-catalog.mjs [catálogo.json] [registry.json] [diretório-de-probes]` gera JSON na saída padrão. Lê apenas metadados locais e separa disponibilidade da entrega indicada pelo registry. Cada linha registra o ID técnico, as faixas, codec, idioma, disposição padrão quando conhecida e a origem da evidência. `not-tested` significa que a disponibilidade ou a reprodução ainda precisa ser verificada. Um cabeçalho ausente não equivale a arquivo indisponível nem a ausência de áudio.
+
+O snapshot versionado contém 29 IDs únicos, todos com FFprobe armazenado disponível na máquina (15 MKV, 9 MP4, 4 WebM e 1 AVI). Há 7 títulos com pt-BR e 12 com português sem pt-BR identificado, 4 somente estrangeiros, 6 com idioma insuficiente, 15 com múltiplas faixas e nenhum probe sem áudio. Cinco têm risco de fallback estrangeiro e cinco não têm uma entrega compatível indicada. Essas últimas categorias são estimativas de compatibilidade, não uma contagem de sessões reportadas.
+
+Em produção, a Vercel e o Worker responderam HTTP 206 e `Accept-Ranges: bytes` para três amostras de MKV. A resposta informou `video/mp4` para bytes Matroska, comportamento de compatibilidade preexistente que exige teste no player antes de mudança. Um recorte de até 256 KiB de cada modo do Worker foi inspecionado com FFprobe. Moana expõe AC3 `por` e AAC `eng` em `raw=1` e apenas AAC `eng` no stream normal. O título `1RVUVf05FlyvnRHW9YiowePQrJfw5IFod` expõe três áudios AC3/EAC3 no bruto e zero após a máscara, sem cache completo. Guerra Civil também perde os dois EAC3 no stream normal, mas o registry indica sidecar legado completo. O FFmpeg produziu um trecho AAC `por` de aproximadamente 1 segundo do recorte bruto do segundo caso. O teste não gera árvore de cache nem modifica o original.
+
+O frontend legado mantém o fallback de sidecar completo para vídeos com áudio original incompatível. O catálogo por faixa continua exigindo proveniência. A migração dos títulos sem entrega no Worker precisa de derivados completos, revisão de capacidade e teste de sincronização do player em preview.
