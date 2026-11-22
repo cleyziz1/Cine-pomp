@@ -1418,20 +1418,29 @@
       const list = document.getElementById('wtQueueList');
       if (!list) return;
       const queue = state.queue || [];
-      const key = `${state.roomId}:${state.queueVersion}:${state.currentQueueItemId}:${state.closed}:${canCtrl}`;
+      const key = JSON.stringify([state.roomId, state.queueVersion, state.currentQueueItemId,
+        state.media?.videoId, state.media?.title, state.closed, canCtrl]);
       if (key === queueRenderKey) return;
       queueRenderKey = key;
-      document.getElementById('wtQueueCountBadge').textContent = String(queue.length);
-      document.getElementById('wtQueueQuickInput').disabled = Boolean(state.closed);
-      document.getElementById('wtQueueQuickAddBtn').disabled = Boolean(state.closed);
-      document.getElementById('wtPlayNowBtn').disabled = !canCtrl;
+      const count = document.getElementById('wtQueueCountBadge');
+      if (count) count.textContent = String(queue.length);
+      for (const [id, disabled] of [
+        ['wtQueueQuickInput', Boolean(state.closed)],
+        ['wtQueueQuickAddBtn', Boolean(state.closed)],
+        ['wtPlayNowBtn', !canCtrl]
+      ]) {
+        const control = document.getElementById(id);
+        if (control) control.disabled = disabled;
+      }
       const summary = document.getElementById('wtQueueNowNextSummary');
-      summary.replaceChildren();
       const titleFor = media => !media ? '—' : media.title === 'Vídeo do YouTube' ? media.videoId : media.title;
-      for (const line of [`Tocando: ${titleFor(state.media)}`, `Próximo: ${titleFor(queue[0]?.media)}`]) {
-        const row = document.createElement('div');
-        row.textContent = line;
-        summary.append(row);
+      if (summary) {
+        summary.replaceChildren();
+        for (const line of [`Tocando: ${titleFor(state.media)}`, `Próximo: ${titleFor(queue[0]?.media)}`]) {
+          const row = document.createElement('div');
+          row.textContent = line;
+          summary.append(row);
+        }
       }
       list.replaceChildren();
       if (!queue.length) {
@@ -1471,7 +1480,13 @@
             actions.append(button);
           }
         }
-        row.append(thumb, title, actions);
+        const thumbnailFrame = document.createElement('div');
+        thumbnailFrame.className = 'wt-queue-thumb-wrap';
+        const order = document.createElement('span');
+        order.className = 'wt-queue-order';
+        order.textContent = `#${index + 1}`;
+        thumbnailFrame.append(thumb, order);
+        row.append(thumbnailFrame, title, actions);
         list.append(row);
       }
     }
