@@ -26,10 +26,10 @@
 | `/api/videos/:id/thumbnails/*` | `GET` | `meta`, `thumbnails.vtt` e recorte de sprites na linha do tempo |
 
 ## Ambientes: Homologação vs. Produção
-- **Cloudflare Staging:** `npx wrangler deploy --env staging` (`cine-pomp-staging`)
-- **Cloudflare Production:** `npx wrangler deploy` (`cine-pomp`)
-- **Vercel Preview (Homologação):** a integração Git produz previews de branches/PRs (observado no PR #1). O job Actions é complementar, opt-in e manual (`target_env=preview`, `ENABLE_VERCEL_PREVIEW=true`); não é dependência de lint/build/testes. Ver pré-requisitos em `MULTIAGENT_COLLABORATION.md`.
-- **Vercel Production:** requer aprovação explícita no processo da equipe; essa regra documental não desativa integrações Git. Confirmar gatilhos no painel antes de publicar branches ou integrar PRs.
+- **Cloudflare Preview:** Workers Builds cria um preview por branch com Durable Objects isolados. Use a URL imutável do build para smoke com escrita.
+- **Cloudflare Staging:** o GitHub Actions publica `cine-pomp-staging` por disparo autorizado da branch `staging`, após configurar o environment.
+- **Cloudflare Production:** Workers Builds executa o deploy de `cine-pomp` a partir de `main`. O build vincula SHA e versão publicada.
+- **Vercel Preview e Production:** a integração Git cria os deployments. O Actions pode validar o preview protegido por `target_env=smoke-vercel`. Os rewrites continuam apontando para produção. Consulte [as evidências e os pré-requisitos de publicação](CINE_POMPEIA_RELEASE_AUDIT.md).
 
 ## Custos e Limites dos Planos Gratuitos
 - **Vercel Hobby (Gratuito):** `100 GB`/mês de banda Fast Data Transfer; sem funções serverless ativas neste projeto (custo `$0`).
@@ -39,5 +39,5 @@
 ## Procedimento de Reversão (Rollback)
 1. Identificar o commit/deployment saudável e a alteração a reverter; confirmar a existência de referências de backup, sem assumir que uma tag histórica existe ou que HEAD é o commit correto.
 2. Preparar a reversão em branch/worktree própria, preservando alterações locais. Revisar compatibilidade de API, frontend, mídia e estado persistente; validar o candidato e obter aprovação humana.
-3. Coordenar a publicação nos dois provedores. O GitHub Actions configura produção por disparo manual, mas a auditoria de 2026-11-22 confirmou também Workers Builds externo com gatilho para main. Integrar uma reversão pode iniciar publicação; não fazer push direto para main como atalho.
+3. Coordenar a publicação nos dois provedores. A integração de uma reversão em main pode publicar tanto pela Vercel Git quanto pelo Workers Builds. Para restaurar uma versão diretamente pelo provedor, registre a versão revertida e sincronize a alteração no GitHub antes de uma nova publicação.
 4. Verificar o resultado no ambiente autorizado. Não há garantia de duração, disponibilidade contínua ou restauração automática de dados/estado de Durable Objects. Este procedimento não autoriza deploy durante uma tarefa documental.
