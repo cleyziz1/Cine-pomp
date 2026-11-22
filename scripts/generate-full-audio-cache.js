@@ -12,6 +12,8 @@
  */
 
 const fs = require('fs');
+const { randomUUID } = require('crypto');
+const { audioTracksFromProbe, selectPreferredAudioTrack, selectedAudioMapArgs, compatibleAudioCodecArgs } = require('../src/shared/audio-policy.mjs');
 const path = require('path');
 const { execFileSync, spawn } = require('child_process');
 
@@ -42,7 +44,7 @@ function probeFile(targetPath) {
       '-v',
       'error',
       '-show_entries',
-      'format=duration,size,bit_rate:stream=index,codec_type,codec_name,channels,sample_rate,duration,start_time:stream_tags=language,title',
+      'format=duration,size,bit_rate:stream=index,codec_type,codec_name,channels,sample_rate,duration,start_time:stream_tags=language,title:stream_disposition=default',
       '-of',
       'json',
       targetPath
@@ -50,29 +52,6 @@ function probeFile(targetPath) {
     { encoding: 'utf8', timeout: 60000 }
   );
   return JSON.parse(out);
-}
-
-function selectPreferredAudioStream(streams) {
-  const audioStreams = (streams || []).filter((s) => s.codec_type === 'audio');
-  if (audioStreams.length === 0) return { audioIndex: 0, stream: null };
-
-  // Prioriza faixa em Português (por / pt / pt-BR)
-  const ptIdx = audioStreams.findIndex((s) => {
-    const lang = String((s.tags && s.tags.language) || '').toLowerCase();
-    const title = String((s.tags && s.tags.title) || '').toLowerCase();
-    return (
-      lang === 'por' ||
-      lang === 'pt' ||
-      lang === 'pt-br' ||
-      lang === 'pob' ||
-      title.includes('portug') ||
-      title.includes('pt-br') ||
-      title.includes('dublado')
-    );
-  });
-
-  const chosenPos = ptIdx >= 0 ? ptIdx : 0;
-  return { audioIndex: chosenPos, stream: audioStreams[chosenPos] };
 }
 
 function auditExistingCache(reg) {
@@ -135,7 +114,11 @@ async function generateFullAudioHls(fileId, reg) {
   console.log(`\n[START] ${fileId} — ${entry.fileName}`);
   console.log(`[PROBE] Inspecionando faixas originais no Google Drive...`);
   const sourceProbe = probeFile(driveUrl);
-  const { audioIndex, stream } = selectPreferredAudioStream(sourceProbe.streams);
+  const tracks = audioTracksFromProbe(sourceProbe, entry.container);
+  const selected = selectPreferredAudioTrack(tracks);
+  if (!selected) throw new Error('Nenhuma faixa de áudio confirmada pelo FFprobe.');
+  const audioIndex = selected.trackIndex;
+  const stream = sourceProbe.streams.find(s => s.index === selected.streamIndex);
   const movieDur = Number((sourceProbe.format && sourceProbe.format.duration) || entry.durationSec || 0);
   console.log(
     `[PROBE] Duração: ${movieDur.toFixed(1)}s | Faixa escolhida: 0:a:${audioIndex} (${
@@ -143,11 +126,10 @@ async function generateFullAudioHls(fileId, reg) {
     })`
   );
 
-  const outDir = path.join(PUBLIC_CACHE_DIR, fileId, 'audio_0');
+  // Unique derivative directory: preserve previous caches and every original track.
+  const generation = `audio_${audioIndex}_${randomUUID()}`;
+  const outDir = path.join(PUBLIC_CACHE_DIR, fileId, generation);
   fs.mkdirSync(outDir, { recursive: true });
-  for (const f of fs.readdirSync(outDir)) {
-    fs.unlinkSync(path.join(outDir, f));
-  }
 
   const playlistPath = path.join(outDir, 'index.m3u8');
   const segmentPattern = path.join(outDir, 'seg_%03d.ts');
@@ -171,20 +153,8 @@ async function generateFullAudioHls(fileId, reg) {
     '-vn',
     '-sn',
     '-dn',
-    '-map',
-    `0:a:${audioIndex}`,
-    '-c:a',
-    'aac',
-    '-profile:a',
-    'aac_low',
-    '-b:a',
-    '48k',
-    '-ac',
-    '2',
-    '-ar',
-    '44100',
-    '-af',
-    'aresample=async=1:first_pts=0',
+    ...selectedAudioMapArgs(selected),
+    ...compatibleAudioCodecArgs(selected),
     '-f',
     'hls',
     '-hls_time',
@@ -205,7 +175,7 @@ async function generateFullAudioHls(fileId, reg) {
     const proc = spawn(ffmpegPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let stderrBuf = '';
     proc.stderr.on('data', (chunk) => {
-      stderrBuf += chunk.toString();
+      stderrBuf = (stderrBuf + chunk.toString()).slice(-4000);
     });
     proc.on('error', reject);
     proc.on('close', (code) => {
@@ -240,21 +210,25 @@ async function generateFullAudioHls(fileId, reg) {
     )}s (${coveragePct.toFixed(1)}%)`
   );
 
-  if (movieDur > 0 && totalDur < movieDur * 0.95) {
+  if (movieDur <= 0 || !m3u8.includes('#EXT-X-ENDLIST') || totalDur < movieDur - Math.max(2, movieDur * 0.001)) {
     throw new Error(`Áudio gerado incompleto (${coveragePct.toFixed(1)}% da duração do filme).`);
   }
 
-  // Remove o audio_0.m4a truncado antigo se existir
-  const oldM4a = path.join(PUBLIC_CACHE_DIR, fileId, 'audio_0.m4a');
-  if (fs.existsSync(oldM4a)) {
-    fs.unlinkSync(oldM4a);
+  const url = `/media_cache/${fileId}/${generation}/index.m3u8`;
+  entry.audioTracks = tracks;
+  entry.audioRenditions = [
+    ...(entry.audioRenditions || []).filter(r => r.sourceAudioTrackIndex !== audioIndex),
+    { sourceAudioTrackIndex: audioIndex, sourceStreamIndex: selected.streamIndex,
+      metadataSource: 'ffprobe', language: selected.language, complete: true,
+      durationSec: totalDur, url, generatedAt: new Date().toISOString() }
+  ];
+  if (audioIndex === 0) {
+    entry.hasSidecarAudio0 = true;
+    entry.sidecarAudioHlsUrl = url;
+    entry.sidecarAudioUrl = url;
+    entry.sidecarAudioDurationSec = Number(totalDur.toFixed(2));
+    entry.sidecarAudioComplete = true;
   }
-
-  entry.hasSidecarAudio0 = true;
-  entry.sidecarAudioHlsUrl = `/media_cache/${fileId}/audio_0/index.m3u8`;
-  entry.sidecarAudioUrl = `/media_cache/${fileId}/audio_0/index.m3u8`;
-  entry.sidecarAudioDurationSec = Number(totalDur.toFixed(2));
-  entry.sidecarAudioComplete = true;
   entry.updatedAt = new Date().toISOString();
   saveRegistry(reg);
 }
@@ -271,7 +245,6 @@ async function generateFullAudioHls(fileId, reg) {
     if (fileId.startsWith('--')) continue;
     await generateFullAudioHls(fileId, reg);
   }
-  auditExistingCache(reg);
 })().catch((err) => {
   console.error('[FATAL]', err.message);
   process.exit(1);

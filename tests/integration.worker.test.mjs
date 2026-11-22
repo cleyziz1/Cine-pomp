@@ -74,7 +74,7 @@ test('Worker attaches security headers, X-Request-Id, enforces RBAC 403 and logi
   assert.ok(Number(r429.headers.get('retry-after')) > 0);
 });
 
-test('Worker diagnostics confirms full HLS AAC-LC for Civil War, Harry Potter 3, Amazing Spider-Man, and P.D.', async () => {
+test('Worker preserves complete legacy HLS playback without claiming its language or source track', async () => {
   const env = makeEnv();
   const expectedFullHlsIds = [
     '1XOa5GObpQn2urVO8EeTl2o7omZCTpwXN',
@@ -93,6 +93,9 @@ test('Worker diagnostics confirms full HLS AAC-LC for Civil War, Harry Potter 3,
     const diag = await res.json();
     assert.equal(diag.sidecarAudioComplete, true, `${id} should have complete sidecar`);
     assert.equal(diag.sidecarAudioHlsUrl, `/media_cache/${id}/audio_0/index.m3u8`);
+    assert.equal(diag.legacyAudioDelivery.language, 'und');
+    assert.equal(diag.legacyAudioDelivery.selectionGuaranteed, false);
+    assert.ok(diag.audioTracks.every(t => t.sidecarAudioUrl === null));
     assert.ok(diag.sidecarAudioDurationSec > 5000, `${id} duration should be > 5000s`);
   }
 });
