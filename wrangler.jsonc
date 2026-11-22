@@ -29,6 +29,14 @@
       "new_sqlite_classes": ["WatchTogetherRoomDO"]
     }
   ],
+  "previews": {
+    "vars": { "ENVIRONMENT": "preview" },
+    "durable_objects": {
+      "bindings": [
+        { "name": "WATCH_TOGETHER_ROOMS", "class_name": "WatchTogetherRoomDO" }
+      ]
+    }
+  },
   "env": {
     "staging": {
       "name": "cine-pomp-staging",
@@ -41,6 +49,9 @@
         "not_found_handling": "single-page-application",
         "run_worker_first": ["/api/*", "/filmes", "/filmes/*", "/assistir-junto", "/assistir-junto/*"]
       },
+      "migrations": [
+        { "tag": "v1", "new_sqlite_classes": ["WatchTogetherRoomDO"] }
+      ],
       "durable_objects": {
         "bindings": [
           {

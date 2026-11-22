@@ -44,9 +44,13 @@ const backendUrl = (
   process.env.CLOUDFLARE_BACKEND_URL || 'https://cine-pomp.cz-santosf.workers.dev'
 ).replace(/\/+$/, '');
 
+const releaseSha = /^[a-f0-9]{40}$/.test(process.env.VERCEL_GIT_COMMIT_SHA || '')
+  ? process.env.VERCEL_GIT_COMMIT_SHA : null;
+
 const envConfigContent = `// Gerado automaticamente em build por scripts/prepare-vercel.js (sem segredos)
 window.__CINE_ENV__ = Object.freeze({
   environment: ${JSON.stringify(vercelEnv)},
+  releaseSha: ${JSON.stringify(releaseSha)},
   architecture: 'hybrid-vercel-cloudflare',
   backendOrigin: ${JSON.stringify(backendUrl)},
   useSameOriginProxy: true,

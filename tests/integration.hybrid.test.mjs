@@ -45,6 +45,12 @@ test('Vercel & Cloudflare hybrid configs are valid and prevent media_cache dupli
   assert.equal(wranglerCfg.name, 'cine-pomp');
   assert.equal(wranglerCfg.env.staging.name, 'cine-pomp-staging');
   assert.equal(wranglerCfg.env.staging.vars.ENVIRONMENT, 'staging');
+  assert.deepEqual(wranglerCfg.env.staging.migrations[0].new_sqlite_classes, ['WatchTogetherRoomDO']);
+  assert.equal(wranglerCfg.previews.vars.ENVIRONMENT, 'preview');
+  assert.equal(wranglerCfg.previews.triggers, undefined);
+  assert.deepEqual(wranglerCfg.previews.durable_objects.bindings, [
+    { name: 'WATCH_TOGETHER_ROOMS', class_name: 'WatchTogetherRoomDO' }
+  ]);
 
   // Executa o script de build da Vercel e valida alinhamento de backendOrigin sem segredos
   execFileSync(process.execPath, [path.join(process.cwd(), 'scripts/prepare-vercel.js')], {
