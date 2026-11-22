@@ -44,9 +44,18 @@ import {
   analyzeCatalogIdentification,
   createIdentificationBatchManager,
   runBatchIdentificationJob,
+  resolveTmdbAuth,
+  diagnoseTmdbConnection,
   isFallbackOrMissingPoster,
   hasIncompleteMetadata
 } from './shared/tmdb-catalog-engine.mjs';
+
+function getTmdbAuthEnv(env) {
+  return {
+    TMDB_READ_ACCESS_TOKEN: env && env.TMDB_READ_ACCESS_TOKEN ? String(env.TMDB_READ_ACCESS_TOKEN).trim() : '',
+    TMDB_API_KEY: env && env.TMDB_API_KEY ? String(env.TMDB_API_KEY).trim() : ''
+  };
+}
 
 const auditQueue = new AudiovisualAuditQueue({ maxConcurrent: 2, maxRetries: 3 });
 let lastAudiovisualAuditReport = null;
@@ -495,8 +504,8 @@ async function fetchMetadataByTitleWorker(title, year, driveFileId, env, fileNam
   if (!title && !fileName) return null;
 
   // 1. Motor Inteligente TMDB (pt-BR prioritário, pontuação multi-critério, nunca associa capa errada)
-  const tmdbKey = (env && env.TMDB_API_KEY ? String(env.TMDB_API_KEY) : '').trim();
-  if (tmdbKey) {
+  const tmdbKey = getTmdbAuthEnv(env);
+  if (resolveTmdbAuth(tmdbKey).hasAuth) {
     const tempMovie = { title: title || '', year: year || '', fileName: fileName || '', driveFileId };
     const ident = await identifyMovieWithTmdb(tempMovie, { tmdbKey });
     if (ident.status === IDENTIFICATION_STATUS.AUTO_MATCHED && ident.match) {
@@ -1707,8 +1716,8 @@ export default {
         trigger: `cron:${cronExpr}`
       }).catch(() => {});
 
-      const tmdbKey = (env && env.TMDB_API_KEY ? String(env.TMDB_API_KEY) : '').trim();
-      if (tmdbKey) {
+      const tmdbKey = getTmdbAuthEnv(env);
+      if (resolveTmdbAuth(tmdbKey).hasAuth) {
         const cat = await getCatalog(env, baseUrl).catch(() => null);
         if (cat && Array.isArray(cat.movies)) {
           await runBatchIdentificationJob(
@@ -2429,6 +2438,17 @@ export default {
     }
 
     // 5B. POMPEIA2GETHER — ENDPOINTS ADMINISTRATIVOS DE IDENTIFICAÇÃO DE FILMES (TMDB)
+    if (path === '/api/admin/tmdb/diagnose' && request.method === 'GET') {
+      if (!(await verifyAdminRequest(request, env))) {
+        return jsonResponse({ error: 'Acesso negado: restrito ao Administrador.' }, 403);
+      }
+      const diag = await diagnoseTmdbConnection(getTmdbAuthEnv(env));
+      return jsonResponse({
+        ...diag,
+        environment: (env && env.ENVIRONMENT) || 'production'
+      }, diag.ok ? 200 : 502);
+    }
+
     if (path === '/api/admin/movie-identification/summary' && request.method === 'GET') {
       if (!(await verifyAdminRequest(request, env))) {
         return jsonResponse({ error: 'Acesso negado: restrito ao Administrador.' }, 403);
@@ -2457,7 +2477,7 @@ export default {
       if (!(await verifyAdminRequest(request, env))) {
         return jsonResponse({ error: 'Acesso negado: restrito ao Administrador.' }, 403);
       }
-      const tmdbKey = (env && env.TMDB_API_KEY ? String(env.TMDB_API_KEY) : '').trim();
+      const tmdbKey = getTmdbAuthEnv(env);
       const cat = await getCatalog(env, request.url, { bypassMemoryCache: true });
       const body = await request.json().catch(() => ({}));
       const movieIds = Array.isArray(body && body.movieIds) ? body.movieIds : null;
@@ -2496,7 +2516,7 @@ export default {
       if (!(await verifyAdminRequest(request, env))) {
         return jsonResponse({ error: 'Acesso negado: restrito ao Administrador.' }, 403);
       }
-      const tmdbKey = (env && env.TMDB_API_KEY ? String(env.TMDB_API_KEY) : '').trim();
+      const tmdbKey = getTmdbAuthEnv(env);
       const cat = await getCatalog(env, request.url);
       const targetId = decodeURIComponent(identifySingleMatch[1]);
       const idx = (cat.movies || []).findIndex((m) => m.id === targetId);
@@ -2516,7 +2536,7 @@ export default {
       if (!(await verifyAdminRequest(request, env))) {
         return jsonResponse({ error: 'Acesso negado: restrito ao Administrador.' }, 403);
       }
-      const tmdbKey = (env && env.TMDB_API_KEY ? String(env.TMDB_API_KEY) : '').trim();
+      const tmdbKey = getTmdbAuthEnv(env);
       const query = String(url.searchParams.get('query') || '').trim();
       const year = String(url.searchParams.get('year') || '').trim();
       if (!query) return jsonResponse({ error: 'Informe o título para pesquisa.' }, 400);

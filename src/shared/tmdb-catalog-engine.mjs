@@ -110,28 +110,64 @@ export function buildSearchQueries(movie) {
   };
 }
 
-function buildTmdbHeaders(tmdbKey) {
-  const key = String(tmdbKey || '').trim();
-  if (key.startsWith('eyJ')) {
+export function resolveTmdbAuth(tmdbInput) {
+  let readToken = '';
+  let apiKey = '';
+
+  if (typeof tmdbInput === 'string') {
+    const trimmed = tmdbInput.trim();
+    if (trimmed.startsWith('eyJ')) readToken = trimmed;
+    else apiKey = trimmed;
+  } else if (tmdbInput && typeof tmdbInput === 'object') {
+    readToken = String(tmdbInput.TMDB_READ_ACCESS_TOKEN || tmdbInput.readAccessToken || '').trim();
+    apiKey = String(tmdbInput.TMDB_API_KEY || tmdbInput.apiKey || '').trim();
+    if (!readToken && apiKey.startsWith('eyJ')) {
+      readToken = apiKey;
+      apiKey = '';
+    }
+  }
+
+  // Prioriza autenticação oficial Bearer (TMDB_READ_ACCESS_TOKEN) sem misturar api_key na URL
+  if (readToken) {
     return {
+      hasAuth: true,
+      mode: 'read_access_token',
+      hasReadAccessToken: true,
+      hasApiKey: Boolean(apiKey),
       headers: {
-        Authorization: `Bearer ${key}`,
+        Authorization: `Bearer ${readToken}`,
         Accept: 'application/json'
       },
       apiKeyParam: null
     };
   }
+
+  if (apiKey) {
+    return {
+      hasAuth: true,
+      mode: 'api_key_v3',
+      hasReadAccessToken: false,
+      hasApiKey: true,
+      headers: { Accept: 'application/json' },
+      apiKeyParam: apiKey
+    };
+  }
+
   return {
+    hasAuth: false,
+    mode: 'none',
+    hasReadAccessToken: false,
+    hasApiKey: false,
     headers: { Accept: 'application/json' },
-    apiKeyParam: key
+    apiKeyParam: null
   };
 }
 
-export async function tmdbFetchJson(path, params, tmdbKey, options = {}) {
+export async function tmdbFetchJson(path, params, tmdbInput, options = {}) {
   const { fetchImpl = fetch, maxRetries = 3, timeoutMs = 6000 } = options;
-  const auth = buildTmdbHeaders(tmdbKey);
-  if (!tmdbKey || (!auth.apiKeyParam && !auth.headers.Authorization)) {
-    const err = new Error('TMDB_API_KEY não configurada no servidor.');
+  const auth = resolveTmdbAuth(tmdbInput);
+  if (!auth.hasAuth) {
+    const err = new Error('TMDB_READ_ACCESS_TOKEN ou TMDB_API_KEY não configurada no servidor.');
     err.code = 'MISSING_TMDB_KEY';
     throw err;
   }
@@ -499,8 +535,9 @@ export async function identifyMovieWithTmdb(movie, options = {}) {
 
   let tmdbError = null;
   const candidateById = new Map();
+  const authInfo = resolveTmdbAuth(tmdbKey);
 
-  if (tmdbKey && String(tmdbKey).trim()) {
+  if (authInfo.hasAuth) {
     try {
       for (const q of queries) {
         const results = await searchTmdbCandidates(q, year, tmdbKey, {
@@ -963,4 +1000,76 @@ export async function runBatchIdentificationJob(manager, getMovies, applyUpdates
   if (manager.history.length > 30) manager.history.length = 30;
 
   return { started: true, job };
+}
+
+export async function diagnoseTmdbConnection(tmdbInput, options = {}) {
+  const { fetchImpl = fetch } = options;
+  const auth = resolveTmdbAuth(tmdbInput);
+  const report = {
+    ok: false,
+    authMode: auth.mode,
+    secretsPresent: {
+      TMDB_READ_ACCESS_TOKEN: auth.hasReadAccessToken,
+      TMDB_API_KEY: auth.hasApiKey
+    },
+    configuration: { ok: false, status: null, secureBaseUrl: null },
+    searchTest: { ok: false, status: null, resultCount: 0, match: null },
+    error: null
+  };
+
+  if (!auth.hasAuth) {
+    report.error = 'Nenhuma credencial TMDB configurada (TMDB_READ_ACCESS_TOKEN ou TMDB_API_KEY).';
+    return report;
+  }
+
+  try {
+    const cfg = await tmdbFetchJson('/configuration', {}, tmdbInput, { fetchImpl, maxRetries: 1 });
+    const secureBaseUrl = (cfg && cfg.images && cfg.images.secure_base_url) || '';
+    report.configuration = {
+      ok: Boolean(secureBaseUrl),
+      status: 200,
+      secureBaseUrl
+    };
+
+    const search = await tmdbFetchJson(
+      '/search/movie',
+      { query: 'The Wild Robot', language: 'pt-BR', year: '2024', include_adult: 'false' },
+      tmdbInput,
+      { fetchImpl, maxRetries: 1 }
+    );
+    const results = Array.isArray(search && search.results) ? search.results : [];
+    const hit = results[0] || null;
+    const validHit = Boolean(hit && hit.id && (hit.title || hit.original_title) && hit.poster_path && hit.backdrop_path);
+
+    report.searchTest = {
+      ok: validHit,
+      status: 200,
+      resultCount: results.length,
+      match: hit
+        ? {
+            tmdbId: hit.id,
+            title: hit.title || '',
+            originalTitle: hit.original_title || '',
+            year: hit.release_date ? String(hit.release_date).slice(0, 4) : '',
+            poster_path: hit.poster_path || null,
+            backdrop_path: hit.backdrop_path || null,
+            posterUrl: hit.poster_path ? `${TMDB_IMAGE_BASE_W500}${hit.poster_path}` : null,
+            backdropUrl: hit.backdrop_path ? `${TMDB_IMAGE_BASE_ORIGINAL}${hit.backdrop_path}` : null
+          }
+        : null
+    };
+
+    report.ok = report.configuration.ok && report.searchTest.ok;
+    if (!report.ok && !report.error) {
+      report.error = 'Resposta do TMDB incompleta (ausência de secure_base_url, poster_path ou backdrop_path).';
+    }
+    return report;
+  } catch (err) {
+    report.error = err && err.message ? err.message : 'Falha ao comunicar com TMDB.';
+    if (err && err.status) {
+      if (!report.configuration.ok) report.configuration.status = err.status;
+      else report.searchTest.status = err.status;
+    }
+    return report;
+  }
 }

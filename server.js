@@ -38,8 +38,17 @@ const {
   applyManualSelectionToMovie,
   analyzeCatalogIdentification,
   createIdentificationBatchManager,
-  runBatchIdentificationJob
+  runBatchIdentificationJob,
+  resolveTmdbAuth,
+  diagnoseTmdbConnection
 } = require('./src/shared/tmdb-catalog-engine.mjs');
+
+function getLocalTmdbAuth() {
+  return {
+    TMDB_READ_ACCESS_TOKEN: (process.env.TMDB_READ_ACCESS_TOKEN || '').trim(),
+    TMDB_API_KEY: (process.env.TMDB_API_KEY || '').trim()
+  };
+}
 
 const localAuditQueue = new AudiovisualAuditQueue({ maxConcurrent: 2, maxRetries: 3 });
 const localIdentificationManager = createIdentificationBatchManager();
@@ -569,9 +578,9 @@ function computeTitleSimilarity(a, b) {
 // Busca automática de capa/sinopse pelo título (Motor Inteligente TMDB PT-BR + Apple iTunes Brasil API + Fallback Frame FFmpeg)
 async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = '') {
   if (!title && !fileName) return null;
-  const tmdbKey = (process.env.TMDB_API_KEY || '').trim();
+  const tmdbKey = getLocalTmdbAuth();
 
-  if (tmdbKey) {
+  if (resolveTmdbAuth(tmdbKey).hasAuth) {
     const tempMovie = { title: title || '', year: year || '', fileName: fileName || '', driveFileId };
     const ident = await identifyMovieWithTmdb(tempMovie, { tmdbKey });
     if (ident.status === IDENTIFICATION_STATUS.AUTO_MATCHED && ident.match) {
@@ -1738,6 +1747,14 @@ app.get('/api/admin/movies-health', requireAdmin, (req, res) => {
 });
 
 // POMPEIA2GETHER — Endpoints Administrativos de Identificação Automática de Filmes (TMDB)
+app.get('/api/admin/tmdb/diagnose', requireAdmin, async (_req, res) => {
+  const diag = await diagnoseTmdbConnection(getLocalTmdbAuth());
+  res.status(diag.ok ? 200 : 502).json({
+    ...diag,
+    environment: 'nodejs_local_server'
+  });
+});
+
 app.get('/api/admin/movie-identification/summary', requireAdmin, (_req, res) => {
   const summary = analyzeCatalogIdentification(driveCatalog.movies || [], {
     lastSyncAt: driveCatalog.lastMetadataSyncAt || driveCatalog.lastReconciledAt || null,
@@ -1756,10 +1773,7 @@ app.get('/api/admin/movie-identification/status', requireAdmin, (_req, res) => {
 });
 
 app.post('/api/admin/movie-identification/run-batch', requireAdmin, async (req, res) => {
-  const tmdbKey = (process.env.TMDB_API_KEY || '').trim();
-  if (!tmdbKey) {
-    return res.status(500).json({ error: 'TMDB_API_KEY não configurada no servidor.' });
-  }
+  const tmdbKey = getLocalTmdbAuth();
   const { movieIds = null, force = false, checkBrokenImages = false, wait = false } = req.body || {};
   const batchPromise = runBatchIdentificationJob(
     localIdentificationManager,
@@ -1789,7 +1803,7 @@ app.post('/api/admin/movie-identification/run-batch', requireAdmin, async (req, 
 });
 
 app.post('/api/admin/movie-identification/identify/:movieId', requireAdmin, async (req, res) => {
-  const tmdbKey = (process.env.TMDB_API_KEY || '').trim();
+  const tmdbKey = getLocalTmdbAuth();
   const targetId = req.params.movieId;
   const idx = (driveCatalog.movies || []).findIndex((m) => m.id === targetId);
   if (idx === -1) return res.status(404).json({ error: 'Filme não encontrado.' });
@@ -1808,7 +1822,7 @@ app.post('/api/admin/movie-identification/identify/:movieId', requireAdmin, asyn
 });
 
 app.get('/api/admin/movie-identification/search', requireAdmin, async (req, res) => {
-  const tmdbKey = (process.env.TMDB_API_KEY || '').trim();
+  const tmdbKey = getLocalTmdbAuth();
   const query = String(req.query.query || '').trim();
   const year = String(req.query.year || '').trim();
   if (!query) return res.status(400).json({ error: 'Informe o título para pesquisa.' });

@@ -13,6 +13,8 @@ import {
   analyzeCatalogIdentification,
   createIdentificationBatchManager,
   runBatchIdentificationJob,
+  resolveTmdbAuth,
+  diagnoseTmdbConnection,
   isFallbackOrMissingPoster,
   verifyImageUrlAccessible
 } from '../src/shared/tmdb-catalog-engine.mjs';
@@ -308,4 +310,57 @@ test('9, 12, 13, 15, 16, 18. Lote de 20 filmes, deduplicação, verificação de
   assert.equal(summary.autoMatched, 20);
   assert.equal(summary.missingCover, 0);
   assert.equal(summary.history.length, 1);
+});
+
+test('21. resolveTmdbAuth prioriza TMDB_READ_ACCESS_TOKEN sem misturar api_key e diagnoseTmdbConnection valida /configuration e The Wild Robot', async () => {
+  const authBoth = resolveTmdbAuth({
+    TMDB_READ_ACCESS_TOKEN: 'eyJhbGciOiJIUzI1NiJ9.dummy.sig',
+    TMDB_API_KEY: 'invalid_old_key_should_not_be_used'
+  });
+  assert.equal(authBoth.mode, 'read_access_token');
+  assert.equal(authBoth.apiKeyParam, null);
+  assert.equal(authBoth.headers.Authorization, 'Bearer eyJhbGciOiJIUzI1NiJ9.dummy.sig');
+  assert.equal(authBoth.headers.Accept, 'application/json');
+
+  const seenRequests = [];
+  const mockFetch = async (urlStr, opts = {}) => {
+    seenRequests.push({ url: String(urlStr), headers: opts.headers || {} });
+    const u = new URL(String(urlStr));
+    assert.equal(u.searchParams.get('api_key'), null);
+    assert.equal(opts.headers.Authorization, 'Bearer eyJhbGciOiJIUzI1NiJ9.dummy.sig');
+
+    if (u.pathname.endsWith('/configuration')) {
+      return new Response(JSON.stringify({ images: { secure_base_url: 'https://image.tmdb.org/t/p/' } }), { status: 200 });
+    }
+    if (u.pathname.endsWith('/search/movie')) {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              id: 1184918,
+              title: 'Robô Selvagem',
+              original_title: 'The Wild Robot',
+              release_date: '2024-09-12',
+              poster_path: '/gAHNIZKG8fmK7njOTpMmLKJXiag.jpg',
+              backdrop_path: '/1pmXyN3sKeYoUhu5VBZiDU4BX21.jpg'
+            }
+          ]
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const diag = await diagnoseTmdbConnection(
+    { TMDB_READ_ACCESS_TOKEN: 'eyJhbGciOiJIUzI1NiJ9.dummy.sig', TMDB_API_KEY: 'ignored' },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(diag.ok, true);
+  assert.equal(diag.authMode, 'read_access_token');
+  assert.equal(diag.configuration.secureBaseUrl, 'https://image.tmdb.org/t/p/');
+  assert.equal(diag.searchTest.match.tmdbId, 1184918);
+  assert.equal(diag.searchTest.match.title, 'Robô Selvagem');
+  assert.equal(diag.searchTest.match.year, '2024');
+  assert.equal(seenRequests.length, 2);
 });
