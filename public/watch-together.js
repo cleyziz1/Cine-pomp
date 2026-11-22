@@ -1203,6 +1203,8 @@
     let serverClockOffsetMs = 0;
     let lastAppliedVersion = 0;
     let remoteSyncGuardUntil = 0;
+    let lastYouTubeProgress = null;
+    let nativeSeekPendingUntil = 0;
     let enforcePausedUntil = 0;
     let pendingLocalPauseUntil = 0;
     let pauseReinforceTimers = [];
@@ -1325,6 +1327,7 @@
 
     function setRemoteGuard(ms = REMOTE_GUARD_WINDOW_MS) {
       remoteSyncGuardUntil = Date.now() + ms;
+      lastYouTubeProgress = null;
     }
 
     function isUnderRemoteGuard() {
@@ -1410,6 +1413,42 @@
       if (roomStage) roomStage.classList.toggle('hidden', stage !== 'room');
     }
 
+    let queueRenderKey = '';
+    function renderSharedQueue(state, canCtrl) {
+      const list = document.getElementById('wtSharedQueue');
+      if (!list) return;
+      const queue = state.queue || [];
+      const key = `${state.roomId}:${state.queueVersion}:${canCtrl}`;
+      if (key === queueRenderKey) return;
+      queueRenderKey = key;
+      list.replaceChildren();
+      for (const [index, item] of queue.entries()) {
+        const row = document.createElement('li');
+        row.textContent = item.media.title === 'Vídeo do YouTube' ? item.media.videoId : item.media.title;
+        if (canCtrl) {
+          for (const [label, action, toIndex] of [
+            ['Subir', 'queue_reorder', index - 1], ['Descer', 'queue_reorder', index + 1], ['Remover', 'queue_remove']
+          ]) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = label;
+            button.disabled = toIndex === -1 || toIndex === queue.length;
+            button.addEventListener('click', async () => {
+              const result = await sendRoomCommand(action, { queueItemId: item.id, queueVersion: state.queueVersion, toIndex });
+              showQueueStatus(result?.ok ? 'Fila atualizada.' : result?.error || 'Não foi possível atualizar a fila.');
+            });
+            row.append(' ', button);
+          }
+        }
+        list.append(row);
+      }
+    }
+
+    function showQueueStatus(message) {
+      const status = document.getElementById('wtSharedQueueStatus');
+      if (status) status.textContent = message;
+    }
+
     function renderRoomMetadataAndSocial(state) {
       if (!state) return;
       if (videoTitleEl) videoTitleEl.textContent = (state.media && state.media.title) || 'Vídeo em reprodução';
@@ -1450,7 +1489,8 @@
       if (forwardBtn) forwardBtn.disabled = !canCtrl || !syncSupported;
       if (seekBar) seekBar.disabled = !canCtrl || !syncSupported;
       if (resyncBtn) resyncBtn.disabled = Boolean(state.closed) || !syncSupported;
-      if (changeVideoToggleBtn) changeVideoToggleBtn.classList.toggle('hidden', !canCtrl);
+      if (changeVideoToggleBtn) changeVideoToggleBtn.classList.toggle('hidden', Boolean(state.closed));
+      renderSharedQueue(state, canCtrl);
       if (controlModeBtn) {
         controlModeBtn.classList.toggle('hidden', !isHost);
         controlModeBtn.textContent = state.controlMode === 'everyone' ? '🔓 Todos controlam' : '👑 Só anfitrião';
@@ -1787,6 +1827,8 @@
         return;
       }
 
+      const switchedQueueItem = Boolean(roomState && state.currentQueueItemId &&
+        roomState.currentQueueItemId !== state.currentQueueItemId);
       const prevMediaId = roomState && roomState.media ? roomState.media.videoId : '';
       const prevProvider = roomState && roomState.media ? roomState.media.provider : '';
       const prevMediaKind = roomState && roomState.media ? roomState.media.mediaKind || 'VIDEO' : 'VIDEO';
@@ -1805,6 +1847,7 @@
 
       const mediaChanged =
         !adapter ||
+        switchedQueueItem ||
         prevProvider !== (state.media && state.media.provider) ||
         prevMediaKind !== nextMediaKind ||
         (nextMediaKind === 'PLAYLIST'
@@ -1821,13 +1864,14 @@
       const playbackChanged =
         forceApply ||
         !roomState ||
-        isStrictlyNewer ||
+        (state.lastPlaybackVersion !== undefined && state.lastPlaybackVersion !== roomState?.lastPlaybackVersion) ||
         playlistTrackChanged ||
         (roomState.playback &&
           state.playback &&
           (roomState.playback.status !== state.playback.status ||
             roomState.playback.serverTimestampMs !== state.playback.serverTimestampMs));
 
+      if (playbackChanged) nativeSeekPendingUntil = 0;
       lastAppliedVersion = Math.max(lastAppliedVersion, state.version || 0);
       roomState = state;
 
@@ -1860,6 +1904,7 @@
 
         // Fast-path para troca repetida de vídeos individuais do mesmo provedor YouTube sem recriar o iframe
         if (
+          !switchedQueueItem &&
           adapter &&
           adapter.ready &&
           prevProvider === 'youtube' &&
@@ -1962,7 +2007,12 @@
               handleLocalPlayerStateChange(nextState);
               updateDebugSnapshot();
             },
-            onError: (_code, message) => {
+            onError: (code, message) => {
+              if (roomState?.currentQueueItemId !== state.currentQueueItemId) return;
+              if (roomState?.media?.provider === 'youtube' && roomState?.media?.mediaKind !== 'PLAYLIST' &&
+                  roomState?.currentQueueItemId && iCanControl() && [2, 100, 101, 150].includes(code)) {
+                sendRoomCommand('playback_failed', { errorCode: code }).catch(() => {});
+              }
               if (roomState && roomState.media && roomState.media.mediaKind === 'PLAYLIST') {
                 const pl = adapter && typeof adapter.getPlaylist === 'function' ? adapter.getPlaylist() : [];
                 const total = Number(roomState.media.playlistTotalItems) || pl.length || 0;
@@ -2013,7 +2063,7 @@
       }
 
       if (playbackChanged && adapter && adapter.ready) {
-        applyPlaybackSnapshotToAdapter(state.playback, forceApply);
+        applyPlaybackSnapshotToAdapter(state.playback, forceApply || state.lastPlaybackAction === 'seek');
       }
     }
 
@@ -2062,7 +2112,7 @@
         setRemoteGuard(2200);
         // Pausa primeiro; só faz seek se o desvio for relevante e reforça pause após seekTo()
         adapter.pause();
-        if ((forceSeek && drift >= 0.8) || drift >= DRIFT_TOLERANCE_SEC) {
+        if ((forceSeek && drift >= 0.15) || drift >= DRIFT_TOLERANCE_SEC) {
           adapter.seek(expectedSec);
         }
         schedulePauseEnforcement(2600);
@@ -2082,6 +2132,34 @@
           attemptSynchronizedPlay();
         }
       }
+    }
+
+    function observeYouTubeSeek() {
+      if (!roomState || roomState.closed || !adapter?.ready || roomState.media?.provider !== 'youtube' ||
+          !iCanControl() || isUnderRemoteGuard() || isSeekingSlider || adapter.isPlayingAdHeuristic()) {
+        lastYouTubeProgress = null;
+        return false;
+      }
+      const state = adapter.getPlaybackState();
+      if (state !== 'playing' && state !== 'paused') return false;
+      const position = adapter.getCurrentTime();
+      const itemId = roomState.currentQueueItemId;
+      const key = `${itemId}:${roomState.media.playlistIndex || 0}`;
+      const now = performance.now();
+      const previous = lastYouTubeProgress;
+      lastYouTubeProgress = { position, at: now, key, state };
+      if (!previous || previous.key !== key || previous.state !== state ||
+          !Number.isFinite(position) || now - previous.at > 3500) return false;
+      const elapsed = (now - previous.at) / 1000;
+      const naturalProgress = state === 'playing' ? elapsed * (roomState.playback.playbackRate || 1) : 0;
+      const jump = position - previous.position;
+      if (jump < -1.25 || jump - naturalProgress > 1.25) {
+        nativeSeekPendingUntil = Date.now() + 2000;
+        sendRoomCommand('seek', { currentTime: position, durationSec: adapter.getDuration(), nativeSeek: true })
+          .catch(() => {});
+        return true;
+      }
+      return false;
     }
 
     function handleLocalPlayerStateChange(nextState) {
@@ -2132,12 +2210,7 @@
           }
         }
         sessionState = 'ENDED';
-        if (adapter && adapter.ready) {
-          try {
-            adapter.pause();
-          } catch (_) {}
-        }
-        if (iCanControl() && !isUnderRemoteGuard()) {
+        if (iCanControl() && roomState.playback.status === 'playing') {
           sendRoomCommand('ended', {
             playlistEnded: isPl,
             currentTime: adapter ? adapter.getDuration() : 0,
@@ -2228,6 +2301,7 @@
         participantId: myParticipantId,
         participantToken: myParticipantToken,
         baseVersion: lastAppliedVersion,
+        currentQueueItemId: roomState?.currentQueueItemId,
         eventId: genEventId(action),
         recoverySnapshot,
         ...extra
@@ -2261,7 +2335,7 @@
         if (adapter && adapter.ready) {
           setRemoteGuard(1400);
           if (wasPaused) enforcePausedUntil = Date.now() + 2400;
-          adapter.seek(extra.currentTime);
+          if (!extra.nativeSeek) adapter.seek(extra.currentTime);
           if (wasPaused) schedulePauseEnforcement(2400);
         }
       } else if (action === 'close_room') {
@@ -2274,19 +2348,23 @@
 
       // 1. Prioriza Socket.IO (Localhost)
       if (wtSocket && wtSocket.connected) {
-        return new Promise((resolve) => {
-          wtSocket.emit('wt_command', payload, (res) => {
-            if (res && res.state) applyAuthoritativeRoomState(res.state, { forceApply: action === 'close_room' });
-            resolve(res || { ok: true });
-          });
+        const result = await new Promise(resolve => {
+          wtSocket.timeout(2500).emit('wt_command', payload, (error, response) => resolve(error ? null : response));
         });
+        if (result) {
+          if (result.state) applyAuthoritativeRoomState(result.state, { forceApply: action === 'close_room' });
+          return result;
+        }
       }
 
       // 2. Para close_room e change_video, sempre usa HTTP REST autoritativo (retorna confirmação imediata + DO faz broadcast WS!)
       if (
         wtWebSocket &&
         wtWebSocket.readyState === WebSocket.OPEN &&
+        !(wtSocket && wtSocket.connected) &&
         action !== 'change_video' &&
+        !action.startsWith('queue_') &&
+        action !== 'playback_failed' &&
         action !== 'close_room'
       ) {
         try {
@@ -2308,6 +2386,7 @@
         applyAuthoritativeRoomState(apiRes.data.state, { forceApply: action === 'close_room' });
         return apiRes.data;
       }
+      if (apiRes.data?.state) applyAuthoritativeRoomState(apiRes.data.state);
       if (apiRes.status === 410) {
         finalizeClosedRoomUi();
         return { ok: action === 'close_room', closed: true };
@@ -2359,7 +2438,7 @@
           return;
         }
         if (Date.now() < pendingLocalPauseUntil || Date.now() < enforcePausedUntil) return;
-        if (isUnderRemoteGuard() || isSeekingSlider) return;
+        if (isUnderRemoteGuard() || isSeekingSlider || Date.now() < nativeSeekPendingUntil || observeYouTubeSeek()) return;
         if (adapter.isPlayingAdHeuristic()) return;
 
         const pState = adapter.getPlaybackState();
@@ -2379,6 +2458,7 @@
 
       if (uiTickTimer) clearInterval(uiTickTimer);
       uiTickTimer = setInterval(() => {
+        if (Date.now() >= nativeSeekPendingUntil) observeYouTubeSeek();
         if (!roomState || !seekBar || !timeLabel) return;
         const dur = (adapter && adapter.getDuration()) || (roomState.media && roomState.media.durationSec) || 0;
         const cur = adapter && adapter.ready ? adapter.getCurrentTime() : computeServerExpectedSec(roomState.playback);
@@ -2889,11 +2969,25 @@
     if (changeVideoBar) {
       changeVideoBar.addEventListener('submit', async (e) => {
         e.preventDefault();
-        if (!iCanControl()) return;
         const nextUrl = (changeVideoInput && changeVideoInput.value || '').trim();
         if (!nextUrl) return;
         if (changeVideoError) changeVideoError.classList.add('hidden');
-        const res = await sendRoomCommand('change_video', { url: nextUrl });
+        let host;
+        try { host = new URL(nextUrl).hostname.toLowerCase(); } catch { return; }
+        const isYouTube = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be', 'www.youtu.be',
+          'youtube-nocookie.com', 'www.youtube-nocookie.com'].includes(host);
+        if (!isYouTube && !iCanControl()) {
+          showQueueStatus('Somente um controlador pode trocar a mídia por outro provedor.');
+          return;
+        }
+        if (changeVideoBar.dataset.pending === 'true') return;
+        changeVideoBar.dataset.pending = 'true';
+        let res;
+        try {
+          res = await sendRoomCommand(isYouTube ? 'queue_add' : 'change_video', { url: nextUrl });
+        } finally {
+          changeVideoBar.dataset.pending = 'false';
+        }
         if (!res || !res.ok) {
           if (changeVideoError) {
             changeVideoError.textContent = (res && res.error) || 'Não foi possível trocar para este vídeo.';
@@ -2901,6 +2995,7 @@
           }
           return;
         }
+        if (isYouTube) showQueueStatus('Link adicionado à fila.');
         changeVideoInput.value = '';
         changeVideoBar.classList.add('hidden');
       });

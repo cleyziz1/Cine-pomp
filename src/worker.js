@@ -2858,7 +2858,7 @@ export default {
             }
             cmd.media = verified.media;
           }
-          const result = watchTogether.applyCommand(normId, cmd);
+          const result = await watchTogether.applyRoomCommand(normId, cmd, { youtubeApiKey: env?.YOUTUBE_DATA_API_KEY });
           if (!result.ok) {
             serverSock.send(JSON.stringify({ type: 'wt_error', ...result }));
           } else if (!result.heartbeat && !result.duplicate && result.state) {
@@ -2977,7 +2977,7 @@ export default {
             if (!verified.ok) return jsonResponse(verified, 422);
             cmd.media = verified.media;
           }
-          const result = watchTogether.applyCommand(normId, cmd);
+          const result = await watchTogether.applyRoomCommand(normId, cmd, { youtubeApiKey: env?.YOUTUBE_DATA_API_KEY });
           if (!result.ok) return jsonResponse(result, result.status || 400);
           if (!result.heartbeat && !result.duplicate && result.state) {
             broadcastWorkerWtState(result.state.roomId, result.state);
@@ -3054,20 +3054,23 @@ export class WatchTogetherRoomDO {
     this.env = env;
     this.manager = new WatchTogetherManager({ defaultMaxParticipants: 12 });
     this.sockets = new Set(); // Set<{ socket, participantId, token }>
-    this.hydrated = false;
+    this.hydrated = null;
     this.roomId = '';
   }
 
   async ensureHydrated() {
-    if (this.hydrated) return;
-    this.hydrated = true;
-    try {
-      const saved = await this.state.storage.get('room');
-      if (saved && saved.roomId) {
-        this.roomId = saved.roomId;
-        this.manager.importRoomRecord(saved);
-      }
-    } catch (_) {}
+    if (!this.hydrated) {
+      this.hydrated = this.state.storage.get('room').then(saved => {
+        if (saved?.roomId) {
+          this.roomId = saved.roomId;
+          this.manager.importRoomRecord(saved);
+        }
+      }).catch(error => {
+        this.hydrated = null;
+        throw error;
+      });
+    }
+    await this.hydrated;
   }
 
   async persistRoom() {
@@ -3176,7 +3179,7 @@ export class WatchTogetherRoomDO {
             }
             cmd.media = verified.media;
           }
-          const result = this.manager.applyCommand(this.roomId, cmd);
+          const result = await this.manager.applyRoomCommand(this.roomId, cmd, { youtubeApiKey: this.env?.YOUTUBE_DATA_API_KEY });
           if (!result.ok) {
             serverSock.send(JSON.stringify({ type: 'wt_error', ...result }));
           } else if (!result.heartbeat && !result.duplicate && !result.staleIgnored && !result.unchanged && result.state) {
@@ -3277,7 +3280,7 @@ export class WatchTogetherRoomDO {
       }
 
       if (path === '/command') {
-        const result = this.manager.applyCommand(targetId, body);
+        const result = await this.manager.applyRoomCommand(targetId, body, { youtubeApiKey: this.env?.YOUTUBE_DATA_API_KEY });
         if (!result.ok) return jsonResponse(result, result.status || 400);
         if (!result.duplicate && !result.staleIgnored && !result.unchanged && result.state) {
           await this.persistRoom();
