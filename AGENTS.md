@@ -81,5 +81,5 @@ Publicar solicitação de revisão ao Antigravity no PR com SHA, escopo, depend�
 - Não executar deploy direto, migrações destrutivas ou alterações de credenciais sem aprovação.
 - Manter plano de rollback para alterações críticas.
 - Confirme CI, revisão, ambiente, SHA e smoke aplicável antes de integrar ou iniciar uma publicação autorizada.
-- Vercel Git publica o frontend. Workers Builds publica previews do Worker. O Actions é o operador Cloudflare para releases persistentes quando o environment está habilitado e não há outro gatilho para o mesmo destino. Consulte o estado ativo antes de publicar, registre ambiente e SHA e coordene rollback pela mesma trilha.
+- Vercel Git publica o frontend. Workers Builds publica produção e previews do Worker. O Actions publica somente o Worker de staging quando seu environment está habilitado. Consulte o estado ativo antes de publicar, registre ambiente e SHA e coordene rollback pela mesma trilha.
 - Estas regras orientam os agentes; não são locks, permissões de sistema ou proteção de branch. Ferramentas disponíveis, sandbox e autorização do usuário determinam quais ações podem ser executadas.
