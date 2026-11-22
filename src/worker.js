@@ -414,8 +414,11 @@ async function persistCatalogToDO(env, catalog) {
   }
 }
 
-async function getCatalog(env, requestUrl) {
-  if (runtimeCatalog && Array.isArray(runtimeCatalog.movies)) {
+let runtimeCatalogLoadedAt = 0;
+
+async function getCatalog(env, requestUrl, options = {}) {
+  const { bypassMemoryCache = false } = options || {};
+  if (!bypassMemoryCache && runtimeCatalog && Array.isArray(runtimeCatalog.movies) && Date.now() - runtimeCatalogLoadedAt < 3000) {
     return runtimeCatalog;
   }
 
@@ -465,15 +468,18 @@ async function getCatalog(env, requestUrl) {
       lastMetadataSyncAt: persisted.lastMetadataSyncAt || (staticCatalog && staticCatalog.lastMetadataSyncAt) || null,
       movies: Array.from(mergedMap.values())
     };
+    runtimeCatalogLoadedAt = Date.now();
     return runtimeCatalog;
   }
 
   if (staticCatalog) {
     runtimeCatalog = staticCatalog;
+    runtimeCatalogLoadedAt = Date.now();
     return runtimeCatalog;
   }
 
   runtimeCatalog = { folders: [], removedMovies: [], lastReconciledAt: null, lastMetadataSyncAt: null, movies: [] };
+  runtimeCatalogLoadedAt = Date.now();
   return runtimeCatalog;
 }
 
@@ -2452,10 +2458,7 @@ export default {
         return jsonResponse({ error: 'Acesso negado: restrito ao Administrador.' }, 403);
       }
       const tmdbKey = (env && env.TMDB_API_KEY ? String(env.TMDB_API_KEY) : '').trim();
-      if (!tmdbKey) {
-        return jsonResponse({ error: 'TMDB_API_KEY não configurada nos segredos da Cloudflare.' }, 500);
-      }
-      const cat = await getCatalog(env, request.url);
+      const cat = await getCatalog(env, request.url, { bypassMemoryCache: true });
       const body = await request.json().catch(() => ({}));
       const movieIds = Array.isArray(body && body.movieIds) ? body.movieIds : null;
       const force = Boolean(body && body.force);
