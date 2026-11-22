@@ -1078,7 +1078,7 @@
                 👑 Só anfitrião
               </button>
               <button type="button" id="wtChangeVideoToggleBtn" class="wt-ctrl-btn">
-                🎬 Trocar vídeo
+                🎬 Adicionar link
               </button>
               <button type="button" id="wtLeaveRoomBtn" class="wt-ctrl-btn">
                 Sair
@@ -1097,9 +1097,14 @@
               aria-label="Novo link de vídeo ou playlist"
               autocomplete="off"
             />
-            <button type="submit" class="wt-ctrl-btn primary">Carregar na sala</button>
+            <button type="submit" class="wt-ctrl-btn primary">Confirmar link</button>
           </form>
           <div id="wtChangeVideoError" class="wt-change-video-error hidden" role="alert"></div>
+          <details id="wtSharedQueuePanel">
+            <summary>Fila compartilhada</summary>
+            <p id="wtSharedQueueStatus" role="status"></p>
+            <ol id="wtSharedQueue" aria-label="Próximos vídeos"></ol>
+          </details>
         </div>
 
         <!-- PAINEL DE PLAYLIST INTELIGENTE (EXIBIDO AUTOMATICAMENTE QUANDO O CONTEÚDO É PLAYLIST) -->
@@ -1181,7 +1186,7 @@
     </div>
   </section>
 
-  <script src="/watch-together.js?v=6.1.0"></script>
+  <script src="/watch-together.js?v=6.2.0"></script>
   <script src="/app.js?v=6.1.0"></script>
 </body>
 </html>

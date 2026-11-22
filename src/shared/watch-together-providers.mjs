@@ -492,6 +492,57 @@ export function parseAndValidateExternalUrl(rawInput) {
  * Consulta metadados e disponibilidade de incorporação usando exclusivamente endpoints
  * oficiais oEmbed construídos a partir de IDs validados (nunca faz fetch para hosts arbitrários).
  */
+export async function resolveYouTubeQueueLink(parsed, { youtubeApiKey, fetchImpl = globalThis.fetch } = {}) {
+  const failure = (status, code, error) => ({ ok: false, status, code, error });
+  if (!parsed?.ok || parsed.provider !== 'youtube') {
+    return failure(400, parsed?.code || 'YOUTUBE_LINK_REQUIRED', parsed?.error || 'Informe um link válido do YouTube.');
+  }
+  const toVideo = (id, title, startSeconds = 0) => ({
+    ...parseAndValidateExternalUrl(`https://www.youtube.com/watch?v=${id}`),
+    title: String(title || 'Vídeo do YouTube').slice(0, 180),
+    startSeconds
+  });
+  if (parsed.mediaKind !== 'PLAYLIST') {
+    return { ok: true, items: [{ ...toVideo(parsed.videoId, null, parsed.startSeconds), contentType: parsed.contentType }] };
+  }
+  if (!youtubeApiKey) {
+    return failure(503, 'YOUTUBE_IMPORT_UNCONFIGURED', 'A importação de playlists exige a configuração da API do YouTube no servidor.');
+  }
+  const items = [];
+  let pageToken = '';
+  try {
+    for (let page = 0; page < 4; page += 1) {
+      const endpoint = new URL('https://www.googleapis.com/youtube/v3/playlistItems');
+      endpoint.search = new URLSearchParams({
+        part: 'snippet,contentDetails,status', playlistId: parsed.playlistId, maxResults: '50'
+      });
+      if (pageToken) endpoint.searchParams.set('pageToken', pageToken);
+      const response = await fetchImpl(endpoint, {
+        headers: { 'X-Goog-Api-Key': youtubeApiKey }, signal: AbortSignal.timeout(6000), redirect: 'error'
+      });
+      if (!response.ok) {
+        if (response.status === 404) return failure(422, 'YOUTUBE_PLAYLIST_UNAVAILABLE', 'Playlist privada, removida ou indisponível.');
+        return failure(502, 'YOUTUBE_IMPORT_FAILED', 'A API do YouTube recusou a importação.');
+      }
+      const data = await response.json();
+      if (!Array.isArray(data.items)) throw new Error('Invalid playlist response');
+      for (const item of data.items) {
+        const videoId = item.contentDetails?.videoId;
+        if (item.status?.privacyStatus === 'private' || !YOUTUBE_VIDEO_ID_RE.test(videoId || '')) continue;
+        items.push({ position: item.snippet?.position, media: toVideo(videoId, item.snippet?.title) });
+      }
+      pageToken = data.nextPageToken;
+      if (!pageToken) break;
+    }
+  } catch {
+    return failure(502, 'YOUTUBE_IMPORT_FAILED', 'Não foi possível consultar a playlist no YouTube.');
+  }
+  if (pageToken) return failure(422, 'YOUTUBE_IMPORT_LIMIT', 'A playlist excede o limite de 200 itens.');
+  if (!items.length) return failure(422, 'YOUTUBE_PLAYLIST_EMPTY', 'A playlist não contém vídeos acessíveis.');
+  items.sort((a, b) => (a.position ?? Infinity) - (b.position ?? Infinity));
+  return { ok: true, items: items.map(item => item.media) };
+}
+
 export async function verifyExternalMediaEmbed(parsedMedia, fetchImpl = globalThis.fetch) {
   if (!parsedMedia || !parsedMedia.ok) {
     return {

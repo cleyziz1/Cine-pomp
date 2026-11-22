@@ -4652,7 +4652,7 @@ app.post('/api/watch-together/rooms/:roomId/command', async (req, res) => {
     if (!verified.ok) return res.status(422).json(verified);
     body.media = verified.media;
   }
-  const result = watchTogether.applyCommand(req.params.roomId, body);
+  const result = await watchTogether.applyRoomCommand(req.params.roomId, body, { youtubeApiKey: process.env.YOUTUBE_DATA_API_KEY });
   if (!result.ok) {
     return res.status(result.status || 400).json(result);
   }
@@ -4737,7 +4737,7 @@ wtIo.on('connection', (socket) => {
       }
       cmd.media = verified.media;
     }
-    const result = watchTogether.applyCommand(boundRoomId, cmd);
+    const result = await watchTogether.applyRoomCommand(boundRoomId, cmd, { youtubeApiKey: process.env.YOUTUBE_DATA_API_KEY });
     if (typeof ack === 'function') ack(result);
     if (result.ok && !result.heartbeat && !result.duplicate && !result.staleIgnored && !result.unchanged && result.state) {
       broadcastWtRoomState(boundRoomId, result.state);
