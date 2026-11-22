@@ -1187,7 +1187,7 @@ body {
   cursor: pointer;
 }
 
-.screen-reactions-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 15; }
+.screen-reactions-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 28; }
 .floating-reaction {
   position: absolute;
   bottom: 10px;
