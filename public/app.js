@@ -3482,24 +3482,188 @@
     });
   }
 
+  function normalizeAudioLangCode(lang = '', labelOrTitle = '', fileName = '') {
+    const raw = String(lang || '').trim().toLowerCase().replace(/_/g, '-');
+    const text = `${String(labelOrTitle || '')} ${String(fileName || '')}`.toLowerCase();
+
+    if (raw === 'pt-br' || raw === 'pob' || raw === 'pt-brasil') return 'pt-BR';
+    if (raw === 'pt' || raw === 'por') {
+      if (/\b(pt-br|ptbr|brasil|brazil|dublado)\b/i.test(text)) return 'pt-BR';
+      return 'pt';
+    }
+    if (raw === 'en' || raw === 'eng' || raw === 'en-us' || raw === 'en-gb') return 'en';
+    if (raw === 'es' || raw === 'spa') return 'es';
+
+    if (!raw || raw === 'und' || raw === 'unknown') {
+      if (/\b(pt-br|ptbr|portugu[eê]s\s*\(brasil\)|dublado\s*pt-br)\b/i.test(text)) return 'pt-BR';
+      if (/\b(portugu[eê]s|dublado|nacional)\b/i.test(text)) return 'pt';
+      if (/\b(ingl[eê]s|english)\b/i.test(text)) return 'en';
+      return 'und';
+    }
+    return raw;
+  }
+
+  function selectPreferredAudioTrackIndex(audioTracks = [], options = {}) {
+    const tracks = Array.isArray(audioTracks) ? audioTracks : [];
+    if (tracks.length === 0) return 0;
+    const { savedTrackIndex = null, preferredLang = 'pt-BR', fileName = '' } = options || {};
+
+    if (
+      savedTrackIndex !== null &&
+      savedTrackIndex !== undefined &&
+      Number.isInteger(Number(savedTrackIndex)) &&
+      Number(savedTrackIndex) >= 0 &&
+      Number(savedTrackIndex) < tracks.length
+    ) {
+      return Number(savedTrackIndex);
+    }
+
+    const normalized = tracks.map((t, idx) => {
+      const labelText = `${t.languageLabel || ''} ${t.title || ''} ${t.label || ''}`;
+      return {
+        idx,
+        lang: normalizeAudioLangCode(t.language || t.lang || '', labelText, fileName),
+        supported: t.browserSupported !== false || Boolean(t.sidecarAudioUrl || t.sidecarAudioHlsUrl || t.streamUrl)
+      };
+    });
+
+    const targetPref = normalizeAudioLangCode(preferredLang, '', '');
+    if (targetPref && targetPref !== 'und') {
+      const exactPref = normalized.find((t) => t.lang === targetPref && t.supported) || normalized.find((t) => t.lang === targetPref);
+      if (exactPref) return exactPref.idx;
+    }
+
+    const ptBr = normalized.find((t) => t.lang === 'pt-BR' && t.supported) || normalized.find((t) => t.lang === 'pt-BR');
+    if (ptBr) return ptBr.idx;
+
+    const ptGeneric = normalized.find((t) => t.lang === 'pt' && t.supported) || normalized.find((t) => t.lang === 'pt');
+    if (ptGeneric) return ptGeneric.idx;
+
+    const firstSupported = normalized.find((t) => t.supported);
+    return firstSupported ? firstSupported.idx : 0;
+  }
+
+  function formatAudioTrackDisplayLabel(track = {}, idx = 0, fileName = '') {
+    const rawLang = String(track.language || track.lang || '').toLowerCase();
+    const resolvedLang = normalizeAudioLangCode(
+      rawLang,
+      `${track.languageLabel || ''} ${track.title || ''} ${track.label || ''}`,
+      fileName
+    );
+    if (track.label && rawLang !== 'und' && (resolvedLang !== 'en' || !/\bdublado\b|\bpt-?br\b/i.test(fileName))) {
+      return track.label;
+    }
+    const langLabels = {
+      'pt-BR': '🇧🇷 Português (Brasil)',
+      pt: '🇵🇹 Português',
+      en: '🇺🇸 Inglês (Original)',
+      es: '🇪🇸 Espanhol',
+      und: `🌐 Faixa ${idx + 1} (Idioma não informado)`
+    };
+    const baseLabel = langLabels[resolvedLang] || track.languageLabel || `🌐 ${resolvedLang.toUpperCase()}`;
+    const codec = (track.codec || 'AAC').toUpperCase();
+    const suffix = track.browserSupported === false ? ` • ${codec} → AAC-LC Estéreo` : ` • ${codec}`;
+    return `${baseLabel}${suffix}`;
+  }
+
+  function getSavedAudioTrackForMovie(fileId) {
+    if (!fileId) return null;
+    try {
+      const map = JSON.parse(localStorage.getItem('cine_pompeia_audio_pref_by_movie') || '{}');
+      return map[fileId] !== undefined ? Number(map[fileId]) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveAudioTrackForMovie(fileId, trackIdx, trackObj) {
+    if (!fileId) return;
+    try {
+      const map = JSON.parse(localStorage.getItem('cine_pompeia_audio_pref_by_movie') || '{}');
+      map[fileId] = Number(trackIdx);
+      localStorage.setItem('cine_pompeia_audio_pref_by_movie', JSON.stringify(map));
+      if (trackObj) {
+        const lang = normalizeAudioLangCode(trackObj.language || '', trackObj.languageLabel || trackObj.label || '', '');
+        if (lang && lang !== 'und') {
+          localStorage.setItem('cine_pompeia_audio_pref_lang', lang);
+        }
+      }
+    } catch (_) {}
+  }
+
+  function getPreferredAudioLang() {
+    try {
+      return localStorage.getItem('cine_pompeia_audio_pref_lang') || 'pt-BR';
+    } catch (_) {
+      return 'pt-BR';
+    }
+  }
+
+  function applyNativeAudioTrackSelection(targetIdx, diag) {
+    if (!nativeVideo || !nativeVideo.audioTracks || nativeVideo.audioTracks.length <= 1) return false;
+    const trackMeta = diag && Array.isArray(diag.audioTracks) ? diag.audioTracks[targetIdx] : null;
+    const targetLang = trackMeta
+      ? normalizeAudioLangCode(trackMeta.language || '', `${trackMeta.languageLabel || ''} ${trackMeta.title || ''}`, '')
+      : '';
+    let matchedNativeIdx = -1;
+    if (targetLang && targetLang !== 'und') {
+      for (let i = 0; i < nativeVideo.audioTracks.length; i += 1) {
+        const nLang = normalizeAudioLangCode(nativeVideo.audioTracks[i].language || '', nativeVideo.audioTracks[i].label || '', '');
+        if (nLang === targetLang) {
+          matchedNativeIdx = i;
+          break;
+        }
+      }
+      if (matchedNativeIdx === -1 && targetLang === 'pt-BR') {
+        for (let i = 0; i < nativeVideo.audioTracks.length; i += 1) {
+          const nLang = normalizeAudioLangCode(nativeVideo.audioTracks[i].language || '', nativeVideo.audioTracks[i].label || '', '');
+          if (nLang === 'pt') {
+            matchedNativeIdx = i;
+            break;
+          }
+        }
+      }
+    }
+    if (matchedNativeIdx === -1 && targetIdx >= 0 && targetIdx < nativeVideo.audioTracks.length) {
+      matchedNativeIdx = targetIdx;
+    }
+    if (matchedNativeIdx >= 0) {
+      for (let i = 0; i < nativeVideo.audioTracks.length; i += 1) {
+        nativeVideo.audioTracks[i].enabled = i === matchedNativeIdx;
+      }
+      return true;
+    }
+    return false;
+  }
+
   function attachCompatSidecarAudio(fileId, trackIdx = 0, diag = null) {
     if (!compatSidecarAudio || !fileId) return;
     const isTrack0 = trackIdx === 0;
     const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-    const hasFullHls = Boolean(isTrack0 && diag && diag.sidecarAudioHlsUrl);
-    const hasCompleteStaticM4a = Boolean(isTrack0 && diag && diag.hasSidecarAudio0 && diag.sidecarAudioComplete !== false);
-    const hasAnyStaticM4a = Boolean(isTrack0 && diag && diag.hasSidecarAudio0);
+    const selectedMeta = diag && Array.isArray(diag.audioTracks) ? diag.audioTracks[trackIdx] : null;
+    const trackSpecificHls = selectedMeta && selectedMeta.sidecarAudioHlsUrl ? selectedMeta.sidecarAudioHlsUrl : null;
+    const trackSpecificM4a = selectedMeta && selectedMeta.sidecarAudioUrl ? selectedMeta.sidecarAudioUrl : null;
+
+    const hasFullHls = Boolean(trackSpecificHls || (isTrack0 && diag && diag.sidecarAudioHlsUrl));
+    const hasCompleteStaticM4a = Boolean(trackSpecificM4a || (isTrack0 && diag && diag.hasSidecarAudio0 && diag.sidecarAudioComplete !== false));
+    const hasAnyStaticM4a = Boolean(trackSpecificM4a || (isTrack0 && diag && diag.hasSidecarAudio0));
 
     let targetUrl;
     if (hasFullHls) {
-      targetUrl = diag.sidecarAudioHlsUrl;
+      targetUrl = trackSpecificHls || diag.sidecarAudioHlsUrl;
     } else if (isLocalhost && !hasCompleteStaticM4a) {
-      // No localhost, se o m4a estático estiver truncado, usa FFmpeg completo on-the-fly
+      // No localhost, se o m4a estático estiver truncado ou for faixa secundária, usa FFmpeg completo on-the-fly
       targetUrl = `/api/videos/${encodeURIComponent(fileId)}/audio-stream.m4a?track=${trackIdx}`;
     } else if (hasAnyStaticM4a) {
-      targetUrl = diag.sidecarAudioUrl || `/media_cache/${encodeURIComponent(fileId)}/audio_0.m4a`;
-    } else {
+      targetUrl = trackSpecificM4a || diag.sidecarAudioUrl || `/media_cache/${encodeURIComponent(fileId)}/audio_0.m4a`;
+    } else if (isLocalhost) {
       targetUrl = `/api/videos/${encodeURIComponent(fileId)}/audio-stream.m4a?track=${trackIdx}`;
+    } else {
+      // Em produção Cloudflare Workers não existe transcodificação FFmpeg on-the-fly (/audio-stream.m4a)
+      showAudioDiagBanner(
+        '⚠️ Esta faixa secundária não possui sidecar HLS pré-gerado no servidor e seu navegador não expõe troca nativa de faixas AAC neste container.'
+      );
+      return;
     }
 
     compatSidecarAudioActive = true;
@@ -3836,11 +4000,13 @@
     }
 
     const tracks = [];
+    const diagFileName = (diag && diag.fileName) || (roomState && roomState.media && roomState.media.fileName) || '';
     if (diag && Array.isArray(diag.audioTracks) && diag.audioTracks.length > 0) {
       diag.audioTracks.forEach((t, idx) => {
         tracks.push({
           index: idx,
-          label: t.label || `${t.languageLabel || `Faixa ${idx + 1}`} • ${(t.codec || 'AAC').toUpperCase()}`,
+          rawTrack: t,
+          label: formatAudioTrackDisplayLabel(t, idx, diagFileName),
           enabled: idx === activeAudioTrackIndex,
           mode: 'hls_or_compat',
           streamUrl: t.streamUrl
@@ -3849,15 +4015,15 @@
     } else if (diag && Array.isArray(diag.languages) && diag.languages.length > 0) {
       diag.languages.forEach((lang, idx) => {
         const langCode = typeof lang === 'string' ? lang : lang.code || lang.language || 'und';
-        const labelMap = {
-          'pt-BR': '🇧🇷 Português (Dublado)',
-          en: '🇺🇸 Inglês (Original)',
-          und: `Faixa de Áudio ${idx + 1}`
-        };
-        const displayLabel = labelMap[langCode] || (typeof lang === 'object' && lang.label) || langCode;
+        const displayLabel = formatAudioTrackDisplayLabel(
+          { language: langCode, languageLabel: typeof lang === 'object' ? lang.label : '', codec: (diag.audioCodecs && diag.audioCodecs[0]) || 'AAC' },
+          idx,
+          diagFileName
+        );
         tracks.push({
           index: idx,
-          label: `${displayLabel} • ${(diag.audioCodecs && diag.audioCodecs[0]) || 'AAC Estéreo'}`,
+          rawTrack: { language: langCode },
+          label: displayLabel,
           enabled: idx === activeAudioTrackIndex,
           mode: 'hls_or_compat'
         });
@@ -3869,6 +4035,7 @@
       return;
     }
 
+    const browserSupportsNativeTrackSwitch = Boolean(nativeVideo && nativeVideo.audioTracks && nativeVideo.audioTracks.length > 1);
     audioTrackSection.classList.remove('hidden');
     audioTracksListContainer.innerHTML = tracks
       .map(
@@ -3885,17 +4052,16 @@
       btn.addEventListener('click', () => {
         const idx = Number(btn.dataset.trackIdx) || 0;
         activeAudioTrackIndex = idx;
+        const selectedTrackObj = tracks[idx] ? tracks[idx].rawTrack : null;
+        saveAudioTrackForMovie(fileId, idx, selectedTrackObj);
 
-        // Se o elemento <video> tiver múltiplas faixas nativas suportadas e não precisar de remux
         if (
-          nativeVideo.audioTracks &&
-          nativeVideo.audioTracks.length > 1 &&
+          browserSupportsNativeTrackSwitch &&
           diag &&
-          !diag.requiresAudioFallbackOrRemux
+          !diag.requiresAudioFallbackOrRemux &&
+          !diag.requiresSidecarAudio
         ) {
-          for (let i = 0; i < nativeVideo.audioTracks.length; i += 1) {
-            nativeVideo.audioTracks[i].enabled = i === idx;
-          }
+          applyNativeAudioTrackSelection(idx, diag);
         } else if (fileId) {
           activateCompatibleCustomAudio(fileId, idx, true);
         }
@@ -3923,9 +4089,31 @@
       }
       if (abortSignal && abortSignal.aborted) return;
       currentDiagnostics = diag;
+
+      const mediaFileName = (diag && diag.fileName) || (roomState && roomState.media && roomState.media.fileName) || '';
+      activeAudioTrackIndex = selectPreferredAudioTrackIndex(diag.audioTracks, {
+        savedTrackIndex: getSavedAudioTrackForMovie(fileId),
+        preferredLang: getPreferredAudioLang(),
+        fileName: mediaFileName
+      });
+
       renderAudioTrackOptions(diag, fileId);
       renderEmbeddedSubtitleOptions(diag, fileId);
       updateCustomPlayerUi();
+
+      if (!diag.requiresSidecarAudio && !diag.requiresAudioFallbackOrRemux) {
+        if (!applyNativeAudioTrackSelection(activeAudioTrackIndex, diag)) {
+          nativeVideo.addEventListener(
+            'loadedmetadata',
+            () => {
+              if (!abortSignal || !abortSignal.aborted) {
+                applyNativeAudioTrackSelection(activeAudioTrackIndex, diag);
+              }
+            },
+            { once: true }
+          );
+        }
+      }
 
       // FASE 1 & FASE 6: Quando o arquivo possui áudio AC-3 5.1 / E-AC-3 / DTS:
       // 1) Se for H.264 com sidecar AAC-LC (/media_cache/<id>/audio_0.m4a), ativa o áudio sidecar SEM recarregar o <video>!
