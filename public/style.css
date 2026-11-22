@@ -1233,7 +1233,7 @@ body {
   border: 1px solid rgba(82, 123, 255, 0.35);
 }
 .sync-timer { font-family: monospace; font-size: 0.9rem; color: var(--gold); }
-.reaction-bar { display: flex; align-items: center; gap: 0.4rem; }
+.reaction-bar { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
 .reaction-label { font-size: 0.78rem; color: var(--text-muted); }
 .reaction-btn {
   background: var(--bg-card);
@@ -1242,7 +1242,10 @@ body {
   font-size: 1.15rem;
   padding: 0.28rem 0.55rem;
   cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
 }
+.reaction-btn:hover { border-color: rgba(245, 197, 24, 0.55); transform: translateY(-1px); }
+.reaction-btn.is-reacting { transform: scale(1.22); border-color: var(--gold); background: rgba(245, 197, 24, 0.18); }
 
 /* 12 Poltronas */
 .seating-auditorium {
@@ -1268,6 +1271,7 @@ body {
 .row-label { font-size: 0.7rem; font-weight: 700; color: var(--text-muted); width: 68px; text-align: center; }
 .seat-row { display: grid; grid-template-columns: repeat(6, minmax(84px, 115px)); gap: 0.75rem; justify-content: center; flex: 1; }
 @media (max-width: 768px) { .seat-row { grid-template-columns: repeat(3, 1fr); } .row-label { display: none; } }
+@media (max-width: 420px) { .seat-row { grid-template-columns: repeat(2, 1fr); } }
 
 .cinema-seat {
   position: relative;

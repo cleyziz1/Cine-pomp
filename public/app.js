@@ -889,22 +889,64 @@
     loadActiveRooms();
   }
 
-  function ensureDefaultCinemaSession() {
-    if (mySocketId || hasAutoJoinedDefaultRoom) return;
+  function getSavedSeatForRoom(roomId) {
+    try {
+      const val = sessionStorage.getItem(`cine_pompeia_seat_${roomId}`);
+      const num = val !== null ? Number(val) : -1;
+      return Number.isInteger(num) && num >= 0 && num < 12 ? num : -1;
+    } catch (_) {
+      return -1;
+    }
+  }
+
+  function saveSeatForRoom(roomId, seatIndex) {
+    if (!roomId || !Number.isInteger(Number(seatIndex))) return;
+    try {
+      sessionStorage.setItem(`cine_pompeia_seat_${roomId}`, String(seatIndex));
+    } catch (_) {}
+  }
+
+  let roomBroadcastChannel = null;
+  function ensureRoomBroadcastChannel(roomId) {
+    if (!roomId || typeof BroadcastChannel !== 'function') return;
+    const channelName = `cine_pompeia_room_${roomId}`;
+    if (roomBroadcastChannel && roomBroadcastChannel.name === channelName) return;
+    if (roomBroadcastChannel) {
+      try { roomBroadcastChannel.close(); } catch (_) {}
+    }
+    roomBroadcastChannel = new BroadcastChannel(channelName);
+    roomBroadcastChannel.onmessage = (ev) => {
+      const msg = ev && ev.data;
+      if (!msg || msg.originId === mySocketId) return;
+      if (msg.event === 'seat_reaction' && msg.data) {
+        handleIncomingRoomEvent('seat_reaction', msg.data);
+      } else if (msg.event === 'select_seat' && isP2PHost && msg.senderId) {
+        handleP2PActionAsHost(msg.senderId, 'select_seat', msg.data || {});
+      } else if (msg.event === 'room_state' && msg.data && !isP2PHost) {
+        applyRoomState(msg.data);
+      }
+    };
+  }
+
+  function ensureDefaultCinemaSession(initialMedia = null) {
+    if (roomState || hasAutoJoinedDefaultRoom) return;
     hasAutoJoinedDefaultRoom = true;
     const defaultName = (localStorage.getItem('cine_pompeia_name') || 'Visitante').trim() || 'Visitante';
     const defaultRoom = (roomIdInput && roomIdInput.value.trim().toUpperCase()) || 'SALA-POMPEIA';
+    const preferredSeat = getSavedSeatForRoom(defaultRoom);
+    ensureRoomBroadcastChannel(defaultRoom);
+
     if (socket && socket.connected && !useServerlessP2P) {
       let handled = false;
       const fallbackTimer = setTimeout(() => {
         if (!handled) {
           handled = true;
-          startServerlessP2PRoom(defaultRoom, defaultName, selectedAvatar, false);
+          startServerlessP2PRoom(defaultRoom, defaultName, selectedAvatar, false, initialMedia);
         }
       }, 900);
       socket.emit(
         'join_room',
-        { roomId: defaultRoom, roomName: defaultRoom, password: '', userName: defaultName, avatar: selectedAvatar },
+        { roomId: defaultRoom, roomName: defaultRoom, password: '', userName: defaultName, avatar: selectedAvatar, preferredSeat },
         (response) => {
           if (handled) return;
           handled = true;
@@ -912,13 +954,16 @@
           if (response && response.success) {
             mySocketId = response.mySocketId;
             applyRoomState(response.room);
+            if (initialMedia) {
+              sendRoomAction('change_media', initialMedia);
+            }
           } else {
-            startServerlessP2PRoom(defaultRoom, defaultName, selectedAvatar, false);
+            startServerlessP2PRoom(defaultRoom, defaultName, selectedAvatar, false, initialMedia);
           }
         }
       );
     } else {
-      startServerlessP2PRoom(defaultRoom, defaultName, selectedAvatar, false);
+      startServerlessP2PRoom(defaultRoom, defaultName, selectedAvatar, false, initialMedia);
     }
   }
 
@@ -1011,7 +1056,7 @@
     updateBrowserRoute(filmesUrl, pushUrl);
 
     if (view === 'cinema') {
-      if (!mySocketId) ensureDefaultCinemaSession();
+      if (!roomState) ensureDefaultCinemaSession();
       streamingHomeView.classList.add('hidden');
       cinemaRoomView.classList.remove('hidden');
       navCinemaRoomBtn.classList.add('active');
@@ -1134,7 +1179,29 @@
       socket.emit(event, payload);
       return;
     }
-    // Modo Serverless P2P (Vercel / GitHub Pages)
+    // Modo Serverless P2P (Vercel / Cloudflare / GitHub Pages)
+    if (!roomState) {
+      ensureDefaultCinemaSession();
+    }
+    if (roomBroadcastChannel && roomState) {
+      try {
+        if (event === 'send_reaction') {
+          const me = roomState.seats.find((s) => s && s.socketId === mySocketId);
+          roomBroadcastChannel.postMessage({
+            originId: mySocketId,
+            event: 'seat_reaction',
+            data: {
+              socketId: mySocketId,
+              userName: (me && me.name) || 'Visitante',
+              seatIndex: me ? me.seatIndex : 0,
+              emoji: (payload && payload.emoji) || '🍿'
+            }
+          });
+        } else if (event === 'select_seat' && !isP2PHost) {
+          roomBroadcastChannel.postMessage({ originId: mySocketId, senderId: mySocketId, event, data: payload });
+        }
+      } catch (_) {}
+    }
     if (isP2PHost) {
       handleP2PActionAsHost(mySocketId, event, payload);
     } else if (guestConnToHost && guestConnToHost.open) {
@@ -1212,9 +1279,15 @@
           roomState.seats[oldIdx] = null;
           participant.seatIndex = idx;
           roomState.seats[idx] = participant;
+          if (senderId === mySocketId) saveSeatForRoom(roomState.id, idx);
           const seatLabel = idx < 6 ? `A${idx + 1}` : `B${idx - 5}`;
           broadcastSystemChat(`${participant.avatar} ${participant.name} mudou para a poltrona ${seatLabel}.`);
           broadcastFromP2PHost('room_state', roomState);
+          if (roomBroadcastChannel) {
+            try {
+              roomBroadcastChannel.postMessage({ originId: mySocketId, event: 'room_state', data: roomState });
+            } catch (_) {}
+          }
         }
       }
     } else if (event === 'change_media' && canCtrl) {
@@ -1290,19 +1363,23 @@
     broadcastFromP2PHost('chat_message', msg);
   }
 
-  function startServerlessP2PRoom(roomId, userName, avatar, updateUrl = true) {
+  function startServerlessP2PRoom(roomId, userName, avatar, updateUrl = true, initialMedia = null) {
     useServerlessP2P = true;
-    const firstMovie = allDriveMovies[0] || DEFAULT_LOCAL_MOVIES[0];
+    ensureRoomBroadcastChannel(roomId);
+    const firstMovie = initialMedia || allDriveMovies[0] || DEFAULT_LOCAL_MOVIES[0];
+    const savedSeat = getSavedSeatForRoom(roomId);
+    const initialSeatIndex = savedSeat >= 0 && savedSeat < 12 ? savedSeat : 0;
     const myParticipant = {
       socketId: mySocketId,
       name: userName,
       avatar,
-      seatIndex: 0,
+      seatIndex: initialSeatIndex,
       joinedAt: Date.now()
     };
 
     const seats = Array(12).fill(null);
-    seats[0] = myParticipant;
+    seats[initialSeatIndex] = myParticipant;
+    const initialSeatLabel = initialSeatIndex < 6 ? `A${initialSeatIndex + 1}` : `B${initialSeatIndex - 5}`;
 
     const initialRoom = {
       id: roomId,
@@ -1323,8 +1400,15 @@
         backdrop: firstMovie.backdrop || firstMovie.poster,
         overview: firstMovie.overview,
         streamUrl: firstMovie.streamUrl,
+        rawUrl: firstMovie.rawUrl,
+        duration: firstMovie.duration || 0,
+        recommendedCustomPlayerUrl: firstMovie.recommendedCustomPlayerUrl || firstMovie.streamUrl,
+        requiresAudioFallbackOrRemux: Boolean(firstMovie.requiresAudioFallbackOrRemux),
+        container: firstMovie.container || 'mp4',
+        videoCodecs: firstMovie.videoCodecs || [],
+        audioCodecs: firstMovie.audioCodecs || [],
         driveFileId: firstMovie.driveFileId || extractDriveFileId(firstMovie.rawUrl),
-        playerType: getOptimalPlayerType(firstMovie.driveFileId || extractDriveFileId(firstMovie.rawUrl))
+        playerType: firstMovie.playerType || getOptimalPlayerType(firstMovie.driveFileId || extractDriveFileId(firstMovie.rawUrl))
       },
       playback: {
         status: 'paused',
@@ -1336,7 +1420,7 @@
         {
           id: 'welcome_1',
           type: 'system',
-          text: `${avatar} ${userName} abriu a sala ${roomId} e sentou na poltrona A1.`,
+          text: `${avatar} ${userName} abriu a sala ${roomId} e sentou na poltrona ${initialSeatLabel}.`,
           timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
         }
       ]
@@ -2973,6 +3057,9 @@
       serverTimestamp: Date.now()
     };
 
+    if (!roomState) {
+      ensureDefaultCinemaSession(mediaPayload);
+    }
     if (roomState) {
       roomState.media = mediaPayload;
       roomState.playback = initialPlayback;
@@ -3482,83 +3569,105 @@
     });
   }
 
-  function normalizeAudioLangCode(lang = '', labelOrTitle = '', fileName = '') {
+  function normalizeAudioLangCode(lang = '', labelOrTitle = '') {
     const raw = String(lang || '').trim().toLowerCase().replace(/_/g, '-');
-    const text = `${String(labelOrTitle || '')} ${String(fileName || '')}`.toLowerCase();
+    const text = String(labelOrTitle || '').toLowerCase();
 
     if (raw === 'pt-br' || raw === 'pob' || raw === 'pt-brasil') return 'pt-BR';
     if (raw === 'pt' || raw === 'por') {
-      if (/\b(pt-br|ptbr|brasil|brazil|dublado)\b/i.test(text)) return 'pt-BR';
+      if (/\b(pt-br|ptbr|brasil|brazil)\b/i.test(text)) return 'pt-BR';
       return 'pt';
     }
+    if (raw === 'pt-pt') return 'pt-PT';
     if (raw === 'en' || raw === 'eng' || raw === 'en-us' || raw === 'en-gb') return 'en';
     if (raw === 'es' || raw === 'spa') return 'es';
+    if (raw === 'ja' || raw === 'jpn') return 'ja';
 
     if (!raw || raw === 'und' || raw === 'unknown') {
-      if (/\b(pt-br|ptbr|portugu[eê]s\s*\(brasil\)|dublado\s*pt-br)\b/i.test(text)) return 'pt-BR';
-      if (/\b(portugu[eê]s|dublado|nacional)\b/i.test(text)) return 'pt';
-      if (/\b(ingl[eê]s|english)\b/i.test(text)) return 'en';
       return 'und';
     }
     return raw;
   }
 
-  function selectPreferredAudioTrackIndex(audioTracks = [], options = {}) {
-    const tracks = Array.isArray(audioTracks) ? audioTracks : [];
+  function selectPreferredAudioTrackIndex(diagOrTracks = [], options = {}) {
+    const isDiagObj = diagOrTracks && !Array.isArray(diagOrTracks) && typeof diagOrTracks === 'object';
+    const tracks = isDiagObj
+      ? (Array.isArray(diagOrTracks.audioTracks) ? diagOrTracks.audioTracks : [])
+      : (Array.isArray(diagOrTracks) ? diagOrTracks : []);
     if (tracks.length === 0) return 0;
-    const { savedTrackIndex = null, preferredLang = 'pt-BR', fileName = '' } = options || {};
+
+    const { savedTrackIndex = null, savedLanguage = null, preferredLang = 'pt-BR' } = options || {};
 
     if (
       savedTrackIndex !== null &&
       savedTrackIndex !== undefined &&
-      Number.isInteger(Number(savedTrackIndex)) &&
-      Number(savedTrackIndex) >= 0 &&
-      Number(savedTrackIndex) < tracks.length
+      Number.isInteger(Number(savedTrackIndex))
     ) {
-      return Number(savedTrackIndex);
+      const idxNum = Number(savedTrackIndex);
+      const matched = tracks.findIndex((t, i) => (Number.isInteger(t.trackIndex) ? t.trackIndex : i) === idxNum);
+      if (matched >= 0) {
+        const cand = tracks[matched];
+        const candLang = normalizeAudioLangCode(cand.language || cand.lang || '', cand.languageLabel || '');
+        if (!savedLanguage || savedLanguage === 'und' || candLang === savedLanguage) {
+          return Number.isInteger(cand.trackIndex) ? cand.trackIndex : matched;
+        }
+      }
+    }
+
+    if (isDiagObj && diagOrTracks.audioSelection && diagOrTracks.audioSelection.version === 1) {
+      const backendPref = diagOrTracks.audioSelection.preferredAudioTrackIndex;
+      if (Number.isInteger(backendPref) && tracks.some((t, i) => (Number.isInteger(t.trackIndex) ? t.trackIndex : i) === backendPref)) {
+        return backendPref;
+      }
     }
 
     const normalized = tracks.map((t, idx) => {
-      const labelText = `${t.languageLabel || ''} ${t.title || ''} ${t.label || ''}`;
+      const ordinal = Number.isInteger(t.trackIndex) ? t.trackIndex : idx;
+      const labelText = `${t.languageLabel || ''} ${t.rawTitle || ''} ${t.title || ''} ${t.label || ''}`;
+      const deliveryMode = t.delivery && t.delivery.mode;
       return {
-        idx,
-        lang: normalizeAudioLangCode(t.language || t.lang || '', labelText, fileName),
-        supported: t.browserSupported !== false || Boolean(t.sidecarAudioUrl || t.sidecarAudioHlsUrl || t.streamUrl)
+        ordinal,
+        lang: normalizeAudioLangCode(t.language || t.lang || '', labelText),
+        supported:
+          deliveryMode === 'sidecar' ||
+          deliveryMode === 'remux' ||
+          (deliveryMode !== 'unavailable' && (t.browserSupported !== false || Boolean(t.sidecarAudioUrl || t.sidecarAudioHlsUrl || t.streamUrl)))
       };
     });
 
-    const targetPref = normalizeAudioLangCode(preferredLang, '', '');
+    const targetPref = normalizeAudioLangCode(preferredLang, '');
     if (targetPref && targetPref !== 'und') {
       const exactPref = normalized.find((t) => t.lang === targetPref && t.supported) || normalized.find((t) => t.lang === targetPref);
-      if (exactPref) return exactPref.idx;
+      if (exactPref) return exactPref.ordinal;
     }
 
     const ptBr = normalized.find((t) => t.lang === 'pt-BR' && t.supported) || normalized.find((t) => t.lang === 'pt-BR');
-    if (ptBr) return ptBr.idx;
+    if (ptBr) return ptBr.ordinal;
 
     const ptGeneric = normalized.find((t) => t.lang === 'pt' && t.supported) || normalized.find((t) => t.lang === 'pt');
-    if (ptGeneric) return ptGeneric.idx;
+    if (ptGeneric) return ptGeneric.ordinal;
 
     const firstSupported = normalized.find((t) => t.supported);
-    return firstSupported ? firstSupported.idx : 0;
+    return firstSupported ? firstSupported.ordinal : normalized[0].ordinal;
   }
 
-  function formatAudioTrackDisplayLabel(track = {}, idx = 0, fileName = '') {
+  function formatAudioTrackDisplayLabel(track = {}, idx = 0) {
     const rawLang = String(track.language || track.lang || '').toLowerCase();
     const resolvedLang = normalizeAudioLangCode(
       rawLang,
-      `${track.languageLabel || ''} ${track.title || ''} ${track.label || ''}`,
-      fileName
+      `${track.languageLabel || ''} ${track.rawTitle || ''} ${track.title || ''}`
     );
-    if (track.label && rawLang !== 'und' && (resolvedLang !== 'en' || !/\bdublado\b|\bpt-?br\b/i.test(fileName))) {
+    if (track.label && rawLang !== 'und' && track.languageEvidence !== 'unknown') {
       return track.label;
     }
     const langLabels = {
       'pt-BR': '🇧🇷 Português (Brasil)',
-      pt: '🇵🇹 Português',
-      en: '🇺🇸 Inglês (Original)',
+      pt: '🇧🇷 Português',
+      'pt-PT': '🇵🇹 Português (Portugal)',
+      en: '🇺🇸 Inglês',
       es: '🇪🇸 Espanhol',
-      und: `🌐 Faixa ${idx + 1} (Idioma não informado)`
+      ja: '🇯🇵 Japonês',
+      und: `🌐 Faixa ${idx + 1} (Idioma não confirmado)`
     };
     const baseLabel = langLabels[resolvedLang] || track.languageLabel || `🌐 ${resolvedLang.toUpperCase()}`;
     const codec = (track.codec || 'AAC').toUpperCase();
@@ -3570,7 +3679,10 @@
     if (!fileId) return null;
     try {
       const map = JSON.parse(localStorage.getItem('cine_pompeia_audio_pref_by_movie') || '{}');
-      return map[fileId] !== undefined ? Number(map[fileId]) : null;
+      const entry = map[fileId];
+      if (entry === undefined || entry === null) return null;
+      if (typeof entry === 'object') return entry;
+      return { trackIndex: Number(entry), language: null };
     } catch (_) {
       return null;
     }
@@ -3580,13 +3692,13 @@
     if (!fileId) return;
     try {
       const map = JSON.parse(localStorage.getItem('cine_pompeia_audio_pref_by_movie') || '{}');
-      map[fileId] = Number(trackIdx);
+      const lang = trackObj
+        ? normalizeAudioLangCode(trackObj.language || '', `${trackObj.languageLabel || ''} ${trackObj.rawTitle || ''}`)
+        : null;
+      map[fileId] = { trackIndex: Number(trackIdx), language: lang };
       localStorage.setItem('cine_pompeia_audio_pref_by_movie', JSON.stringify(map));
-      if (trackObj) {
-        const lang = normalizeAudioLangCode(trackObj.language || '', trackObj.languageLabel || trackObj.label || '', '');
-        if (lang && lang !== 'und') {
-          localStorage.setItem('cine_pompeia_audio_pref_lang', lang);
-        }
+      if (lang && lang !== 'und') {
+        localStorage.setItem('cine_pompeia_audio_pref_lang', lang);
       }
     } catch (_) {}
   }
@@ -3601,31 +3713,31 @@
 
   function applyNativeAudioTrackSelection(targetIdx, diag) {
     if (!nativeVideo || !nativeVideo.audioTracks || nativeVideo.audioTracks.length <= 1) return false;
-    const trackMeta = diag && Array.isArray(diag.audioTracks) ? diag.audioTracks[targetIdx] : null;
+    const tracksList = diag && Array.isArray(diag.audioTracks) ? diag.audioTracks : [];
+    const trackMeta = tracksList.find((t, i) => (Number.isInteger(t.trackIndex) ? t.trackIndex : i) === targetIdx) || tracksList[targetIdx];
     const targetLang = trackMeta
-      ? normalizeAudioLangCode(trackMeta.language || '', `${trackMeta.languageLabel || ''} ${trackMeta.title || ''}`, '')
+      ? normalizeAudioLangCode(trackMeta.language || '', `${trackMeta.languageLabel || ''} ${trackMeta.rawTitle || ''} ${trackMeta.title || ''}`)
       : '';
+
+    // Nunca faz match posicional cego se o idioma não estiver confirmado
+    if (!targetLang || targetLang === 'und') return false;
+
     let matchedNativeIdx = -1;
-    if (targetLang && targetLang !== 'und') {
+    for (let i = 0; i < nativeVideo.audioTracks.length; i += 1) {
+      const nLang = normalizeAudioLangCode(nativeVideo.audioTracks[i].language || '', nativeVideo.audioTracks[i].label || '');
+      if (nLang === targetLang) {
+        matchedNativeIdx = i;
+        break;
+      }
+    }
+    if (matchedNativeIdx === -1 && targetLang === 'pt-BR') {
       for (let i = 0; i < nativeVideo.audioTracks.length; i += 1) {
-        const nLang = normalizeAudioLangCode(nativeVideo.audioTracks[i].language || '', nativeVideo.audioTracks[i].label || '', '');
-        if (nLang === targetLang) {
+        const nLang = normalizeAudioLangCode(nativeVideo.audioTracks[i].language || '', nativeVideo.audioTracks[i].label || '');
+        if (nLang === 'pt') {
           matchedNativeIdx = i;
           break;
         }
       }
-      if (matchedNativeIdx === -1 && targetLang === 'pt-BR') {
-        for (let i = 0; i < nativeVideo.audioTracks.length; i += 1) {
-          const nLang = normalizeAudioLangCode(nativeVideo.audioTracks[i].language || '', nativeVideo.audioTracks[i].label || '', '');
-          if (nLang === 'pt') {
-            matchedNativeIdx = i;
-            break;
-          }
-        }
-      }
-    }
-    if (matchedNativeIdx === -1 && targetIdx >= 0 && targetIdx < nativeVideo.audioTracks.length) {
-      matchedNativeIdx = targetIdx;
     }
     if (matchedNativeIdx >= 0) {
       for (let i = 0; i < nativeVideo.audioTracks.length; i += 1) {
@@ -3637,48 +3749,77 @@
   }
 
   function attachCompatSidecarAudio(fileId, trackIdx = 0, diag = null) {
-    if (!compatSidecarAudio || !fileId) return;
+    if (!compatSidecarAudio || !fileId) return false;
     const isTrack0 = trackIdx === 0;
     const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-    const selectedMeta = diag && Array.isArray(diag.audioTracks) ? diag.audioTracks[trackIdx] : null;
-    const trackSpecificHls = selectedMeta && selectedMeta.sidecarAudioHlsUrl ? selectedMeta.sidecarAudioHlsUrl : null;
-    const trackSpecificM4a = selectedMeta && selectedMeta.sidecarAudioUrl ? selectedMeta.sidecarAudioUrl : null;
+    const tracksList = diag && Array.isArray(diag.audioTracks) ? diag.audioTracks : [];
+    const selectedMeta = tracksList.find((t, i) => (Number.isInteger(t.trackIndex) ? t.trackIndex : i) === trackIdx) || tracksList[trackIdx];
+    const delivery = selectedMeta && selectedMeta.delivery ? selectedMeta.delivery : null;
 
-    const hasFullHls = Boolean(trackSpecificHls || (isTrack0 && diag && diag.sidecarAudioHlsUrl));
-    const hasCompleteStaticM4a = Boolean(trackSpecificM4a || (isTrack0 && diag && diag.hasSidecarAudio0 && diag.sidecarAudioComplete !== false));
-    const hasAnyStaticM4a = Boolean(trackSpecificM4a || (isTrack0 && diag && diag.hasSidecarAudio0));
-
-    let targetUrl;
-    if (hasFullHls) {
-      targetUrl = trackSpecificHls || diag.sidecarAudioHlsUrl;
-    } else if (isLocalhost && !hasCompleteStaticM4a) {
-      // No localhost, se o m4a estático estiver truncado ou for faixa secundária, usa FFmpeg completo on-the-fly
-      targetUrl = `/api/videos/${encodeURIComponent(fileId)}/audio-stream.m4a?track=${trackIdx}`;
-    } else if (hasAnyStaticM4a) {
-      targetUrl = trackSpecificM4a || diag.sidecarAudioUrl || `/media_cache/${encodeURIComponent(fileId)}/audio_0.m4a`;
-    } else if (isLocalhost) {
-      targetUrl = `/api/videos/${encodeURIComponent(fileId)}/audio-stream.m4a?track=${trackIdx}`;
+    let targetUrl = null;
+    if (delivery && delivery.mode === 'sidecar' && delivery.url) {
+      targetUrl = delivery.url;
+    } else if (delivery && delivery.mode === 'remux' && delivery.url && isLocalhost) {
+      targetUrl = delivery.url;
     } else {
-      // Em produção Cloudflare Workers não existe transcodificação FFmpeg on-the-fly (/audio-stream.m4a)
-      showAudioDiagBanner(
-        '⚠️ Esta faixa secundária não possui sidecar HLS pré-gerado no servidor e seu navegador não expõe troca nativa de faixas AAC neste container.'
-      );
-      return;
+      const trackSpecificHls = selectedMeta && selectedMeta.sidecarAudioHlsUrl ? selectedMeta.sidecarAudioHlsUrl : null;
+      const trackSpecificM4a = selectedMeta && selectedMeta.sidecarAudioUrl ? selectedMeta.sidecarAudioUrl : null;
+      const legacyUrl = diag && diag.legacyAudioDelivery && diag.legacyAudioDelivery.url ? diag.legacyAudioDelivery.url : null;
+      const hasFullHls = Boolean(trackSpecificHls || (isTrack0 && (legacyUrl || (diag && diag.sidecarAudioHlsUrl))));
+      const hasCompleteStaticM4a = Boolean(trackSpecificM4a || (isTrack0 && diag && diag.hasSidecarAudio0 && diag.sidecarAudioComplete !== false));
+      const hasAnyStaticM4a = Boolean(trackSpecificM4a || (isTrack0 && diag && diag.hasSidecarAudio0));
+
+      if (hasFullHls) {
+        targetUrl = trackSpecificHls || legacyUrl || diag.sidecarAudioHlsUrl;
+      } else if (isLocalhost && !hasCompleteStaticM4a) {
+        targetUrl = `/api/videos/${encodeURIComponent(fileId)}/audio-stream.m4a?track=${trackIdx}`;
+      } else if (hasAnyStaticM4a) {
+        targetUrl = trackSpecificM4a || diag.sidecarAudioUrl || `/media_cache/${encodeURIComponent(fileId)}/audio_0.m4a`;
+      } else if (isLocalhost) {
+        targetUrl = `/api/videos/${encodeURIComponent(fileId)}/audio-stream.m4a?track=${trackIdx}`;
+      } else if (legacyUrl && selectedMeta && selectedMeta.browserSupported === false) {
+        targetUrl = legacyUrl;
+      }
     }
 
-    compatSidecarAudioActive = true;
+    if (!targetUrl) {
+      showAudioDiagBanner(
+        '⚠️ Esta faixa não possui sidecar HLS verificado em produção e este navegador não expõe troca nativa de faixas neste container.'
+      );
+      return false;
+    }
+
+    // Não mutar o áudio nativo antes de confirmar que o sidecar carregou (loadeddata/canplay/MANIFEST_PARSED)
+    compatSidecarAudioActive = false;
     compatSidecarFileId = fileId;
     compatSidecarTrackIdx = trackIdx;
     compatSidecarOffsetSec = 0;
 
-    loadSidecarAudioSource(targetUrl);
-    syncCompatSidecarAudio(true);
+    const confirmSidecarReady = () => {
+      if (compatSidecarCurrentUrl !== targetUrl) return;
+      compatSidecarAudioActive = true;
+      compatSidecarFallbackToNative = false;
+      syncCompatSidecarAudio(true);
+      if (syncModeIndicator) {
+        syncModeIndicator.textContent = targetUrl.includes('.m3u8')
+          ? '🔊 Player Personalizado Ativo (Áudio AAC-LC Estéreo Completo HLS • WebSocket/P2P)'
+          : '🔊 Player Personalizado Ativo (Áudio AAC-LC Estéreo Sincronizado • WebSocket/P2P)';
+      }
+    };
 
-    if (syncModeIndicator) {
-      syncModeIndicator.textContent = hasFullHls
-        ? '🔊 Player Personalizado Ativo (Áudio AAC-LC Estéreo Completo HLS • WebSocket/P2P)'
-        : '🔊 Player Personalizado Ativo (Áudio AAC-LC Estéreo Sincronizado • WebSocket/P2P)';
-    }
+    const restoreNativeOnSidecarFail = () => {
+      if (compatSidecarCurrentUrl !== targetUrl) return;
+      compatSidecarAudioActive = false;
+      compatSidecarFallbackToNative = true;
+      applyAudioMuteAndVolumeUi();
+      showAudioDiagBanner('⚠️ Falha ao carregar faixa sidecar; mantendo áudio nativo do player.');
+    };
+
+    compatSidecarAudio.addEventListener('canplay', confirmSidecarReady, { once: true });
+    compatSidecarAudio.addEventListener('error', restoreNativeOnSidecarFail, { once: true });
+
+    loadSidecarAudioSource(targetUrl);
+    return true;
   }
 
   function getEffectiveDuration() {
@@ -4003,13 +4144,14 @@
     const diagFileName = (diag && diag.fileName) || (roomState && roomState.media && roomState.media.fileName) || '';
     if (diag && Array.isArray(diag.audioTracks) && diag.audioTracks.length > 0) {
       diag.audioTracks.forEach((t, idx) => {
+        const ordinal = Number.isInteger(t.trackIndex) ? t.trackIndex : idx;
         tracks.push({
-          index: idx,
+          index: ordinal,
           rawTrack: t,
-          label: formatAudioTrackDisplayLabel(t, idx, diagFileName),
-          enabled: idx === activeAudioTrackIndex,
-          mode: 'hls_or_compat',
-          streamUrl: t.streamUrl
+          label: formatAudioTrackDisplayLabel(t, idx),
+          enabled: ordinal === activeAudioTrackIndex,
+          mode: (t.delivery && t.delivery.mode) || 'hls_or_compat',
+          streamUrl: (t.delivery && t.delivery.url) || t.streamUrl
         });
       });
     } else if (diag && Array.isArray(diag.languages) && diag.languages.length > 0) {
@@ -4090,11 +4232,11 @@
       if (abortSignal && abortSignal.aborted) return;
       currentDiagnostics = diag;
 
-      const mediaFileName = (diag && diag.fileName) || (roomState && roomState.media && roomState.media.fileName) || '';
-      activeAudioTrackIndex = selectPreferredAudioTrackIndex(diag.audioTracks, {
-        savedTrackIndex: getSavedAudioTrackForMovie(fileId),
-        preferredLang: getPreferredAudioLang(),
-        fileName: mediaFileName
+      const savedPref = getSavedAudioTrackForMovie(fileId);
+      activeAudioTrackIndex = selectPreferredAudioTrackIndex(diag, {
+        savedTrackIndex: savedPref ? savedPref.trackIndex : null,
+        savedLanguage: savedPref ? savedPref.language : null,
+        preferredLang: getPreferredAudioLang()
       });
 
       renderAudioTrackOptions(diag, fileId);
@@ -5134,7 +5276,11 @@
       else if (isOccupied) stateClass = 'occupied';
 
       return `
-        <div class="cinema-seat ${stateClass}" data-seat-index="${index}" title="${
+        <button type="button" class="cinema-seat ${stateClass}" data-seat-index="${index}" aria-label="${
+        isOccupied
+          ? `Poltrona ${label}: ocupada por ${escapeHtml(seatData.name)}${isHost ? ' (Anfitrião)' : ''}`
+          : `Sentar na Poltrona ${label}`
+      }" title="${
         isOccupied
           ? `Poltrona ${label}: ${seatData.name}${isHost ? ' (Anfitrião)' : ''}`
           : `Sentar na Poltrona ${label}`
@@ -5152,7 +5298,7 @@
                 <div class="seat-empty-label">Livre</div>
               `
           }
-        </div>
+        </button>
       `;
     };
 
@@ -5417,10 +5563,42 @@
     chatInput.value = '';
   });
 
+  let lastReactionSentAt = 0;
+  const recentReactionTimestamps = [];
+
   document.querySelectorAll('.reaction-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      sendRoomAction('send_reaction', { emoji: btn.dataset.emoji });
+      const now = Date.now();
+      if (now - lastReactionSentAt < 320) return;
+      while (recentReactionTimestamps.length > 0 && now - recentReactionTimestamps[0] > 4000) {
+        recentReactionTimestamps.shift();
+      }
+      if (recentReactionTimestamps.length >= 6) {
+        return;
+      }
+      lastReactionSentAt = now;
+      recentReactionTimestamps.push(now);
+
+      if (!roomState) {
+        ensureDefaultCinemaSession();
+      }
+
+      btn.classList.remove('is-reacting');
+      void btn.offsetWidth;
+      btn.classList.add('is-reacting');
+      setTimeout(() => btn.classList.remove('is-reacting'), 260);
+
+      try {
+        sendRoomAction('send_reaction', { emoji: btn.dataset.emoji || '🍿' });
+      } catch (_) {}
     });
+  });
+
+  window.addEventListener('pagehide', () => {
+    try {
+      if (roomBroadcastChannel) roomBroadcastChannel.close();
+      if (socket && socket.connected) socket.disconnect();
+    } catch (_) {}
   });
 
   function spawnFloatingReaction({ userName, seatIndex, emoji }) {

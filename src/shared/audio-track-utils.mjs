@@ -1,133 +1,144 @@
 // ============================================================================
-// CINE POMPEIA — UTILITÁRIOS DE SELEÇÃO DE ÁUDIO E PREFERÊNCIA PT-BR
-// Módulo ESM puro compartilhado para seleção determinística de faixas de áudio
+// CINE POMPEIA — UTILITÁRIOS DE SELEÇÃO DE ÁUDIO (CONTRATO v1)
+// Módulo ESM puro alinhado ao contrato docs/AUDIO_LANGUAGE_CONTRACT.md
 // ============================================================================
 
-export function normalizeAudioLangCode(lang = '', labelOrTitle = '', fileName = '') {
+export function normalizeAudioLangCode(lang = '', labelOrTitle = '') {
   const raw = String(lang || '').trim().toLowerCase().replace(/_/g, '-');
-  const text = `${String(labelOrTitle || '')} ${String(fileName || '')}`.toLowerCase();
+  const text = String(labelOrTitle || '').toLowerCase();
 
   if (raw === 'pt-br' || raw === 'pob' || raw === 'pt-brasil') return 'pt-BR';
   if (raw === 'pt' || raw === 'por') {
-    if (/\b(pt-br|ptbr|brasil|brazil|dublado)\b/i.test(text)) return 'pt-BR';
+    if (/\b(pt-br|ptbr|brasil|brazil)\b/i.test(text)) return 'pt-BR';
     return 'pt';
   }
+  if (raw === 'pt-pt') return 'pt-PT';
   if (raw === 'en' || raw === 'eng' || raw === 'en-us' || raw === 'en-gb') return 'en';
   if (raw === 'es' || raw === 'spa') return 'es';
+  if (raw === 'ja' || raw === 'jpn') return 'ja';
 
   if (!raw || raw === 'und' || raw === 'unknown') {
-    if (/\b(pt-br|ptbr|portugu[eê]s\s*\(brasil\)|dublado\s*pt-br)\b/i.test(text)) return 'pt-BR';
-    if (/\b(portugu[eê]s|dublado|nacional)\b/i.test(text)) return 'pt';
-    if (/\b(ingl[eê]s|english)\b/i.test(text)) return 'en';
     return 'und';
   }
 
   return raw;
 }
 
-export function selectPreferredAudioTrackIndex(audioTracks = [], options = {}) {
-  const tracks = Array.isArray(audioTracks) ? audioTracks : [];
+export function selectPreferredAudioTrackIndex(diagOrTracks = [], options = {}) {
+  const isDiagObj = diagOrTracks && !Array.isArray(diagOrTracks) && typeof diagOrTracks === 'object';
+  const tracks = isDiagObj
+    ? (Array.isArray(diagOrTracks.audioTracks) ? diagOrTracks.audioTracks : [])
+    : (Array.isArray(diagOrTracks) ? diagOrTracks : []);
+
   if (tracks.length === 0) return 0;
 
   const {
     savedTrackIndex = null,
-    preferredLang = 'pt-BR',
-    fileName = ''
+    savedLanguage = null,
+    preferredLang = 'pt-BR'
   } = options || {};
 
-  // 1. Preferência manual explícita do usuário para este filme
+  // 1. Preferência manual explícita do usuário validada contra o inventário atual
   if (
     savedTrackIndex !== null &&
     savedTrackIndex !== undefined &&
-    Number.isInteger(Number(savedTrackIndex)) &&
-    Number(savedTrackIndex) >= 0 &&
-    Number(savedTrackIndex) < tracks.length
+    Number.isInteger(Number(savedTrackIndex))
   ) {
-    return Number(savedTrackIndex);
+    const idxNum = Number(savedTrackIndex);
+    const matchedByTrackIndex = tracks.findIndex((t, i) => (Number.isInteger(t.trackIndex) ? t.trackIndex : i) === idxNum);
+    if (matchedByTrackIndex >= 0) {
+      const candidate = tracks[matchedByTrackIndex];
+      const candLang = normalizeAudioLangCode(candidate.language || candidate.lang || '', candidate.languageLabel || '');
+      if (!savedLanguage || savedLanguage === 'und' || candLang === savedLanguage) {
+        return Number.isInteger(candidate.trackIndex) ? candidate.trackIndex : matchedByTrackIndex;
+      }
+    }
+  }
+
+  // 2. Política autoritativa do backend (audioSelection v1)
+  if (isDiagObj && diagOrTracks.audioSelection && diagOrTracks.audioSelection.version === 1) {
+    const backendPref = diagOrTracks.audioSelection.preferredAudioTrackIndex;
+    if (Number.isInteger(backendPref) && tracks.some((t, i) => (Number.isInteger(t.trackIndex) ? t.trackIndex : i) === backendPref)) {
+      return backendPref;
+    }
   }
 
   const normalized = tracks.map((t, idx) => {
-    const labelText = `${t.languageLabel || ''} ${t.title || ''} ${t.label || ''}`;
+    const ordinal = Number.isInteger(t.trackIndex) ? t.trackIndex : idx;
+    const labelText = `${t.languageLabel || ''} ${t.rawTitle || ''} ${t.title || ''} ${t.label || ''}`;
+    const deliveryMode = t.delivery && t.delivery.mode;
     return {
-      idx,
-      lang: normalizeAudioLangCode(t.language || t.lang || '', labelText, fileName),
-      supported: t.browserSupported !== false || Boolean(t.sidecarAudioUrl || t.sidecarAudioHlsUrl || t.streamUrl)
+      ordinal,
+      lang: normalizeAudioLangCode(t.language || t.lang || '', labelText),
+      supported:
+        deliveryMode === 'sidecar' ||
+        deliveryMode === 'remux' ||
+        (deliveryMode !== 'unavailable' && (t.browserSupported !== false || Boolean(t.sidecarAudioUrl || t.sidecarAudioHlsUrl || t.streamUrl)))
     };
   });
 
-  const targetPref = normalizeAudioLangCode(preferredLang, '', '');
+  const targetPref = normalizeAudioLangCode(preferredLang, '');
 
-  // 2. Preferência explícita do usuário (padrão: pt-BR)
   if (targetPref && targetPref !== 'und') {
-    const exactPref = normalized.find((t) => t.lang === targetPref && t.supported);
-    if (exactPref) return exactPref.idx;
-    const anyPref = normalized.find((t) => t.lang === targetPref);
-    if (anyPref) return anyPref.idx;
+    const exactPref = normalized.find((t) => t.lang === targetPref && t.supported) || normalized.find((t) => t.lang === targetPref);
+    if (exactPref) return exactPref.ordinal;
   }
 
-  // 3. Português do Brasil (pt-BR) -> Português genérico (pt)
   const ptBr = normalized.find((t) => t.lang === 'pt-BR' && t.supported) || normalized.find((t) => t.lang === 'pt-BR');
-  if (ptBr) return ptBr.idx;
+  if (ptBr) return ptBr.ordinal;
 
   const ptGeneric = normalized.find((t) => t.lang === 'pt' && t.supported) || normalized.find((t) => t.lang === 'pt');
-  if (ptGeneric) return ptGeneric.idx;
+  if (ptGeneric) return ptGeneric.ordinal;
 
-  // 4. Primeira faixa compatível com o navegador
   const firstSupported = normalized.find((t) => t.supported);
-  if (firstSupported) return firstSupported.idx;
+  if (firstSupported) return firstSupported.ordinal;
 
-  return 0;
+  return normalized[0].ordinal;
 }
 
-export function formatAudioTrackDisplayLabel(track = {}, idx = 0, fileName = '') {
-  if (track.label && !/ingl[eê]s/i.test(track.label) && !/und/i.test(track.language || '')) {
+export function formatAudioTrackDisplayLabel(track = {}, idx = 0) {
+  const rawLang = String(track.language || track.lang || '').toLowerCase();
+  const resolvedLang = normalizeAudioLangCode(
+    rawLang,
+    `${track.languageLabel || ''} ${track.rawTitle || ''} ${track.title || ''}`
+  );
+  if (track.label && rawLang !== 'und' && track.languageEvidence !== 'unknown') {
     return track.label;
   }
-  const lang = normalizeAudioLangCode(
-    track.language || track.lang || '',
-    `${track.languageLabel || ''} ${track.title || ''} ${track.label || ''}`,
-    fileName
-  );
   const langLabels = {
     'pt-BR': '🇧🇷 Português (Brasil)',
-    pt: '🇵🇹 Português',
-    en: '🇺🇸 Inglês (Original)',
+    pt: '🇧🇷 Português',
+    'pt-PT': '🇵🇹 Português (Portugal)',
+    en: '🇺🇸 Inglês',
     es: '🇪🇸 Espanhol',
-    und: `🌐 Faixa ${idx + 1} (Idioma não informado)`
+    ja: '🇯🇵 Japonês',
+    und: `🌐 Faixa ${idx + 1} (Idioma não confirmado)`
   };
-  const baseLabel = langLabels[lang] || track.languageLabel || `🌐 ${lang.toUpperCase()}`;
+  const baseLabel = langLabels[resolvedLang] || track.languageLabel || `🌐 ${resolvedLang.toUpperCase()}`;
   const codec = (track.codec || 'AAC').toUpperCase();
   const suffix = track.browserSupported === false ? ` • ${codec} → AAC-LC Estéreo` : ` • ${codec}`;
   return `${baseLabel}${suffix}`;
 }
 
-export function findMatchingNativeAudioTrackIndex(nativeAudioTracks, targetTrack = {}, fallbackIndex = 0) {
+export function findMatchingNativeAudioTrackIndex(nativeAudioTracks, targetTrack = {}) {
   if (!nativeAudioTracks || !nativeAudioTracks.length) return -1;
   const targetLang = normalizeAudioLangCode(
     targetTrack.language || targetTrack.lang || '',
-    `${targetTrack.languageLabel || ''} ${targetTrack.title || ''}`,
-    ''
+    `${targetTrack.languageLabel || ''} ${targetTrack.rawTitle || ''} ${targetTrack.title || ''}`
   );
 
-  if (targetLang && targetLang !== 'und') {
-    for (let i = 0; i < nativeAudioTracks.length; i += 1) {
-      const nativeLang = normalizeAudioLangCode(
-        nativeAudioTracks[i].language || '',
-        nativeAudioTracks[i].label || '',
-        ''
-      );
-      if (nativeLang === targetLang) return i;
-    }
-    if (targetLang === 'pt-BR') {
-      for (let i = 0; i < nativeAudioTracks.length; i += 1) {
-        const nativeLang = normalizeAudioLangCode(nativeAudioTracks[i].language || '', nativeAudioTracks[i].label || '', '');
-        if (nativeLang === 'pt') return i;
-      }
-    }
-  }
+  // Nunca fazer match posicional cego se o idioma não estiver confirmado
+  if (!targetLang || targetLang === 'und') return -1;
 
-  if (fallbackIndex >= 0 && fallbackIndex < nativeAudioTracks.length) {
-    return fallbackIndex;
+  for (let i = 0; i < nativeAudioTracks.length; i += 1) {
+    const nLang = normalizeAudioLangCode(nativeAudioTracks[i].language || '', nativeAudioTracks[i].label || '');
+    if (nLang === targetLang) return i;
   }
-  return 0;
+  if (targetLang === 'pt-BR') {
+    for (let i = 0; i < nativeAudioTracks.length; i += 1) {
+      const nLang = normalizeAudioLangCode(nativeAudioTracks[i].language || '', nativeAudioTracks[i].label || '');
+      if (nLang === 'pt') return i;
+    }
+  }
+  return -1;
 }
