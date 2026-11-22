@@ -28,8 +28,8 @@
 ## Ambientes: Homologação vs. Produção
 - **Cloudflare Staging:** `npx wrangler deploy --env staging` (`cine-pomp-staging`)
 - **Cloudflare Production:** `npx wrangler deploy` (`cine-pomp`)
-- **Vercel Preview (Homologação):** deploy automático em Pull Requests / branch `staging`
-- **Vercel Production:** somente após aprovação explícita
+- **Vercel Preview (Homologação):** o workflow prevê publicação em PR para main; outros gatilhos de branches dependem da integração Vercel e precisam ser confirmados no painel.
+- **Vercel Production:** requer aprovação explícita no processo da equipe; essa regra documental não desativa integrações Git. Confirmar gatilhos no painel antes de publicar branches ou integrar PRs.
 
 ## Custos e Limites dos Planos Gratuitos
 - **Vercel Hobby (Gratuito):** `100 GB`/mês de banda Fast Data Transfer; sem funções serverless ativas neste projeto (custo `$0`).
@@ -37,13 +37,7 @@
 - **Google Drive:** armazenamento existente do usuário (sem custo adicional).
 
 ## Procedimento de Reversão (Rollback)
-1. **Reversão completa para o ponto pré-migração híbrida (tag criada antes das alterações):**
-   ```powershell
-   git checkout backup/pre-hybrid-vercel-cloudflare
-   ```
-2. **Reversão em produção após merge/deploy:**
-   ```powershell
-   git revert HEAD --no-edit
-   git push origin main
-   ```
-   A Cloudflare restaura automaticamente o Worker anterior em ~45s e o site continua 100% operacional em `https://cine-pomp.cz-santosf.workers.dev` mesmo sem a Vercel.
+1. Identificar o commit/deployment saudável e a alteração a reverter; confirmar a existência de referências de backup, sem assumir que uma tag histórica existe ou que HEAD é o commit correto.
+2. Preparar a reversão em branch/worktree própria, preservando alterações locais. Revisar compatibilidade de API, frontend, mídia e estado persistente; validar o candidato e obter aprovação humana.
+3. Coordenar a publicação nos dois provedores. O GitHub Actions configura produção por disparo manual, mas a auditoria de 2026-11-22 confirmou também Workers Builds externo com gatilho para main. Integrar uma reversão pode iniciar publicação; não fazer push direto para main como atalho.
+4. Verificar o resultado no ambiente autorizado. Não há garantia de duração, disponibilidade contínua ou restauração automática de dados/estado de Durable Objects. Este procedimento não autoriza deploy durante uma tarefa documental.
