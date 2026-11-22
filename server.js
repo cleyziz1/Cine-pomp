@@ -4645,7 +4645,7 @@ app.post('/api/watch-together/rooms/:roomId/join', (req, res) => {
 
 app.post('/api/watch-together/rooms/:roomId/command', async (req, res) => {
   const body = { ...(req.body || {}) };
-  if (body.action === 'change_video') {
+  if (body.action === 'change_video' || (body.action === 'queue_add' && body.url && !body.media && !Array.isArray(body.items))) {
     const parsed = parseAndValidateExternalUrl(body.url);
     if (!parsed.ok) return res.status(400).json(parsed);
     const verified = await verifyExternalMediaEmbed(parsed);
@@ -4724,7 +4724,7 @@ wtIo.on('connection', (socket) => {
       return;
     }
     const cmd = { ...payload, participantId: boundParticipantId, participantToken: boundToken };
-    if (cmd.action === 'change_video') {
+    if (cmd.action === 'change_video' || (cmd.action === 'queue_add' && cmd.url && !cmd.media && !Array.isArray(cmd.items))) {
       const parsed = parseAndValidateExternalUrl(cmd.url);
       if (!parsed.ok) {
         if (typeof ack === 'function') ack(parsed);

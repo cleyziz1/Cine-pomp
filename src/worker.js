@@ -2842,7 +2842,7 @@ export default {
             participantId: peerRecord.participantId || msg.participantId,
             participantToken: peerRecord.token || msg.participantToken
           };
-          if (cmd.action === 'change_video') {
+          if (cmd.action === 'change_video' || (cmd.action === 'queue_add' && cmd.url && !cmd.media && !Array.isArray(cmd.items))) {
             const parsed = parseAndValidateExternalUrl(cmd.url);
             if (!parsed.ok) {
               serverSock.send(JSON.stringify({ type: 'wt_error', ...parsed }));
@@ -2913,7 +2913,11 @@ export default {
           try {
             body = await request.json();
           } catch (_) {}
-          if (subAction === 'command' && body && body.action === 'change_video') {
+          if (
+            subAction === 'command' &&
+            body &&
+            (body.action === 'change_video' || (body.action === 'queue_add' && body.url && !body.media && !Array.isArray(body.items)))
+          ) {
             const parsed = parseAndValidateExternalUrl(body.url);
             if (!parsed.ok) return jsonResponse(parsed, 400);
             const verified = await verifyExternalMediaEmbed(parsed);
@@ -2967,7 +2971,7 @@ export default {
 
         if (subAction === 'command') {
           const cmd = { ...body };
-          if (cmd.action === 'change_video') {
+          if (cmd.action === 'change_video' || (cmd.action === 'queue_add' && cmd.url && !cmd.media && !Array.isArray(cmd.items))) {
             const parsed = parseAndValidateExternalUrl(cmd.url);
             if (!parsed.ok) return jsonResponse(parsed, 400);
             const verified = await verifyExternalMediaEmbed(parsed);
@@ -3160,7 +3164,7 @@ export class WatchTogetherRoomDO {
             participantId: peer.participantId || msg.participantId,
             participantToken: peer.token || msg.participantToken
           };
-          if (cmd.action === 'change_video') {
+          if (cmd.action === 'change_video' || (cmd.action === 'queue_add' && cmd.url && !cmd.media && !Array.isArray(cmd.items))) {
             const parsed = parseAndValidateExternalUrl(cmd.url);
             if (!parsed.ok) {
               serverSock.send(JSON.stringify({ type: 'wt_error', ...parsed }));

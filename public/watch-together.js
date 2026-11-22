@@ -353,6 +353,10 @@
       this.lastState = 'unstarted';
       this.pendingActions = [];
       this.destroyed = false;
+      this.lastKnownTimeSec = 0;
+      this.lastKnownTimeAtMs = 0;
+      this.suppressSeekDetectUntil = 0;
+      this.seekMonitorTimer = null;
     }
 
     async load(media, options = {}) {
@@ -465,6 +469,11 @@
                 fn();
               } catch (_) {}
             }
+            this.lastKnownTimeSec = this.getCurrentTime();
+            this.lastKnownTimeAtMs = Date.now();
+            this.suppressSeekDetectUntil = Date.now() + 1200;
+            if (this.seekMonitorTimer) clearInterval(this.seekMonitorTimer);
+            this.seekMonitorTimer = setInterval(() => this._checkNativeSeek(), 400);
             if (this.callbacks.onReady) this.callbacks.onReady();
             resolvePromise();
           },
@@ -480,6 +489,7 @@
               5: 'cued'
             };
             this.lastState = map[code] || 'unstarted';
+            this._checkNativeSeek();
 
             if (this.isPlaylistMode) {
               try {
@@ -679,8 +689,36 @@
       this._runWhenReady(() => this.player.pauseVideo());
     }
 
+    _checkNativeSeek() {
+      if (!this.ready || this.destroyed || !this.player || typeof this.player.getCurrentTime !== 'function') return;
+      if (this.isPlayingAdHeuristic()) return;
+      const now = Date.now();
+      const cur = this.getCurrentTime();
+      if (this.lastKnownTimeAtMs <= 0) {
+        this.lastKnownTimeSec = cur;
+        this.lastKnownTimeAtMs = now;
+        return;
+      }
+      if (now < this.suppressSeekDetectUntil) {
+        this.lastKnownTimeSec = cur;
+        this.lastKnownTimeAtMs = now;
+        return;
+      }
+      const dtSec = this.lastState === 'playing' ? Math.max(0, (now - this.lastKnownTimeAtMs) / 1000) : 0;
+      const expectedLocal = this.lastKnownTimeSec + dtSec;
+      const jump = Math.abs(cur - expectedLocal);
+      this.lastKnownTimeSec = cur;
+      this.lastKnownTimeAtMs = now;
+      if (jump >= 1.8 && typeof this.callbacks.onUserSeek === 'function') {
+        this.callbacks.onUserSeek(cur, this.lastState);
+      }
+    }
+
     seek(seconds) {
       const target = Math.max(0, Number(seconds) || 0);
+      this.suppressSeekDetectUntil = Date.now() + 1500;
+      this.lastKnownTimeSec = target;
+      this.lastKnownTimeAtMs = Date.now();
       this._runWhenReady(() => this.player.seekTo(target, true));
     }
 
@@ -739,6 +777,10 @@
       this.destroyed = true;
       this.ready = false;
       this.pendingActions = [];
+      if (this.seekMonitorTimer) {
+        clearInterval(this.seekMonitorTimer);
+        this.seekMonitorTimer = null;
+      }
       if (this.player) {
         try {
           this.player.destroy();
@@ -1155,7 +1197,18 @@
     const changeVideoToggleBtn = document.getElementById('wtChangeVideoToggleBtn');
     const changeVideoBar = document.getElementById('wtChangeVideoBar');
     const changeVideoInput = document.getElementById('wtChangeVideoInput');
+    const addToQueueBtn = document.getElementById('wtAddToQueueBtn');
+    const playNowBtn = document.getElementById('wtPlayNowBtn');
+    const queueImportStatus = document.getElementById('wtQueueImportStatus');
     const changeVideoError = document.getElementById('wtChangeVideoError');
+    const queuePanel = document.getElementById('wtQueuePanel');
+    const queueCountBadge = document.getElementById('wtQueueCountBadge');
+    const toggleQueueCollapseBtn = document.getElementById('wtToggleQueueCollapseBtn');
+    const queueQuickAddForm = document.getElementById('wtQueueQuickAddForm');
+    const queueQuickInput = document.getElementById('wtQueueQuickInput');
+    const queueQuickStatus = document.getElementById('wtQueueQuickStatus');
+    const queueNowNextSummary = document.getElementById('wtQueueNowNextSummary');
+    const queueList = document.getElementById('wtQueueList');
     const leaveRoomBtn = document.getElementById('wtLeaveRoomBtn');
     const closeRoomBtn = document.getElementById('wtCloseRoomBtn');
 
@@ -1205,6 +1258,7 @@
     let remoteSyncGuardUntil = 0;
     let enforcePausedUntil = 0;
     let pendingLocalPauseUntil = 0;
+    let localSeekPublishGuardUntil = 0;
     let pauseReinforceTimers = [];
     let isSeekingSlider = false;
     let pendingInviteRoomId = '';
@@ -1458,6 +1512,7 @@
       if (closeRoomBtn) closeRoomBtn.classList.toggle('hidden', !isHost);
 
       renderPlaylistUi(state, canCtrl, syncSupported);
+      renderQueueUi(state, canCtrl, syncSupported);
 
       if (participantsCountEl) {
         participantsCountEl.textContent = `${state.participantCount || 0}/${state.maxParticipants || 12}`;
@@ -1737,6 +1792,90 @@
       }
     }
 
+    function renderQueueUi(state, canCtrl) {
+      if (!queuePanel || !queueList) return;
+      const queue = Array.isArray(state && state.queue) ? state.queue : [];
+      const activeId = state && state.currentQueueItemId ? state.currentQueueItemId : '';
+      const activeIdx = queue.findIndex((q) => q.id === activeId);
+      const upcomingCount = queue.filter((q) => q.status === 'queued').length;
+
+      if (queueCountBadge) {
+        queueCountBadge.textContent = String(queue.length);
+      }
+
+      if (queueQuickInput) queueQuickInput.disabled = !canCtrl;
+      const quickAddBtn = document.getElementById('wtQueueQuickAddBtn');
+      if (quickAddBtn) quickAddBtn.disabled = !canCtrl;
+
+      if (queueNowNextSummary) {
+        const curItem = activeIdx >= 0 ? queue[activeIdx] : null;
+        const nextItem = queue.find((q, idx) => idx > activeIdx && q.status === 'queued') || null;
+        const curLabel = curItem ? curItem.media.title : (state && state.media && state.media.title) || '—';
+        const nextLabel = nextItem ? nextItem.media.title : 'Fim da fila (aguardando novo link)';
+        queueNowNextSummary.innerHTML = `
+          <div><strong>Tocando:</strong> ${escapeHtml(curLabel)}</div>
+          <div><strong>Próximo (${upcomingCount} na fila):</strong> ${escapeHtml(nextLabel)}</div>
+        `;
+      }
+
+      if (queue.length === 0) {
+        queueList.innerHTML = '<div class="wt-playlist-queue-hint">Nenhum vídeo na fila ainda.</div>';
+        return;
+      }
+
+      const statusLabels = {
+        playing: 'Tocando agora',
+        queued: 'Na fila',
+        played: 'Reproduzido',
+        unavailable: 'Indisponível'
+      };
+
+      queueList.innerHTML = queue
+        .map((item, idx) => {
+          const isActive = item.id === activeId || item.status === 'playing';
+          const isQueued = item.status === 'queued';
+          const isPlayed = item.status === 'played';
+          const isUnavail = item.status === 'unavailable';
+          const m = item.media || {};
+          const thumb = m.thumbnailUrl || (m.videoId && /^[A-Za-z0-9_-]{11}$/.test(m.videoId) ? `https://i.ytimg.com/vi/${m.videoId}/hqdefault.jpg` : '');
+          const durText = m.durationSec > 0 ? formatSec(m.durationSec) : '';
+          const authorText = m.author && m.author !== 'Externo' ? m.author : m.providerLabel || 'YouTube';
+          const addedByText = item.addedBy && item.addedBy.name ? `por ${item.addedBy.name}` : '';
+          const subLine = [authorText, addedByText].filter(Boolean).join(' • ');
+          const statusLabel = statusLabels[item.status] || 'Na fila';
+          const canMoveUp = canCtrl && isQueued && idx > (activeIdx >= 0 ? activeIdx + 1 : 0);
+          const canMoveDown = canCtrl && isQueued && idx < queue.length - 1;
+          const canRemove = canCtrl && !isActive;
+          const canPlayItem = canCtrl && !isActive && !isUnavail;
+
+          return `
+            <div class="wt-queue-item${isActive ? ' active' : ''}${isPlayed ? ' played' : ''}${isUnavail ? ' unavailable' : ''}" data-queue-id="${escapeHtml(item.id)}" role="listitem">
+              <div class="wt-queue-thumb-wrap">
+                ${thumb ? `<img class="wt-queue-thumb" src="${escapeHtml(thumb)}" alt="" loading="lazy" />` : ''}
+                <span class="wt-queue-order">#${idx + 1}</span>
+                ${durText ? `<span class="wt-queue-dur">${escapeHtml(durText)}</span>` : ''}
+              </div>
+              <div class="wt-queue-meta">
+                <div class="wt-queue-item-title" title="${escapeHtml(m.title || '')}">${escapeHtml(m.title || `Vídeo ${idx + 1}`)}</div>
+                <div class="wt-queue-item-sub" title="${escapeHtml(subLine)}">${escapeHtml(subLine)}</div>
+                <span class="wt-queue-status-pill">${escapeHtml(statusLabel)}</span>
+              </div>
+              <div class="wt-queue-actions">
+                <div class="wt-queue-actions-row">
+                  <button type="button" class="wt-queue-mini-btn" data-queue-play="${escapeHtml(item.id)}" title="Reproduzir agora"${canPlayItem ? '' : ' disabled'}>▶</button>
+                  <button type="button" class="wt-queue-mini-btn" data-queue-remove="${escapeHtml(item.id)}" title="Remover da fila"${canRemove ? '' : ' disabled'}>✕</button>
+                </div>
+                <div class="wt-queue-actions-row">
+                  <button type="button" class="wt-queue-mini-btn" data-queue-up="${escapeHtml(item.id)}" title="Subir na fila"${canMoveUp ? '' : ' disabled'}>▲</button>
+                  <button type="button" class="wt-queue-mini-btn" data-queue-down="${escapeHtml(item.id)}" title="Descer na fila"${canMoveDown ? '' : ' disabled'}>▼</button>
+                </div>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
     function finalizeClosedRoomUi() {
       roomClosedPermanently = true;
       sessionState = 'CLOSED';
@@ -1962,7 +2101,35 @@
               handleLocalPlayerStateChange(nextState);
               updateDebugSnapshot();
             },
+            onUserSeek: (targetSec) => {
+              if (!roomState || roomState.closed || roomClosedPermanently) return;
+              if (!iCanControl() || isUnderRemoteGuard() || isSeekingSlider) return;
+              localSeekPublishGuardUntil = Date.now() + 1800;
+              sendRoomCommand('seek', {
+                currentTime: targetSec,
+                fromNativeSeek: true,
+                keepStatus: roomState.playback && roomState.playback.status === 'paused' ? 'paused' : 'playing',
+                baseVersion: roomState.version,
+                videoId: roomState.media ? roomState.media.videoId : '',
+                currentQueueItemId: roomState.currentQueueItemId || ''
+              });
+            },
             onError: (_code, message) => {
+              const queue = Array.isArray(roomState && roomState.queue) ? roomState.queue : [];
+              const activeIdx = queue.findIndex((q) => q.id === (roomState && roomState.currentQueueItemId));
+              const hasNextInQueue = activeIdx >= 0 && queue.slice(activeIdx + 1).some((q) => q.status === 'queued');
+              if (hasNextInQueue && iCanControl()) {
+                if (limitationBanner) {
+                  limitationBanner.textContent = `⚠️ Vídeo indisponível (${message}). Avançando para o próximo item da fila...`;
+                  limitationBanner.classList.remove('hidden');
+                }
+                sendRoomCommand('playback_failed', {
+                  itemId: roomState.currentQueueItemId,
+                  expectedCurrentQueueItemId: roomState.currentQueueItemId,
+                  errorReason: message
+                });
+                return;
+              }
               if (roomState && roomState.media && roomState.media.mediaKind === 'PLAYLIST') {
                 const pl = adapter && typeof adapter.getPlaylist === 'function' ? adapter.getPlaylist() : [];
                 const total = Number(roomState.media.playlistTotalItems) || pl.length || 0;
@@ -2120,6 +2287,19 @@
       }
 
       if (nextState === 'ended') {
+        const queue = Array.isArray(roomState.queue) ? roomState.queue : [];
+        const activeIdx = queue.findIndex((q) => q.id === roomState.currentQueueItemId);
+        const hasNextInQueue = activeIdx >= 0 && queue.slice(activeIdx + 1).some((q) => q.status === 'queued');
+        if (hasNextInQueue) {
+          if (iCanControl() && !isUnderRemoteGuard()) {
+            sendRoomCommand('playback_next', {
+              reason: 'auto_advance',
+              expectedCurrentQueueItemId: roomState.currentQueueItemId,
+              explicitUserAction: false
+            });
+          }
+          return;
+        }
         const isPl = Boolean(roomState.media && roomState.media.mediaKind === 'PLAYLIST');
         if (isPl && adapter) {
           const liveIdx = typeof adapter.getPlaylistIndex === 'function' ? adapter.getPlaylistIndex() : -1;
@@ -2257,12 +2437,20 @@
         }
       } else if (action === 'seek' && typeof extra.currentTime === 'number') {
         const wasPaused = Boolean(roomState && roomState.playback && roomState.playback.status === 'paused');
-        payload.keepStatus = wasPaused ? 'paused' : 'playing';
-        if (adapter && adapter.ready) {
+        payload.keepStatus = extra.keepStatus || (wasPaused ? 'paused' : 'playing');
+        if (!payload.videoId && roomState && roomState.media && roomState.media.videoId) {
+          payload.videoId = roomState.media.videoId;
+        }
+        if (!payload.currentQueueItemId && roomState && roomState.currentQueueItemId) {
+          payload.currentQueueItemId = roomState.currentQueueItemId;
+        }
+        if (adapter && adapter.ready && !extra.fromNativeSeek) {
           setRemoteGuard(1400);
           if (wasPaused) enforcePausedUntil = Date.now() + 2400;
           adapter.seek(extra.currentTime);
           if (wasPaused) schedulePauseEnforcement(2400);
+        } else if (extra.fromNativeSeek) {
+          localSeekPublishGuardUntil = Date.now() + 1800;
         }
       } else if (action === 'close_room') {
         if (autoplayCheckTimer) {
@@ -2282,12 +2470,17 @@
         });
       }
 
-      // 2. Para close_room e change_video, sempre usa HTTP REST autoritativo (retorna confirmação imediata + DO faz broadcast WS!)
+      // 2. Para close_room, change_video e operações de fila, sempre usa HTTP REST autoritativo (retorna confirmação imediata + DO faz broadcast WS!)
       if (
         wtWebSocket &&
         wtWebSocket.readyState === WebSocket.OPEN &&
         action !== 'change_video' &&
-        action !== 'close_room'
+        action !== 'close_room' &&
+        action !== 'queue_add' &&
+        action !== 'queue_remove' &&
+        action !== 'queue_reorder' &&
+        action !== 'playback_next' &&
+        action !== 'playback_failed'
       ) {
         try {
           wtWebSocket.send(JSON.stringify({ type: 'wt_command', ...payload }));
@@ -2358,7 +2551,7 @@
           }
           return;
         }
-        if (Date.now() < pendingLocalPauseUntil || Date.now() < enforcePausedUntil) return;
+        if (Date.now() < pendingLocalPauseUntil || Date.now() < enforcePausedUntil || Date.now() < localSeekPublishGuardUntil) return;
         if (isUnderRemoteGuard() || isSeekingSlider) return;
         if (adapter.isPlayingAdHeuristic()) return;
 
@@ -2886,23 +3079,121 @@
       });
     }
 
+    async function handleAddUrlToQueue(rawUrl, statusEl, errorEl, inputEl, { closeBar = false } = {}) {
+      if (!iCanControl()) return;
+      const nextUrl = String(rawUrl || '').trim();
+      if (!nextUrl) return;
+      if (errorEl) errorEl.classList.add('hidden');
+      if (statusEl) {
+        statusEl.textContent = /list=/.test(nextUrl)
+          ? '⏳ Importando playlist do YouTube para a fila...'
+          : '⏳ Validando e adicionando vídeo à fila...';
+        statusEl.classList.remove('hidden', 'error');
+      }
+      const res = await sendRoomCommand('queue_add', { url: nextUrl });
+      if (!res || !res.ok) {
+        if (statusEl) statusEl.classList.add('hidden');
+        if (errorEl) {
+          errorEl.textContent = (res && res.error) || 'Não foi possível adicionar este conteúdo à fila.';
+          errorEl.classList.remove('hidden');
+        } else if (statusEl) {
+          statusEl.textContent = (res && res.error) || 'Não foi possível adicionar este conteúdo à fila.';
+          statusEl.classList.remove('hidden');
+          statusEl.classList.add('error');
+        }
+        return;
+      }
+      if (inputEl) inputEl.value = '';
+      if (closeBar && changeVideoBar) changeVideoBar.classList.add('hidden');
+      if (statusEl) {
+        const added = Number(res.addedCount) || 0;
+        const skipped = Number(res.skippedDuplicates) || 0;
+        if (added === 0 && skipped > 0) {
+          statusEl.textContent = `ℹ️ Este conteúdo já está na fila (${skipped} duplicado(s) ignorado(s)).`;
+        } else if (added === 1) {
+          statusEl.textContent = '✅ 1 vídeo adicionado à fila sem interromper a reprodução.';
+        } else if (added > 1) {
+          statusEl.textContent = `✅ ${added} vídeos adicionados à fila${skipped > 0 ? ` (${skipped} duplicado(s) ignorado(s))` : ''}.`;
+        } else {
+          statusEl.textContent = '✅ Fila atualizada.';
+        }
+        statusEl.classList.remove('hidden', 'error');
+        setTimeout(() => {
+          if (statusEl) statusEl.classList.add('hidden');
+        }, 5000);
+      }
+    }
+
     if (changeVideoBar) {
       changeVideoBar.addEventListener('submit', async (e) => {
         e.preventDefault();
+        await handleAddUrlToQueue(
+          changeVideoInput ? changeVideoInput.value : '',
+          queueImportStatus,
+          changeVideoError,
+          changeVideoInput,
+          { closeBar: true }
+        );
+      });
+    }
+
+    if (playNowBtn) {
+      playNowBtn.addEventListener('click', async () => {
         if (!iCanControl()) return;
         const nextUrl = (changeVideoInput && changeVideoInput.value || '').trim();
         if (!nextUrl) return;
         if (changeVideoError) changeVideoError.classList.add('hidden');
+        if (queueImportStatus) queueImportStatus.classList.add('hidden');
         const res = await sendRoomCommand('change_video', { url: nextUrl });
         if (!res || !res.ok) {
           if (changeVideoError) {
-            changeVideoError.textContent = (res && res.error) || 'Não foi possível trocar para este vídeo.';
+            changeVideoError.textContent = (res && res.error) || 'Não foi possível carregar este vídeo agora.';
             changeVideoError.classList.remove('hidden');
           }
           return;
         }
         changeVideoInput.value = '';
-        changeVideoBar.classList.add('hidden');
+        if (changeVideoBar) changeVideoBar.classList.add('hidden');
+      });
+    }
+
+    if (queueQuickAddForm) {
+      queueQuickAddForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await handleAddUrlToQueue(
+          queueQuickInput ? queueQuickInput.value : '',
+          queueQuickStatus,
+          null,
+          queueQuickInput
+        );
+      });
+    }
+
+    if (queueList) {
+      queueList.addEventListener('click', async (e) => {
+        const btn = e.target.closest('button[data-queue-play], button[data-queue-remove], button[data-queue-up], button[data-queue-down]');
+        if (!btn || !iCanControl()) return;
+        const playId = btn.getAttribute('data-queue-play');
+        const removeId = btn.getAttribute('data-queue-remove');
+        const upId = btn.getAttribute('data-queue-up');
+        const downId = btn.getAttribute('data-queue-down');
+        if (playId) {
+          await sendRoomCommand('playback_next', { itemId: playId, reason: 'manual_select', explicitUserAction: true });
+        } else if (removeId) {
+          await sendRoomCommand('queue_remove', { itemId: removeId });
+        } else if (upId) {
+          await sendRoomCommand('queue_reorder', { itemId: upId, direction: 'up' });
+        } else if (downId) {
+          await sendRoomCommand('queue_reorder', { itemId: downId, direction: 'down' });
+        }
+      });
+    }
+
+    if (toggleQueueCollapseBtn && queuePanel) {
+      toggleQueueCollapseBtn.addEventListener('click', () => {
+        const collapsed = queuePanel.classList.toggle('collapsed');
+        toggleQueueCollapseBtn.setAttribute('aria-expanded', String(!collapsed));
+        toggleQueueCollapseBtn.textContent = collapsed ? 'Expandir' : 'Recolher';
       });
     }
 
