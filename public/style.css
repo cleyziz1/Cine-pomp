@@ -1206,7 +1206,7 @@ body {
   margin-top: 2px;
 }
 @keyframes floatUpReaction {
-  0% { transform: translateY(0) scale(0.6); opacity: 0; }
+  0% { transform: translateY(0) scale(0.72); opacity: 0.92; }
   15% { transform: translateY(-25px) scale(1.15); opacity: 1; }
   100% { transform: translateY(-260px) scale(0.95); opacity: 0; }
 }
