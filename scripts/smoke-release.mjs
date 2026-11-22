@@ -1,5 +1,6 @@
 const [provider, mode] = process.argv.slice(2);
-const sha = process.env.GITHUB_SHA;
+const sha = provider === 'vercel' ? process.env.VERCEL_PREVIEW_SHA : process.env.GITHUB_SHA;
+const vercelAudience = 'https://vercel.com/cleyziz1s-projects/cine-pomp/preview-smoke';
 const production = 'https://cine-pomp.cz-santosf.workers.dev';
 const staging = 'https://cine-pomp-staging.cz-santosf.workers.dev';
 
@@ -35,19 +36,45 @@ async function checkCloudflare() {
   console.log(`Cloudflare ${environment} validado para ${sha}.`);
 }
 
+async function requestVercelIdentity() {
+  const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+  const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+  if (!requestUrl || !requestToken) throw new Error('OIDC indisponível. Confira id-token: write no job.');
+  let url;
+  try {
+    url = new URL(requestUrl);
+  } catch {
+    throw new Error('Endpoint OIDC do GitHub inválido.');
+  }
+  if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+      !url.hostname.endsWith('.actions.githubusercontent.com')) {
+    throw new Error('Endpoint OIDC fora do domínio do GitHub Actions.');
+  }
+  url.searchParams.set('audience', vercelAudience);
+  const response = await fetch(url, {
+    headers: { Authorization: `Bearer ${requestToken}` },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!response.ok) throw new Error(`Emissão da identidade GitHub recusada (HTTP ${response.status}).`);
+  const { value } = await response.json();
+  if (typeof value !== 'string' || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(value)) {
+    throw new Error('Identidade GitHub inválida.');
+  }
+  return value;
+}
+
 async function checkVercel() {
   const url = new URL(process.env.VERCEL_PREVIEW_URL || '');
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.search || url.hash ||
       url.pathname !== '/' || !/^cine-pomp-[a-z0-9-]+-cleyziz1s-projects\.vercel\.app$/.test(url.hostname)) {
     throw new Error('Informe a URL HTTPS do deployment Preview deste projeto.');
   }
-  const secret = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
-  if (!secret) throw new Error('Credencial de automação ausente no environment vercel-preview.');
-  const headers = { 'x-vercel-protection-bypass': secret };
+  const headers = { 'x-vercel-trusted-oidc-idp-token': await requestVercelIdentity() };
   for (const [path, pattern] of [
     ['/assistir-junto', /wtRoomStage/],
     ['/filmes', /<html/i],
-    ['/env-config.js', new RegExp(`releaseSha: "${sha}"`)],
+    ['/env-config.js', new RegExp(`environment: "preview",[\\s\\S]*releaseSha: "${sha}"`)],
     ['/watch-together.js', /WatchTogether/]
   ]) {
     const response = await request(url, path, headers);
@@ -63,7 +90,7 @@ async function checkVercel() {
 }
 
 try {
-  if (!/^[a-f0-9]{40}$/.test(sha || '')) throw new Error('GITHUB_SHA inválido.');
+  if (!/^[a-f0-9]{40}$/.test(sha || '')) throw new Error('Informe o SHA completo da revisão a verificar.');
   if (provider === 'cloudflare' && ['gate', 'verify'].includes(mode)) await checkCloudflare();
   else if (provider === 'vercel' && mode === 'verify') await checkVercel();
   else throw new Error('Modo de verificação desconhecido.');
