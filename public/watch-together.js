@@ -2140,7 +2140,8 @@
         lastYouTubeProgress = null;
         return false;
       }
-      const state = adapter.getPlaybackState();
+      const playerState = adapter.getPlaybackState();
+      const state = playerState === 'buffering' ? lastYouTubeProgress?.state : playerState;
       if (state !== 'playing' && state !== 'paused') return false;
       const position = adapter.getCurrentTime();
       const itemId = roomState.currentQueueItemId;
@@ -2187,6 +2188,7 @@
         return;
       }
 
+      if (nextState === 'playing' && roomState.playback.status === 'playing') sessionState = 'PLAYING';
       if (nextState === 'playing' || nextState === 'cued') {
         if (
           roomState.media &&
