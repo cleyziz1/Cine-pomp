@@ -249,57 +249,50 @@
     return { name: name.trim(), avatar };
   }
 
-  function getOrCreateClientSessionId() {
-    const key = 'cine_pompeia_wt_client_session_id';
+  async function getRoomJoinKey(roomId) {
+    const key = WT_STORAGE_KEY + ':join:' + roomId;
+    const readOrCreate = () => {
+      const existing = localStorage.getItem(key);
+      if (existing && /^[a-f0-9]{64}$/.test(existing)) return existing;
+      const bytes = crypto.getRandomValues(new Uint8Array(32));
+      const value = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+      localStorage.setItem(key, value);
+      return value;
+    };
     try {
-      let existing = localStorage.getItem(key);
-      if (existing && /^[A-Za-z0-9_-]{8,64}$/.test(existing)) return existing;
-      existing = `cs_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-      localStorage.setItem(key, existing);
-      return existing;
+      return navigator.locks ? await navigator.locks.request(key, readOrCreate) : readOrCreate();
     } catch (_) {
-      return `cs_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      return null;
     }
   }
 
   function saveWtSession(roomId, participantId, participantToken, name) {
     const payload = JSON.stringify({ roomId, participantId, participantToken, name, savedAt: Date.now() });
-    try {
-      sessionStorage.setItem(WT_STORAGE_KEY, payload);
-    } catch (_) {}
-    try {
-      if (roomId) localStorage.setItem(`${WT_STORAGE_KEY}:${roomId}`, payload);
-    } catch (_) {}
+    try { sessionStorage.setItem(WT_STORAGE_KEY + ':' + roomId, payload); } catch (_) {}
+    try { localStorage.setItem(WT_STORAGE_KEY + ':' + roomId, payload); } catch (_) {}
   }
 
   function loadWtSession(roomId) {
-    const tryParse = (raw) => {
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (parsed && parsed.roomId === roomId && parsed.participantId && parsed.participantToken) {
-        return parsed;
-      }
-      return null;
-    };
-    try {
-      const fromSession = tryParse(sessionStorage.getItem(WT_STORAGE_KEY));
-      if (fromSession) return fromSession;
-    } catch (_) {}
-    try {
-      if (roomId) {
-        const fromLocal = tryParse(localStorage.getItem(`${WT_STORAGE_KEY}:${roomId}`));
-        if (fromLocal) return fromLocal;
-      }
-    } catch (_) {}
+    for (const [storage, key] of [[sessionStorage, WT_STORAGE_KEY + ':' + roomId],
+      [sessionStorage, WT_STORAGE_KEY], [localStorage, WT_STORAGE_KEY + ':' + roomId]]) {
+      try {
+        const parsed = JSON.parse(storage.getItem(key));
+        if (parsed?.roomId === roomId && parsed.participantId && parsed.participantToken) return parsed;
+      } catch (_) {}
+    }
     return null;
   }
 
   function clearWtSession(roomId) {
     try {
-      sessionStorage.removeItem(WT_STORAGE_KEY);
+      sessionStorage.removeItem(WT_STORAGE_KEY + ':' + roomId);
+      if (JSON.parse(sessionStorage.getItem(WT_STORAGE_KEY))?.roomId === roomId) {
+        sessionStorage.removeItem(WT_STORAGE_KEY);
+      }
     } catch (_) {}
     try {
-      if (roomId) localStorage.removeItem(`${WT_STORAGE_KEY}:${roomId}`);
+      localStorage.removeItem(WT_STORAGE_KEY + ':' + roomId);
+      localStorage.removeItem(WT_STORAGE_KEY + ':join:' + roomId);
     } catch (_) {}
   }
 
@@ -331,6 +324,7 @@
 
     ytApiPromise = new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
+        document.querySelector('script[data-wt-youtube-api]')?.remove();
         ytApiPromise = null;
         reject(new Error('Tempo esgotado ao carregar a API oficial do YouTube.'));
       }, 15000);
@@ -351,8 +345,10 @@
         const tag = document.createElement('script');
         tag.src = 'https://www.youtube.com/iframe_api';
         tag.async = true;
+        tag.dataset.wtYoutubeApi = '';
         tag.onerror = () => {
           clearTimeout(timeout);
+          tag.remove();
           ytApiPromise = null;
           reject(new Error('Falha ao carregar https://www.youtube.com/iframe_api.'));
         };
@@ -501,7 +497,7 @@
               } catch (_) {}
             }
             if (this.callbacks.onReady) this.callbacks.onReady();
-            resolvePromise();
+            finishReady();
           },
           onStateChange: (ev) => {
             if (this.destroyed) return;
@@ -569,11 +565,21 @@
         ytConfig.videoId = videoId;
       }
 
-      let resolvePromise;
-      await new Promise((resolve) => {
-        resolvePromise = resolve;
-        this.player = new YT.Player(hostNode.id, ytConfig);
-      });
+      let finishReady;
+      await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error('O player do YouTube não ficou pronto a tempo.')), 12000);
+        finishReady = () => {
+          clearTimeout(timeout);
+          resolve();
+        };
+        this.cancelReadyWait = finishReady;
+        try {
+          this.player = new YT.Player(hostNode.id, ytConfig);
+        } catch (error) {
+          clearTimeout(timeout);
+          reject(error);
+        }
+      }).finally(() => { this.cancelReadyWait = null; });
     }
 
     _runWhenReady(fn) {
@@ -743,6 +749,33 @@
       this._runWhenReady(() => this.player.unMute());
     }
 
+    isMuted() {
+      if (!this.ready || !this.player || typeof this.player.isMuted !== 'function') return false;
+      try {
+        return Boolean(this.player.isMuted());
+      } catch (_) {
+        return false;
+      }
+    }
+
+    isPlayingAdHeuristic() {
+      if (!this.ready || !this.player || typeof this.player.getVideoData !== 'function') return false;
+      try {
+        const data = this.player.getVideoData();
+        if (!data || !data.video_id) return false;
+        if (this.isPlaylistMode) {
+          const list = this.getPlaylist();
+          if (list.length === 0 || list.includes(data.video_id)) {
+            this.currentVideoId = data.video_id;
+            return false;
+          }
+        }
+        return Boolean(this.currentVideoId && data.video_id !== this.currentVideoId);
+      } catch (_) {
+        return false;
+      }
+    }
+
     getVolume() {
       if (!this.ready || !this.player || typeof this.player.getVolume !== 'function') return null;
       try {
@@ -790,6 +823,7 @@
 
     destroy() {
       this.destroyed = true;
+      this.cancelReadyWait?.();
       this.ready = false;
       this.pendingActions = [];
       if (this.player) {
@@ -1259,6 +1293,11 @@
     let wtWebSocket = null;
     let pollTimer = null;
     let heartbeatTimer = null;
+    let roomEntry = 0;
+    let webSocketJoined = false;
+    let mediaRevision = 0;
+    let youtubeTransition = false;
+    let socketIoJoined = false;
     let driftTimer = null;
     let uiTickTimer = null;
     let reconnectTimer = null;
@@ -1274,14 +1313,13 @@
     let pendingInviteRoomId = '';
     let autoplayCheckTimer = null;
     let lastRenderedMsgCount = 0;
-    let mediaLoadSeq = 0;
+
     let playerRecoveryTimer = null;
     let savedPlayerVolume = null;
     let savedPlayerMuted = false;
     let initializedSystemMessages = false;
     const seenSystemMsgIds = new Set();
     const activeToasts = new Map();
-    const clientSessionId = getOrCreateClientSessionId();
     if (!Array.isArray(window.__wtSystemEventLog)) window.__wtSystemEventLog = [];
 
     function pushTechnicalEventLog(text) {
@@ -1374,9 +1412,9 @@
     function armPlayerRecoveryTimeout(loadId) {
       clearPlayerRecoveryTimeout();
       playerRecoveryTimer = setTimeout(() => {
-        if (loadId !== mediaLoadSeq || roomClosedPermanently) return;
+        if (loadId !== mediaRevision || roomClosedPermanently) return;
         const st = adapter && adapter.ready ? adapter.getPlaybackState() : 'unstarted';
-        if (st === 'playing' || st === 'paused' || st === 'cued') {
+        if (!youtubeTransition && (st === 'playing' || st === 'paused' || st === 'cued')) {
           showPlayerLoading(false);
           return;
         }
@@ -1474,6 +1512,7 @@
       }
       if (playerErrorTitle) playerErrorTitle.textContent = title;
       if (playerErrorDesc) playerErrorDesc.textContent = desc || '';
+      if (playerErrorActionBtn) playerErrorActionBtn.textContent = roomClosedPermanently ? 'Voltar para Assistir Junto' : 'Tentar carregar novamente';
       playerErrorOverlay.classList.remove('hidden');
     }
 
@@ -1557,21 +1596,20 @@
         autoplayCheckTimer = null;
       }
       clearPauseReinforceTimers();
-      if (wtSocket) {
-        try {
-          wtSocket.disconnect();
-        } catch (_) {}
-        wtSocket = null;
-      }
-      if (wtWebSocket) {
-        try {
-          wtWebSocket.close();
-        } catch (_) {}
-        wtWebSocket = null;
-      }
+      const socketIo = wtSocket;
+      const webSocket = wtWebSocket;
+      wtSocket = null;
+      wtWebSocket = null;
+      socketIoJoined = false;
+      webSocketJoined = false;
+      socketIo?.disconnect();
+      webSocket?.close();
     }
 
     function destroyAdapter() {
+      clearPlayerRecoveryTimeout();
+      mediaRevision += 1;
+      youtubeTransition = false;
       if (adapter) {
         adapter.destroy();
         adapter = null;
@@ -1909,10 +1947,12 @@
 
       if (chatFeedEl && Array.isArray(state.messages)) {
         const userMessages = [];
+        const visibleSystemIds = new Set();
         for (const m of state.messages) {
           if (!m) continue;
           if (m.type === 'system') {
             const msgKey = m.id || `${m.ts || 0}:${m.text || ''}`;
+            visibleSystemIds.add(msgKey);
             if (!seenSystemMsgIds.has(msgKey)) {
               seenSystemMsgIds.add(msgKey);
               if (initializedSystemMessages && m.text) {
@@ -1922,6 +1962,9 @@
           } else {
             userMessages.push(m);
           }
+        }
+        for (const id of seenSystemMsgIds) {
+          if (!visibleSystemIds.has(id)) seenSystemMsgIds.delete(id);
         }
         initializedSystemMessages = true;
 
@@ -2185,7 +2228,8 @@
       roomClosedPermanently = true;
       sessionState = 'CLOSED';
       stopAllTransportsAndTimers();
-      clearWtSession();
+      clearWtSession(activeRoomId);
+      showPlayerLoading(false);
       if (adapter && adapter.ready) {
         try {
           adapter.pause();
@@ -2205,7 +2249,7 @@
     }
 
     async function applyAuthoritativeRoomState(state, { forceApply = false } = {}) {
-      if (!state || !state.roomId) return;
+      if (!state || state.roomId !== activeRoomId) return;
       if (roomClosedPermanently && !state.closed) return;
 
       if (state.serverNowMs) {
@@ -2216,7 +2260,7 @@
 
       // Garantia estrita de ordenação: nunca re-aplica versão igual ou obsoleta (evita sobrescrever PAUSED!)
       const isStrictlyNewer = (state.version || 0) > lastAppliedVersion;
-      if (!forceApply && !isStrictlyNewer && !state.closed) {
+      if (state.version < lastAppliedVersion || (!forceApply && !isStrictlyNewer) || (state.closed && roomClosedPermanently)) {
         return;
       }
 
@@ -2302,74 +2346,62 @@
       const expectedSec = computeServerExpectedSec(state.playback);
 
       if (mediaChanged && state.media) {
-        const loadId = ++mediaLoadSeq;
         showPlayerError(null);
         if (unmuteSyncBtn) unmuteSyncBtn.classList.add('hidden');
         setRemoteGuard(2200);
-        showPlayerLoading(true, 'Carregando vídeo...');
-        armPlayerRecoveryTimeout(loadId);
-
-        // Preserva volume e preferência de mudo antes de trocar ou remontar o player
-        if (adapter && adapter.ready) {
-          if (typeof adapter.getVolume === 'function') {
-            const vol = adapter.getVolume();
-            if (vol !== null) savedPlayerVolume = vol;
-          }
-          if (typeof adapter.isMuted === 'function') {
-            savedPlayerMuted = Boolean(adapter.isMuted());
-          }
+        if (adapter?.ready) {
+          const volume = adapter.getVolume?.();
+          if (Number.isFinite(volume)) savedPlayerVolume = volume;
+          savedPlayerMuted = Boolean(adapter.isMuted?.());
         }
 
-        // Fast-path para troca repetida de vídeos individuais do mesmo provedor YouTube sem recriar o iframe
-        if (
-          !switchedQueueItem &&
-          adapter &&
-          adapter.ready &&
-          prevProvider === 'youtube' &&
-          state.media.provider === 'youtube' &&
-          prevMediaKind === 'VIDEO' &&
-          nextMediaKind === 'VIDEO'
-        ) {
+        // Reuse the ready iframe for a new YouTube video, including automatic queue advances.
+        if (adapter?.ready && prevProvider === 'youtube' && state.media.provider === 'youtube' &&
+            prevMediaKind === 'VIDEO' && nextMediaKind === 'VIDEO') {
+          const epoch = ++mediaRevision;
+          const current = adapter;
+          const matchesActiveLoad = () => epoch === mediaRevision && current === adapter && !roomClosedPermanently;
+          youtubeTransition = true;
+          showPlayerLoading(true);
+          armPlayerRecoveryTimeout(epoch);
+          lastYouTubeProgress = null;
           try {
-            const shouldPlay = Boolean(state.playback && state.playback.status === 'playing');
-            sessionState = shouldPlay ? 'PLAYING' : 'PAUSED';
-            if (!shouldPlay) {
-              enforcePausedUntil = Date.now() + 2600;
-            }
-            await adapter.load(state.media, {
+            await current.load(state.media, {
               startSeconds: expectedSec,
-              autoplay: shouldPlay
+              autoplay: state.playback?.status === 'playing'
             });
-            if (loadId !== mediaLoadSeq) return;
-            if (shouldPlay) {
-              attemptSynchronizedPlay();
-            } else {
-              schedulePauseEnforcement(2600);
-              showPlayerLoading(false);
+            const deadline = performance.now() + 10000;
+            while (matchesActiveLoad() && performance.now() < deadline) {
+              if (current.getVideoData().videoId === state.media.videoId &&
+                  ['cued', 'paused', 'playing'].includes(current.getPlaybackState())) {
+                youtubeTransition = false;
+                showPlayerLoading(false);
+                applyPlaybackSnapshotToAdapter(roomState.playback, true);
+                updateDebugSnapshot();
+                return;
+              }
+              await new Promise(resolve => setTimeout(resolve, 150));
             }
-            updateDebugSnapshot();
-            return;
           } catch (_) {
-            // Se falhar o fast-path, recria o adaptador completo abaixo
+            // Recreate the player only if the active iframe could not load this video.
           }
+          if (!matchesActiveLoad()) return;
         }
 
-        if (loadId !== mediaLoadSeq) return;
         destroyAdapter();
+        const epoch = mediaRevision;
+        showPlayerLoading(true);
+        armPlayerRecoveryTimeout(epoch);
         sessionState = 'INITIALIZING';
         try {
-          adapter = createProviderAdapter(state.media.provider, playerMount, {
+          const current = createProviderAdapter(state.media.provider, playerMount, {
             onReady: () => {
-              if (loadId !== mediaLoadSeq) return;
+              if (current !== adapter) return;
               showPlayerLoading(false);
-              if (savedPlayerVolume !== null && typeof adapter.setVolume === 'function') {
-                adapter.setVolume(savedPlayerVolume);
-              }
-              if (savedPlayerMuted && typeof adapter.mute === 'function') {
-                adapter.mute();
-              }
-              if (roomClosedPermanently || (roomState && roomState.closed)) {
-                if (adapter) adapter.pause();
+              if (savedPlayerVolume !== null) current.setVolume?.(savedPlayerVolume);
+              if (savedPlayerMuted) current.mute?.();
+              if (roomClosedPermanently || roomState?.closed) {
+                current.pause();
                 return;
               }
               const target = computeServerExpectedSec(roomState && roomState.playback);
@@ -2404,7 +2436,7 @@
               updateDebugSnapshot();
             },
             onPlaylistTrackChange: (trackInfo) => {
-              if (!roomState || roomState.closed || roomClosedPermanently) return;
+              if (current !== adapter || !roomState || roomState.closed || roomClosedPermanently) return;
               if (!roomState.media || roomState.media.mediaKind !== 'PLAYLIST') return;
 
               syncPlaylistMetadataFromAdapter();
@@ -2435,11 +2467,13 @@
               updateDebugSnapshot();
             },
             onStateChange: (nextState) => {
+              if (current !== adapter || youtubeTransition) return;
               handleLocalPlayerStateChange(nextState);
               updateDebugSnapshot();
             },
             onError: (code, message) => {
-              if (roomState?.currentQueueItemId !== state.currentQueueItemId) return;
+              if (current !== adapter || roomClosedPermanently) return;
+              if (youtubeTransition && current.getVideoData().videoId !== roomState?.media?.videoId) return;
               if (roomState?.media?.provider === 'youtube' && roomState?.media?.mediaKind !== 'PLAYLIST' &&
                   roomState?.currentQueueItemId && iCanControl() && [2, 100, 101, 150].includes(code)) {
                 sendRoomCommand('playback_failed', { errorCode: code }).catch(() => {});
@@ -2472,16 +2506,21 @@
                   return;
                 }
               }
+              showPlayerLoading(false);
               showPlayerError('Conteúdo indisponível para incorporação', message);
               setSyncBadge('error', 'Erro no vídeo');
             }
           });
-          await adapter.load(state.media, {
+          adapter = current;
+          await current.load(state.media, {
             startSeconds: expectedSec,
             playlistIndex: nextPlaylistIndex,
             autoplay: state.playback && state.playback.status === 'playing'
           });
         } catch (err) {
+          if (epoch !== mediaRevision || roomClosedPermanently) return;
+          destroyAdapter();
+          showPlayerLoading(false);
           showPlayerError('Erro ao carregar player oficial', err.message || 'Falha ao inicializar reprodução.');
         }
         return;
@@ -2493,13 +2532,13 @@
         setTimeout(() => syncPlaylistMetadataFromAdapter(), 450);
       }
 
-      if (playbackChanged && adapter && adapter.ready) {
+      if (playbackChanged && adapter && adapter.ready && !youtubeTransition) {
         applyPlaybackSnapshotToAdapter(state.playback, forceApply || state.lastPlaybackAction === 'seek');
       }
     }
 
     function attemptSynchronizedPlay() {
-      if (!adapter || !adapter.ready || roomClosedPermanently) return;
+      if (!adapter || !adapter.ready || roomClosedPermanently || youtubeTransition) return;
       if (!roomState || roomState.closed || roomState.playback.status !== 'playing') return;
       clearPauseReinforceTimers();
       enforcePausedUntil = 0;
@@ -2600,10 +2639,6 @@
         return;
       }
       if (adapter && adapter.capabilities && adapter.capabilities.sync === false) return;
-
-      if (nextState === 'playing' || nextState === 'paused' || nextState === 'cued') {
-        showPlayerLoading(false);
-      }
 
       if (nextState === 'playing' && unmuteSyncBtn && adapter && !adapter.isMuted()) {
         unmuteSyncBtn.classList.add('hidden');
@@ -2715,23 +2750,6 @@
         return { ok: false, error: 'Esta sala já foi encerrada.' };
       }
 
-      const recoverySnapshot =
-        roomState && !roomState.closed
-          ? {
-              roomId: activeRoomId,
-              hostId: roomState.hostId || myParticipantId,
-              hostName: roomState.hostName || 'Anfitrião',
-              controlMode: roomState.controlMode || 'host_only',
-              maxParticipants: roomState.maxParticipants || 12,
-              version: roomState.version || lastAppliedVersion || 1,
-              lastPauseVersion: roomState.lastPauseVersion || 1,
-              sessionState: roomState.sessionState || sessionState || 'PAUSED',
-              media: roomState.media || null,
-              playback: roomState.playback || null,
-              participants: Array.isArray(roomState.participants) ? roomState.participants : []
-            }
-          : null;
-
       const payload = {
         action,
         roomId: activeRoomId,
@@ -2740,7 +2758,6 @@
         baseVersion: lastAppliedVersion,
         currentQueueItemId: roomState?.currentQueueItemId,
         eventId: genEventId(action),
-        recoverySnapshot,
         ...extra
       };
 
@@ -2784,7 +2801,7 @@
       }
 
       // 1. Prioriza Socket.IO (Localhost)
-      if (wtSocket && wtSocket.connected) {
+      if (wtSocket?.connected && socketIoJoined) {
         const result = await new Promise(resolve => {
           wtSocket.timeout(2500).emit('wt_command', payload, (error, response) => resolve(error ? null : response));
         });
@@ -2798,6 +2815,7 @@
       if (
         wtWebSocket &&
         wtWebSocket.readyState === WebSocket.OPEN &&
+        webSocketJoined &&
         !(wtSocket && wtSocket.connected) &&
         action !== 'change_video' &&
         !action.startsWith('queue_') &&
@@ -2841,11 +2859,11 @@
         eventId: genEventId('chat')
       };
 
-      if (wtSocket && wtSocket.connected) {
+      if (wtSocket?.connected && socketIoJoined) {
         wtSocket.emit('wt_chat', payload);
         return;
       }
-      if (wtWebSocket && wtWebSocket.readyState === WebSocket.OPEN) {
+      if (wtWebSocket?.readyState === WebSocket.OPEN && webSocketJoined) {
         try {
           wtWebSocket.send(JSON.stringify({ type: 'wt_chat', ...payload }));
           return;
@@ -2864,7 +2882,7 @@
     function startSyncLoops() {
       if (driftTimer) clearInterval(driftTimer);
       driftTimer = setInterval(() => {
-        if (!roomState || roomState.closed || roomClosedPermanently || !adapter || !adapter.ready) return;
+        if (!roomState || roomState.closed || roomClosedPermanently || !adapter || !adapter.ready || youtubeTransition) return;
         if (adapter.capabilities && adapter.capabilities.sync === false) return;
         // GUARDA DE PAUSA: se a sala está PAUSED ou houve pausa local recente, JAMAIS dispara play/seek!
         if (roomState.playback.status !== 'playing' || sessionState !== 'PLAYING') {
@@ -2895,7 +2913,7 @@
 
       if (uiTickTimer) clearInterval(uiTickTimer);
       uiTickTimer = setInterval(() => {
-        if (Date.now() >= nativeSeekPendingUntil) observeYouTubeSeek();
+        if (!youtubeTransition && Date.now() >= nativeSeekPendingUntil) observeYouTubeSeek();
         if (!roomState || !seekBar || !timeLabel) return;
         const dur = (adapter && adapter.getDuration()) || (roomState.media && roomState.media.durationSec) || 0;
         const cur = adapter && adapter.ready ? adapter.getCurrentTime() : computeServerExpectedSec(roomState.playback);
@@ -2918,14 +2936,14 @@
       if (pollTimer) return;
       pollTimer = setInterval(async () => {
         if (!activeRoomId || roomClosedPermanently) return;
-        if (wtSocket && wtSocket.connected) return;
-        if (wtWebSocket && wtWebSocket.readyState === WebSocket.OPEN) return;
+        if (socketIoJoined || webSocketJoined) return;
         const reqSentAt = Date.now();
+        const entry = roomEntry;
         const apiRes = await safeApiJsonRequest(
           `/api/watch-together/rooms/${encodeURIComponent(activeRoomId)}?sinceVersion=${lastAppliedVersion}`,
           { cache: 'no-store', timeoutMs: 6000 }
         );
-        if (!activeRoomId || roomClosedPermanently) return;
+        if (roomEntry !== entry || !activeRoomId || roomClosedPermanently) return;
         if (!apiRes.ok) {
           if (apiRes.status === 410) {
             finalizeClosedRoomUi();
@@ -2955,25 +2973,10 @@
     }
 
     function connectRealtimeTransport(roomId, name, avatar) {
-      if (wtSocket) {
-        try {
-          wtSocket.removeAllListeners?.();
-          wtSocket.disconnect();
-        } catch (_) {}
-        wtSocket = null;
-      }
-      if (wtWebSocket) {
-        try {
-          wtWebSocket.onopen = null;
-          wtWebSocket.onmessage = null;
-          wtWebSocket.onclose = null;
-          wtWebSocket.onerror = null;
-          wtWebSocket.close();
-        } catch (_) {}
-        wtWebSocket = null;
-      }
       const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
 
+      const entry = roomEntry;
+      const leaving = () => roomEntry !== entry || activeRoomId !== roomId || roomClosedPermanently;
       // Transporte 1: Socket.IO dedicado (/watch-together) no Localhost
       if (isLocal && typeof window.io === 'function') {
         setSyncBadge('reconnecting', 'Conectando...');
@@ -2984,7 +2987,9 @@
           reconnectionDelayMax: 4000
         });
 
+        const socket = wtSocket;
         const joinOverSocket = () => {
+          if (leaving() || socket !== wtSocket) return;
           const sentAt = Date.now();
           wtSocket.emit('wt_ping', { clientSentMs: sentAt }, (pong) => {
             if (pong && pong.serverNowMs) {
@@ -2999,16 +3004,17 @@
               name,
               avatar,
               participantId: myParticipantId,
-              participantToken: myParticipantToken,
-              clientSessionId
+              participantToken: myParticipantToken
             },
             (res) => {
+              if (leaving() || socket !== wtSocket || !socket.connected) return;
               if (res && res.ok) {
+                socketIoJoined = true;
                 myParticipantId = res.participantId;
                 myParticipantToken = res.participantToken;
                 saveWtSession(roomId, myParticipantId, myParticipantToken, name);
                 setSyncBadge('connected', 'Sincronizado');
-                applyAuthoritativeRoomState(res.state, { forceApply: true });
+                applyAuthoritativeRoomState(res.state);
               } else if (res && res.error) {
                 setSyncBadge('error', res.error);
               }
@@ -3018,13 +3024,18 @@
 
         wtSocket.on('connect', joinOverSocket);
         wtSocket.on('wt_state', (state) => {
+          if (leaving() || socket !== wtSocket || !socketIoJoined) return;
           setSyncBadge('connected', 'Sincronizado');
           applyAuthoritativeRoomState(state);
         });
         wtSocket.on('disconnect', () => {
+          if (leaving() || socket !== wtSocket) return;
+          socketIoJoined = false;
+          startHttpPollingFallback();
           setSyncBadge('reconnecting', 'Reconectando...');
         });
         wtSocket.on('connect_error', () => {
+          if (leaving() || socket !== wtSocket) return;
           setSyncBadge('reconnecting', 'Reconectando...');
           startHttpPollingFallback();
         });
@@ -3044,13 +3055,13 @@
       const wsUrl = `${wsBase}/api/watch-together/rooms/${encodeURIComponent(roomId)}/ws`;
 
       const openWs = () => {
-        if (!activeRoomId || activeRoomId !== roomId) return;
+        if (leaving()) return;
         try {
           const ws = new WebSocket(wsUrl);
           wtWebSocket = ws;
 
           ws.addEventListener('open', () => {
-            setSyncBadge('connected', 'Sincronizado');
+            if (leaving() || ws !== wtWebSocket) return;
             ws.send(JSON.stringify({ type: 'wt_ping', clientSentMs: Date.now() }));
             ws.send(
               JSON.stringify({
@@ -3065,6 +3076,7 @@
           });
 
           ws.addEventListener('message', (ev) => {
+            if (leaving() || ws !== wtWebSocket) return;
             let msg = null;
             try {
               msg = JSON.parse(ev.data);
@@ -3076,24 +3088,29 @@
               const rtt = Math.max(0, Date.now() - (msg.clientSentMs || Date.now()));
               serverClockOffsetMs = Number(msg.serverNowMs) + rtt / 2 - Date.now();
             } else if (msg.type === 'wt_joined' && msg.ok) {
+              webSocketJoined = true;
+              setSyncBadge('connected', 'Sincronizado');
               myParticipantId = msg.participantId;
               myParticipantToken = msg.participantToken;
               saveWtSession(roomId, myParticipantId, myParticipantToken, name);
-              applyAuthoritativeRoomState(msg.state, { forceApply: true });
-            } else if (msg.type === 'wt_state' && msg.state) {
+              applyAuthoritativeRoomState(msg.state);
+            } else if (msg.type === 'wt_error' && !webSocketJoined) {
+              setSyncBadge('error', msg.error || 'Falha ao reconectar');
+            } else if (msg.type === 'wt_state' && msg.state && webSocketJoined) {
               applyAuthoritativeRoomState(msg.state);
             }
           });
 
           ws.addEventListener('close', () => {
-            if (activeRoomId !== roomId || roomClosedPermanently) return;
+            if (leaving() || ws !== wtWebSocket) return;
+            webSocketJoined = false;
             setSyncBadge('reconnecting', 'Reconectando...');
             startHttpPollingFallback();
             reconnectTimer = setTimeout(openWs, 3500);
           });
 
           ws.addEventListener('error', () => {
-            startHttpPollingFallback();
+            if (!leaving() && ws === wtWebSocket) startHttpPollingFallback();
           });
         } catch (_) {
           startHttpPollingFallback();
@@ -3105,7 +3122,14 @@
     }
 
     async function enterRoomSession(roomId, { name, avatar, initialState = null, participantId = '', participantToken = '' } = {}) {
+      const entry = ++roomEntry;
       stopAllTransportsAndTimers();
+      destroyAdapter();
+      if (activeRoomId !== roomId) {
+        initializedSystemMessages = false;
+        seenSystemMsgIds.clear();
+        for (const key of activeToasts.keys()) dismissToast(key, true);
+      }
       activeRoomId = roomId;
       myParticipantId = participantId || '';
       myParticipantToken = participantToken || '';
@@ -3128,6 +3152,8 @@
 
       // Se ainda não temos credenciais da sala, fazemos o join REST primeiro para obter estado imediato
       if (!initialState || !myParticipantId) {
+        const joinKey = await getRoomJoinKey(roomId);
+        if (roomEntry !== entry) return false;
         const apiRes = await safeApiJsonRequest(`/api/watch-together/rooms/${encodeURIComponent(roomId)}/join`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -3136,10 +3162,12 @@
             avatar: displayAvatar,
             participantId: myParticipantId,
             participantToken: myParticipantToken,
-            clientSessionId
+            joinKey
           })
         });
+        if (roomEntry !== entry) return false;
         if (!apiRes.ok || !apiRes.data || !apiRes.data.ok) {
+          if (apiRes.data?.code === 'INVALID_SESSION') clearWtSession(roomId);
           activeRoomId = '';
           renderStageVisibility('entry');
           showEntryError(apiRes.error || 'Não foi possível entrar nesta sala.');
@@ -3157,14 +3185,17 @@
       showEntryError('');
       setSyncBadge('connected', 'Sincronizado');
 
-      await applyAuthoritativeRoomState(initialState, { forceApply: true });
+      const applying = applyAuthoritativeRoomState(initialState, { forceApply: true });
       connectRealtimeTransport(roomId, displayName, displayAvatar);
       startSyncLoops();
+      await applying;
+      if (roomEntry !== entry) return false;
       return true;
     }
 
     async function leaveCurrentRoom({ notifyServer = true } = {}) {
       const leavingId = activeRoomId;
+      roomEntry += 1;
       const pid = myParticipantId;
       const tok = myParticipantToken;
 
@@ -3178,7 +3209,7 @@
       lastRenderedMsgCount = 0;
       initializedSystemMessages = false;
       seenSystemMsgIds.clear();
-      clearPlayerRecoveryTimeout();
+      for (const key of activeToasts.keys()) dismissToast(key, true);
       showPlayerLoading(false);
       clearWtSession(leavingId);
       showPlayerError(null);
@@ -3358,53 +3389,6 @@
         const dur = adapter ? adapter.getDuration() : 0;
         const next = dur > 0 ? Math.min(dur, cur + 10) : cur + 10;
         sendRoomCommand('seek', { currentTime: next, durationSec: dur });
-      });
-    }
-
-    if (playerRecoverPlayBtn) {
-      playerRecoverPlayBtn.addEventListener('click', () => {
-        showPlayerLoading(false);
-        if (adapter && adapter.ready) {
-          if (typeof adapter.unmute === 'function' && !savedPlayerMuted) adapter.unmute();
-          if (roomState && roomState.playback) {
-            const target = computeServerExpectedSec(roomState.playback);
-            if (target > 1) adapter.seek(target);
-            if (roomState.playback.status === 'playing') adapter.play();
-          }
-        }
-      });
-    }
-
-    if (playerReloadBtn) {
-      playerReloadBtn.addEventListener('click', async () => {
-        if (!roomState || !roomState.media) return;
-        showPlayerLoading(true, 'Recarregando player...');
-        destroyAdapter();
-        await applyAuthoritativeRoomState(roomState, { forceApply: true });
-      });
-    }
-
-    if (fullscreenBtn && playerShell) {
-      const updateFsLabel = () => {
-        const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
-        fullscreenBtn.textContent = isFs ? '🗗 Sair da tela cheia' : '⛶ Tela cheia';
-      };
-      document.addEventListener('fullscreenchange', updateFsLabel);
-      document.addEventListener('webkitfullscreenchange', updateFsLabel);
-      fullscreenBtn.addEventListener('click', async () => {
-        try {
-          const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
-          if (isFs) {
-            if (document.exitFullscreen) await document.exitFullscreen();
-            else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
-          } else {
-            if (playerShell.requestFullscreen) await playerShell.requestFullscreen();
-            else if (playerShell.webkitRequestFullscreen) playerShell.webkitRequestFullscreen();
-            else showOperationalToast('Tela cheia não suportada neste navegador.');
-          }
-        } catch (_) {
-          showOperationalToast('Tela cheia bloqueada pelo navegador. Use o botão do próprio player.');
-        }
       });
     }
 
@@ -3599,8 +3583,61 @@
       }
     });
 
+    if (playerRecoverPlayBtn) {
+      playerRecoverPlayBtn.addEventListener('click', () => {
+        if (adapter && adapter.ready && !youtubeTransition) {
+          showPlayerLoading(false);
+          setRemoteGuard(1400);
+          if (typeof adapter.unmute === 'function' && !savedPlayerMuted) adapter.unmute();
+          if (roomState && roomState.playback) {
+            const target = computeServerExpectedSec(roomState.playback);
+            if (target > 1) adapter.seek(target);
+            if (roomState.playback.status === 'playing') adapter.play();
+          }
+        }
+      });
+    }
+
+    if (playerReloadBtn) {
+      playerReloadBtn.addEventListener('click', async () => {
+        if (!roomState || !roomState.media) return;
+        showPlayerLoading(true, 'Recarregando player...');
+        destroyAdapter();
+        await applyAuthoritativeRoomState(roomState, { forceApply: true });
+      });
+    }
+
+    if (fullscreenBtn && playerShell) {
+      const updateFsLabel = () => {
+        const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+        fullscreenBtn.textContent = isFs ? '🗗 Sair da tela cheia' : '⛶ Tela cheia';
+      };
+      document.addEventListener('fullscreenchange', updateFsLabel);
+      document.addEventListener('webkitfullscreenchange', updateFsLabel);
+      fullscreenBtn.addEventListener('click', async () => {
+        try {
+          const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+          if (isFs) {
+            if (document.exitFullscreen) await document.exitFullscreen();
+            else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+          } else {
+            if (playerShell.requestFullscreen) await playerShell.requestFullscreen();
+            else if (playerShell.webkitRequestFullscreen) playerShell.webkitRequestFullscreen();
+            else showOperationalToast('Tela cheia não suportada neste navegador.');
+          }
+        } catch (_) {
+          showOperationalToast('Tela cheia bloqueada pelo navegador. Use o botão do próprio player.');
+        }
+      });
+    }
+
     if (playerErrorActionBtn) {
       playerErrorActionBtn.addEventListener('click', async () => {
+        if (roomState && !roomState.closed) {
+          destroyAdapter();
+          await applyAuthoritativeRoomState(roomState, { forceApply: true });
+          return;
+        }
         await leaveCurrentRoom({ notifyServer: true });
         renderStageVisibility('entry');
         updateUrlPath('');

@@ -2821,18 +2821,19 @@ export default {
         }
 
         if (msg.type === 'wt_join') {
+          if (peerRecord.participantId && msg.participantId !== peerRecord.participantId) return;
           const joined = watchTogether.joinRoom(normId, {
             name: msg.name,
             avatar: msg.avatar,
             participantId: msg.participantId,
             participantToken: msg.participantToken,
-            socketConnected: true
-          });
+            joinKey: msg.joinKey
+          }, serverSock);
           if (joined.ok) {
             peerRecord.participantId = joined.participantId;
             peerRecord.token = joined.participantToken;
             serverSock.send(JSON.stringify({ type: 'wt_joined', ...joined }));
-            broadcastWorkerWtState(normId, joined.state);
+            if (joined.presenceChanged) broadcastWorkerWtState(normId, joined.state);
           } else {
             serverSock.send(JSON.stringify({ type: 'wt_error', ...joined }));
           }
@@ -2861,8 +2862,10 @@ export default {
           const result = await watchTogether.applyRoomCommand(normId, cmd, { youtubeApiKey: env?.YOUTUBE_DATA_API_KEY });
           if (!result.ok) {
             serverSock.send(JSON.stringify({ type: 'wt_error', ...result }));
-          } else if (!result.heartbeat && !result.duplicate && result.state) {
+          } else if ((result.presenceChanged || (!result.heartbeat && !result.duplicate && !result.staleIgnored && !result.unchanged)) && result.state) {
             broadcastWorkerWtState(normId, result.state);
+          } else if (result.heartbeat && result.state?.version > Number(cmd.baseVersion || 0)) {
+            serverSock.send(JSON.stringify({ type: 'wt_state', state: result.state }));
           }
           return;
         }
@@ -2883,9 +2886,9 @@ export default {
       });
 
       const onClose = () => {
-        peers.delete(peerRecord);
+        if (!peers.delete(peerRecord)) return;
         if (peerRecord.participantId) {
-          const st = watchTogether.markSocketState(normId, peerRecord.participantId, false);
+          const st = watchTogether.disconnectParticipant(normId, peerRecord.participantId, serverSock);
           if (st) broadcastWorkerWtState(normId, st);
         }
         if (peers.size === 0) wtRoomSockets.delete(normId);
@@ -2964,7 +2967,7 @@ export default {
         if (subAction === 'join') {
           const joined = watchTogether.joinRoom(normId, body);
           if (!joined.ok) return jsonResponse(joined, joined.status || 400);
-          broadcastWorkerWtState(joined.roomId, joined.state);
+          if (joined.presenceChanged) broadcastWorkerWtState(joined.roomId, joined.state);
           return jsonResponse(joined);
         }
 
@@ -2979,7 +2982,7 @@ export default {
           }
           const result = await watchTogether.applyRoomCommand(normId, cmd, { youtubeApiKey: env?.YOUTUBE_DATA_API_KEY });
           if (!result.ok) return jsonResponse(result, result.status || 400);
-          if (!result.heartbeat && !result.duplicate && result.state) {
+          if ((result.presenceChanged || (!result.heartbeat && !result.duplicate && !result.staleIgnored && !result.unchanged)) && result.state) {
             broadcastWorkerWtState(result.state.roomId, result.state);
           }
           return jsonResponse(result);
@@ -3089,7 +3092,7 @@ export class WatchTogetherRoomDO {
         peer.socket.send(payload);
         if (closeAllAfter) {
           peer.socket.close(1000, 'room_closed');
-          this.sockets.delete(peer);
+          if (!this.sockets.delete(peer)) return;
         }
       } catch (_) {
         this.sockets.delete(peer);
@@ -3141,19 +3144,20 @@ export class WatchTogetherRoomDO {
         }
 
         if (msg.type === 'wt_join') {
+          if (peer.participantId && msg.participantId !== peer.participantId) return;
           const joined = this.manager.joinRoom(this.roomId, {
             name: msg.name,
             avatar: msg.avatar,
             participantId: msg.participantId,
             participantToken: msg.participantToken,
-            socketConnected: true
-          });
+            joinKey: msg.joinKey
+          }, serverSock);
           if (joined.ok) {
             peer.participantId = joined.participantId;
             peer.token = joined.participantToken;
             await this.persistRoom();
             serverSock.send(JSON.stringify({ type: 'wt_joined', ...joined }));
-            this.broadcastState(joined.state);
+            if (joined.presenceChanged) this.broadcastState(joined.state);
           } else {
             serverSock.send(JSON.stringify({ type: 'wt_error', ...joined }));
           }
@@ -3182,9 +3186,11 @@ export class WatchTogetherRoomDO {
           const result = await this.manager.applyRoomCommand(this.roomId, cmd, { youtubeApiKey: this.env?.YOUTUBE_DATA_API_KEY });
           if (!result.ok) {
             serverSock.send(JSON.stringify({ type: 'wt_error', ...result }));
-          } else if (!result.heartbeat && !result.duplicate && !result.staleIgnored && !result.unchanged && result.state) {
+          } else if ((result.presenceChanged || (!result.heartbeat && !result.duplicate && !result.staleIgnored && !result.unchanged)) && result.state) {
             await this.persistRoom();
             this.broadcastState(result.state, { closeAllAfter: Boolean(result.closed || result.state.closed) });
+          } else if (result.heartbeat && result.state?.version > Number(cmd.baseVersion || 0)) {
+            serverSock.send(JSON.stringify({ type: 'wt_state', state: result.state }));
           }
           return;
         }
@@ -3208,7 +3214,7 @@ export class WatchTogetherRoomDO {
       const onDisconnect = async () => {
         this.sockets.delete(peer);
         if (peer.participantId && this.roomId) {
-          const st = this.manager.markSocketState(this.roomId, peer.participantId, false);
+          const st = this.manager.disconnectParticipant(this.roomId, peer.participantId, serverSock);
           if (st) {
             await this.persistRoom();
             this.broadcastState(st);
@@ -3275,7 +3281,7 @@ export class WatchTogetherRoomDO {
         const joined = this.manager.joinRoom(targetId, body);
         if (!joined.ok) return jsonResponse(joined, joined.status || 400);
         await this.persistRoom();
-        this.broadcastState(joined.state);
+        if (joined.presenceChanged) this.broadcastState(joined.state);
         return jsonResponse(joined);
       }
 
@@ -3284,7 +3290,7 @@ export class WatchTogetherRoomDO {
         if (!result.ok) return jsonResponse(result, result.status || 400);
         if (!result.duplicate && !result.staleIgnored && !result.unchanged && result.state) {
           await this.persistRoom();
-          if (!result.heartbeat) {
+          if (!result.heartbeat || result.presenceChanged) {
             this.broadcastState(result.state, { closeAllAfter: Boolean(result.closed || result.state.closed) });
           }
         }

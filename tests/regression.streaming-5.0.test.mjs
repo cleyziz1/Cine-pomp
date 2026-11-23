@@ -483,7 +483,7 @@ test('Streaming 5.0: wrangler.jsonc, vercel.json, watch-together.js and domain a
 // 6. POMPEIA2GETHER 6.0 — REPEATED VIDEO SWITCH, SELF-HEALING & BRAND/UX SEPARATION
 // ============================================================================
 
-test('Pompeia2gether 6.0: repeated change_video preserves room, participants, invite, and self-heals on cold isolate without Sala não encontrada', () => {
+test('Pompeia2gether 6.0: repeated change_video preserves room, participants, invite, and restores from trusted storage after a cold start', () => {
   const mgr = new WatchTogetherManager();
   const created = mgr.createRoom({
     hostName: 'Anfitrião 6.0',
@@ -505,38 +505,23 @@ test('Pompeia2gether 6.0: repeated change_video preserves room, participants, in
   assert.equal(sw1.state.media.videoId, 'aqz-KE-bpKQ');
   assert.equal(sw1.state.participantCount, 2);
 
-  // Switch #2: Cold isolate simulation! Brand-new manager without room in memory,
-  // receiving change_video with recoverySnapshot from active client session -> MUST NOT return 404!
   const coldMgr = new WatchTogetherManager();
-  const sw2 = coldMgr.applyCommand(created.roomId, {
+  const switchMedia = {
     participantId: created.participantId,
     participantToken: created.participantToken,
     action: 'change_video',
-    media: makeMedia({
-      provider: 'vimeo',
-      providerLabel: 'Vimeo',
-      videoId: '76979871',
-      title: 'The New Vimeo Player'
-    }),
-    recoverySnapshot: {
-      roomId: created.roomId,
-      hostId: created.participantId,
-      hostName: 'Anfitrião 6.0',
-      controlMode: 'host_only',
-      version: sw1.state.version,
-      lastPauseVersion: sw1.state.lastPauseVersion,
-      media: sw1.state.media,
-      playback: sw1.state.playback,
-      participants: sw1.state.participants
-    }
-  });
-  assert.equal(sw2.ok, true, 'change_video on cold isolate must self-heal from recoverySnapshot');
+    media: makeMedia({ provider: 'vimeo', providerLabel: 'Vimeo', videoId: '76979871', title: 'The New Vimeo Player' })
+  };
+  assert.equal(coldMgr.applyCommand(created.roomId, { ...switchMedia, recoverySnapshot: sw1.state }).status, 404);
+  coldMgr.importRoomRecord(structuredClone(mgr.exportRoomRecord(created.roomId)));
+  const sw2 = coldMgr.applyCommand(created.roomId, switchMedia);
+  assert.equal(sw2.ok, true);
   assert.equal(sw2.state.roomId, created.roomId);
   assert.equal(sw2.state.media.provider, 'vimeo');
   assert.equal(sw2.state.media.videoId, '76979871');
   assert.equal(sw2.state.participantCount, 2);
 
-  // Guest token re-binds seamlessly on the self-healed room and invite remains valid for a 3rd participant
+  // The persisted guest session remains valid and invite remains valid for a 3rd participant
   const guestChat = coldMgr.addChatMessage(created.roomId, {
     participantId: guest.participantId,
     participantToken: guest.participantToken,
