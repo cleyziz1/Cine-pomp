@@ -1,5 +1,17 @@
 # Seek e fila em Assistir Junto
 
+## Sessão e presença
+
+- O painel e o contador usam o mesmo conjunto de `participantId` ativos. Um apelido pode pertencer a várias pessoas. Cada aba com uma sessão independente aparece uma vez. Se o navegador clonar a sessão de uma aba, as duas conexões representam a mesma pessoa. A ação explícita de sair encerra essa participação em ambas.
+- A aba preserva sua sessão por sala no `sessionStorage`. Refresh e reconexão usam `participantId` e `participantToken` já emitidos. O primeiro POST de entrada aceita uma `joinKey` aleatória de 32 bytes para repetir uma solicitação cuja resposta se perdeu. Ela fica fora dos snapshots públicos. Credenciais inválidas devolvem 403 `INVALID_SESSION` sem criar um participante novo.
+- A última conexão fechada marca a sessão como reconectando. Após 45 segundos sem atividade autenticada, a pessoa sai do contador e da lista quando a sala for consultada ou receber um heartbeat. O convidado pode usar sua sessão por até 30 minutos, sujeito à capacidade disponível. O lugar do anfitrião fica reservado. Um socket sem heartbeat também expira.
+- O Durable Object restaura sessões do seu próprio armazenamento. O servidor Node local mantém sessões em memória. Após reiniciar o processo local, crie uma sala nova. O backend rejeita snapshots enviados pelo navegador como fonte para recriar identidades e permissões.
+
+## Troca de vídeo
+
+- O cliente usa a versão da sala e o ID do item atual para descartar eventos antigos. Entre vídeos individuais do YouTube, preserva o iframe e espera o vídeo correto ficar pronto antes de aplicar a posição compartilhada. Durante a transição, eventos do player não geram play ou pause para a sala.
+- Se o iframe não responder, o cliente tenta remontá-lo. A tela de erro permite recarregar o player da mesma sala. O controle Tela cheia funciona quando o navegador oferece a Fullscreen API. Se o navegador encerrar tela cheia ao trocar o iframe, use o controle novamente.
+
 O projeto usa o mesmo motor autoritativo no Node com Socket.IO, no Worker e no Durable Object. O comando chega pelo transporte já conectado ou por `POST /api/watch-together/rooms/:roomId/command`. Cada conexão recebe o snapshot completo em `wt_state` ou no resultado de entrada. O Node mantém o estado em memória. O Durable Object armazena fila, identidade do item, versões e IDs recentes junto do registro da sala.
 
 ## Contrato

@@ -164,6 +164,7 @@ export class WatchTogetherManager {
   constructor(options = {}) {
     this.rooms = new Map(); // roomId -> roomRecord
     this.closedRoomTombstones = new Map(); // roomId -> closedAtMs
+    this.connections = new WeakMap(); // sockets are process-local, never restored from SQLite
     this.rateLimits = new Map(); // key -> { count, windowStart }
     this.defaultMaxParticipants = Math.min(
       HARD_MAX_PARTICIPANTS,
@@ -230,119 +231,36 @@ export class WatchTogetherManager {
     return restored;
   }
 
-  /**
-   * Auto-recupera uma sala ativa em memória caso um comando chegue em um isolate frio ou após
-   * reinício transitório do servidor enquanto a sessão continua aberta no cliente.
-   * Nunca ressuscita uma sala encerrada (closedRoomTombstones).
-   */
-  ensureRoomOrRehydrate(roomId, payload = {}) {
-    const norm = normalizeWatchTogetherRoomId(roomId);
-    if (!norm) return null;
-    const existing = this.getRoom(norm);
-    if (existing) return existing;
-    if (this.closedRoomTombstones.has(norm)) return null;
-
-    const snap = payload && payload.recoverySnapshot;
-    if (!snap || typeof snap !== 'object' || snap.closed) return null;
-    const media = (payload.action === 'change_video' && payload.media) ? payload.media : snap.media;
-    if (!media || !media.provider || !media.videoId) return null;
-
-    const now = Date.now();
-    const callerPid = String(payload.participantId || '').trim();
-    const callerToken = String(payload.participantToken || '').trim();
-    if (!callerPid || !callerToken) return null;
-
-    const hostId = String(snap.hostId || callerPid).trim();
-    const hostName = sanitizeDisplayName(snap.hostName, 'Anfitrião');
-    const participantsMap = new Map();
-
-    if (Array.isArray(snap.participants)) {
-      for (const p of snap.participants) {
-        if (!p || !p.participantId) continue;
-        const pid = String(p.participantId).trim();
-        participantsMap.set(pid, {
-          participantId: pid,
-          token: pid === callerPid ? callerToken : null,
-          name: sanitizeDisplayName(p.name, pid === hostId ? hostName : 'Convidado'),
-          avatar: sanitizeAvatar(p.avatar, '🎬'),
-          isHost: pid === hostId || Boolean(p.isHost),
-          connectionState: 'connected',
-          socketConnected: false,
-          joinedAt: Number(p.joinedAt) || now,
-          lastSeenAt: now
-        });
+  pruneStaleParticipants(room, now = Date.now()) {
+    if (room.closed) return false;
+    let changed = false;
+    for (const [pid, participant] of room.participants) {
+      const age = now - participant.lastSeenAt;
+      if (age > PARTICIPANT_STALE_MS && participant.connectionState !== 'offline') {
+        participant.connectionState = 'offline';
+        this.connections.delete(participant);
+        this.pushSystemMessage(room, `${participant.name} saiu da sala.`, now);
+        changed = true;
       }
+      if (pid !== room.hostId && age > PARTICIPANT_PRUNE_TTL_MS) room.participants.delete(pid);
     }
-
-    if (!participantsMap.has(callerPid)) {
-      participantsMap.set(callerPid, {
-        participantId: callerPid,
-        token: callerToken,
-        name: callerPid === hostId ? hostName : sanitizeDisplayName(payload.name, 'Participante'),
-        avatar: sanitizeAvatar(payload.avatar, '🎬'),
-        isHost: callerPid === hostId,
-        connectionState: 'connected',
-        socketConnected: false,
-        joinedAt: now,
-        lastSeenAt: now
-      });
-    }
-
-    const pb = snap.playback && typeof snap.playback === 'object' ? snap.playback : {};
-    const status = pb.status === 'playing' ? 'playing' : 'paused';
-    const baseVersion = Math.max(1, Number(snap.version) || 1);
-
-    const rehydrated = {
-      roomId: norm,
-      hostId,
-      hostName,
-      createdAt: Number(snap.createdAt) || now,
-      lastActivityAt: now,
-      maxParticipants: Math.min(HARD_MAX_PARTICIPANTS, Math.max(2, Number(snap.maxParticipants) || this.defaultMaxParticipants)),
-      controlMode: snap.controlMode === 'everyone' ? 'everyone' : 'host_only',
-      sessionState: status === 'playing' ? SESSION_STATES.PLAYING : SESSION_STATES.PAUSED,
-      closed: false,
-      closedAt: null,
-      version: baseVersion,
-      lastEventId: `rehydrate_${now}`,
-      lastPauseVersion: Math.max(1, Number(snap.lastPauseVersion) || baseVersion),
-      seenEventIds: new Set(),
-      media: buildNormalizedRoomMedia(media),
-      playback: {
-        status,
-        basePositionSec: Math.max(0, Number(pb.basePositionSec) || 0),
-        serverTimestampMs: Number(pb.serverTimestampMs) || now,
-        playbackRate: Number(pb.playbackRate) || 1,
-        durationSec: Number(pb.durationSec) || Number(media.durationSec) || 0,
-        updatedBy: String(pb.updatedBy || hostName)
-      },
-      participants: participantsMap,
-      messages: []
-    };
-
-    this.rooms.set(norm, rehydrated);
-    return rehydrated;
+    if (changed) room.version += 1;
+    return changed;
   }
 
-  pruneStaleParticipants(room, now = Date.now()) {
-    let changed = false;
-    for (const [pid, p] of room.participants.entries()) {
-      const isHostParticipant = Boolean(p.isHost || pid === room.hostId);
-      // Nunca remove o anfitrião enquanto a sala estiver ativa!
-      if (!isHostParticipant && !p.socketConnected && now - p.lastSeenAt > PARTICIPANT_PRUNE_TTL_MS) {
-        room.participants.delete(pid);
-        changed = true;
-      } else if (!p.socketConnected && now - p.lastSeenAt > PARTICIPANT_STALE_MS) {
-        if (p.connectionState !== 'reconnecting') {
-          p.connectionState = 'reconnecting';
-          changed = true;
-        }
-      }
+  touchParticipant(room, participant, now = Date.now()) {
+    if (participant.connectionState !== 'connected') {
+      participant.connectionState = 'connected';
+      room.version += 1;
     }
-    if (changed) {
-      this.ensureHostAssigned(room, now);
-    }
-    return changed;
+    participant.lastSeenAt = now;
+    room.lastActivityAt = now;
+  }
+
+  trackConnection(participant, connectionId) {
+    if (!connectionId) return;
+    if (!this.connections.has(participant)) this.connections.set(participant, new Set());
+    this.connections.get(participant).add(connectionId);
   }
 
   ensureHostAssigned(room, now = Date.now()) {
@@ -453,7 +371,6 @@ export class WatchTogetherManager {
       avatar: cleanAvatar,
       isHost: true,
       connectionState: 'connected',
-      socketConnected: false,
       joinedAt: now,
       lastSeenAt: now
     });
@@ -482,9 +399,10 @@ export class WatchTogetherManager {
 
   joinRoom(
     roomId,
-    payload = {}
+    payload = {},
+    connectionId = null
   ) {
-    const { name, avatar, participantId: existingPid, participantToken: existingToken, socketConnected = false } = payload;
+    const { name, avatar, participantId: existingPid, participantToken: existingToken, joinKey } = payload;
     const normId = normalizeWatchTogetherRoomId(roomId);
     if (normId && this.closedRoomTombstones.has(normId)) {
       return {
@@ -495,7 +413,9 @@ export class WatchTogetherManager {
         error: 'Esta sala foi encerrada pelo anfitrião e o convite foi invalidado.'
       };
     }
-    const room = this.ensureRoomOrRehydrate(roomId, payload);
+    const unpruned = this.rooms.get(normId);
+    const priorVersion = unpruned?.version;
+    const room = this.getRoom(normId);
     if (!room) {
       return { ok: false, status: 404, code: 'ROOM_NOT_FOUND', error: 'Sala não encontrada ou expirada.' };
     }
@@ -511,41 +431,35 @@ export class WatchTogetherManager {
     }
 
     const now = Date.now();
-    // Reentrada / Reconexão autenticada do mesmo participante (NUNCA altera o estado PAUSED/PLAYING!)
-    if (existingPid && existingToken && room.participants.has(existingPid)) {
-      const existing = room.participants.get(existingPid);
-      if (!existing.token) existing.token = existingToken;
-      if (existing.token === existingToken) {
-        existing.lastSeenAt = now;
-        existing.connectionState = 'connected';
-        if (socketConnected) existing.socketConnected = true;
-        if (name) existing.name = sanitizeDisplayName(name, existing.name);
-        if (avatar) existing.avatar = sanitizeAvatar(avatar, existing.avatar);
-        room.lastActivityAt = now;
-        return {
-          ok: true,
-          status: 200,
-          reconnected: true,
-          roomId: room.roomId,
-          participantId: existing.participantId,
-          participantToken: existing.token,
-          state: this.serializeRoomState(room, now)
-        };
-      }
+    const key = typeof joinKey === 'string' && /^[a-f0-9]{64}$/.test(joinKey) ? joinKey : null;
+    const existing = existingPid || existingToken
+      ? room.participants.get(existingPid)
+      : key && Array.from(room.participants.values()).find(p => p.joinKey === key);
+
+    if ((existingPid || existingToken) && (!existing?.token || existing.token !== existingToken)) {
+      return { ok: false, status: 403, code: 'INVALID_SESSION', error: 'Sessão de participante inválida ou expirada.' };
     }
 
-    if (room.participants.size >= room.maxParticipants) {
+    const presentCount = Array.from(room.participants.values()).filter(p => p.connectionState !== 'offline').length;
+    const offlineHost = room.participants.get(room.hostId)?.connectionState === 'offline';
+    const reservedHostSlot = offlineHost && existing?.participantId !== room.hostId ? 1 : 0;
+    if ((!existing || existing.connectionState === 'offline') && presentCount + reservedHostSlot >= room.maxParticipants) {
+      return { ok: false, status: 409, code: 'ROOM_FULL', error: `Sala lotada (limite de ${room.maxParticipants} participantes).` };
+    }
+
+    if (existing) {
+      this.touchParticipant(room, existing, now);
+      this.trackConnection(existing, connectionId);
       return {
-        ok: false,
-        status: 409,
-        code: 'ROOM_FULL',
-        error: `Sala lotada (limite de ${room.maxParticipants} participantes).`
+        ok: true, status: 200, reconnected: true, presenceChanged: room.version !== priorVersion,
+        roomId: room.roomId, participantId: existing.participantId, participantToken: existing.token,
+        state: this.serializeRoomState(room, now)
       };
     }
 
     const participantId = `p_${randomAlnum(10)}`;
     const participantToken = randomSecretToken();
-    const cleanName = sanitizeDisplayName(name, `Convidado ${room.participants.size + 1}`);
+    const cleanName = sanitizeDisplayName(name, `Convidado ${presentCount + 1}`);
     const cleanAvatar = sanitizeAvatar(avatar, '🍿');
     const isFirst = room.participants.size === 0;
 
@@ -556,10 +470,12 @@ export class WatchTogetherManager {
       avatar: cleanAvatar,
       isHost: isFirst,
       connectionState: 'connected',
-      socketConnected: Boolean(socketConnected),
+      joinKey: key,
       joinedAt: now,
       lastSeenAt: now
     });
+
+    this.trackConnection(room.participants.get(participantId), connectionId);
 
     if (isFirst) {
       room.hostId = participantId;
@@ -574,6 +490,7 @@ export class WatchTogetherManager {
       ok: true,
       status: 200,
       reconnected: false,
+      presenceChanged: true,
       roomId: room.roomId,
       participantId,
       participantToken,
@@ -585,12 +502,12 @@ export class WatchTogetherManager {
     if (!room || !participantId || !participantToken) return null;
     const p = room.participants.get(participantId);
     if (!p) return null;
-    if (!p.token) {
-      p.token = participantToken;
+    if (!p.token || p.token !== participantToken) return null;
+    if (p.connectionState === 'offline' && participantId !== room.hostId) {
+      const reserved = Array.from(room.participants.values()).filter(member => member.connectionState !== 'offline' || member.participantId === room.hostId).length;
+      if (reserved >= room.maxParticipants) return null;
     }
-    if (p.token !== participantToken) return null;
-    p.lastSeenAt = Date.now();
-    p.connectionState = 'connected';
+    this.touchParticipant(room, p);
     return p;
   }
 
@@ -647,8 +564,8 @@ export class WatchTogetherManager {
     if (normId && this.closedRoomTombstones.has(normId) && !this.rooms.has(normId)) {
       return { ok: false, status: 410, code: 'ROOM_CLOSED', error: 'Esta sala já foi encerrada.' };
     }
-    const queueAction = action.startsWith('queue_') || action === 'playback_next' || action === 'playback_failed';
-    const room = queueAction ? this.rooms.get(normId) : this.ensureRoomOrRehydrate(roomId, payload);
+    const priorVersion = this.rooms.get(normId)?.version;
+    const room = this.getRoom(normId);
     if (!room) {
       return { ok: false, status: 404, code: 'ROOM_NOT_FOUND', error: 'Sala não encontrada.' };
     }
@@ -680,7 +597,7 @@ export class WatchTogetherManager {
     }
 
     const eventId = payload.eventId ? String(payload.eventId).slice(0, 80) : '';
-    if (eventId && (room.seenEventIds.has(eventId) || (action !== 'queue_add' && !this.recordEventId(room, eventId)))) {
+    if (eventId && action !== 'heartbeat' && (room.seenEventIds.has(eventId) || (action !== 'queue_add' && !this.recordEventId(room, eventId)))) {
       return {
         ok: true,
         status: 200,
@@ -750,7 +667,7 @@ export class WatchTogetherManager {
         room.media.durationSec = Number(payload.durationSec);
         room.playback.durationSec = Number(payload.durationSec);
       }
-      return { ok: true, status: 200, heartbeat: true, state: this.serializeRoomState(room, now) };
+      return { ok: true, status: 200, heartbeat: true, presenceChanged: room.version !== priorVersion, state: this.serializeRoomState(room, now) };
     }
 
     // Ações restritas estritamente ao Anfitrião
@@ -837,6 +754,11 @@ export class WatchTogetherManager {
       typeof payload.durationSec === 'number' && Number.isFinite(payload.durationSec) && payload.durationSec > 0
         ? payload.durationSec
         : room.playback.durationSec || 0;
+
+    if ((action === 'play' && room.playback.status === 'playing') ||
+        (action === 'pause' && room.playback.status === 'paused')) {
+      return { ok: true, status: 200, unchanged: true, state: this.serializeRoomState(room, now) };
+    }
 
     if (action === 'play') {
       room.sessionState = SESSION_STATES.PLAYING;
@@ -1198,7 +1120,7 @@ export class WatchTogetherManager {
 
   addChatMessage(roomId, payload = {}) {
     const { participantId, participantToken, text, eventId } = payload;
-    const room = this.ensureRoomOrRehydrate(roomId, payload);
+    const room = this.getRoom(roomId);
     if (!room) return { ok: false, status: 404, code: 'ROOM_NOT_FOUND', error: 'Sala não encontrada.' };
     if (room.closed) return { ok: false, status: 410, code: 'ROOM_CLOSED', error: 'Esta sala foi encerrada.' };
 
@@ -1254,20 +1176,21 @@ export class WatchTogetherManager {
     return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
   }
 
-  markSocketState(roomId, participantId, connected) {
+  disconnectParticipant(roomId, participantId, connectionId) {
     const room = this.getRoom(roomId);
-    if (!room) return null;
-    const p = room.participants.get(participantId);
-    if (!p) return null;
-    p.socketConnected = Boolean(connected);
-    p.connectionState = connected ? 'connected' : 'reconnecting';
-    p.lastSeenAt = Date.now();
+    const participant = room?.participants.get(participantId);
+    const connections = participant && this.connections.get(participant);
+    if (!connections?.delete(connectionId) || connections.size || participant.connectionState !== 'connected' || room.closed) {
+      return null;
+    }
+    participant.connectionState = 'reconnecting';
+    room.version += 1;
     return this.serializeRoomState(room);
   }
 
   serializeRoomState(room, now = Date.now()) {
     const expectedPositionSec = computeExpectedPlaybackPosition(room.playback, now);
-    const participants = Array.from(room.participants.values()).map((p) => ({
+    const participants = Array.from(room.participants.values()).filter(p => p.connectionState !== 'offline').map((p) => ({
       participantId: p.participantId,
       name: p.name,
       avatar: p.avatar,
