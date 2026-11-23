@@ -1182,6 +1182,7 @@
 
     // Cache de títulos obtidos via YouTube oEmbed oficial (nunca inventa títulos!)
     const oembedTitleCache = new Map();
+    const oembedAuthorCache = new Map();
     const oembedInFlight = new Set();
 
     // Estado interno da sessão Watch Together + Máquina de Estados Explícita (Streaming 5.0)
@@ -1418,8 +1419,18 @@
       const list = document.getElementById('wtQueueList');
       if (!list) return;
       const queue = state.queue || [];
-      const key = JSON.stringify([state.roomId, state.queueVersion, state.currentQueueItemId,
-        state.media?.videoId, state.media?.title, state.closed, canCtrl]);
+      const key = JSON.stringify([
+        state.roomId,
+        state.queueVersion,
+        state.currentQueueItemId,
+        state.media?.videoId,
+        state.media?.title,
+        state.media?.author,
+        state.media?.durationSec,
+        state.sessionState,
+        state.closed,
+        canCtrl
+      ]);
       if (key === queueRenderKey) return;
       queueRenderKey = key;
       const count = document.getElementById('wtQueueCountBadge');
@@ -1433,7 +1444,55 @@
         if (control) control.disabled = disabled;
       }
       const summary = document.getElementById('wtQueueNowNextSummary');
-      const titleFor = media => !media ? '—' : media.title === 'Vídeo do YouTube' ? media.videoId : media.title;
+      const participantsById = new Map(
+        Array.isArray(state.participants)
+          ? state.participants.map((p) => [p.participantId, p.name])
+          : []
+      );
+      const isGenericTitle = (t) => !t || t === 'Vídeo do YouTube' || t === 'YouTube';
+      const titleFor = (media) => {
+        if (!media) return '—';
+        if (!isGenericTitle(media.title)) return media.title;
+        if (media.videoId && oembedTitleCache.has(media.videoId)) return oembedTitleCache.get(media.videoId);
+        return media.videoId || 'Vídeo do YouTube';
+      };
+      const thumbFor = (media) => {
+        if (!media) return '';
+        if (typeof media.thumbnailUrl === 'string' && /^https:\/\//.test(media.thumbnailUrl)) return media.thumbnailUrl;
+        if (/^[A-Za-z0-9_-]{11}$/.test(media.videoId || '')) {
+          return `https://i.ytimg.com/vi/${media.videoId}/hqdefault.jpg`;
+        }
+        return '';
+      };
+      const authorFor = (media) => {
+        if (!media) return '';
+        const a = String(media.author || '').trim();
+        if (a && a !== 'Externo' && a !== 'YouTube') return a;
+        if (media.videoId && oembedAuthorCache.has(media.videoId)) return oembedAuthorCache.get(media.videoId);
+        return a && a !== 'Externo' ? a : String(media.providerLabel || '').trim();
+      };
+      const addedByLabel = (addedBy) => {
+        if (!addedBy) return '';
+        if (typeof addedBy === 'object' && addedBy.name) return `por ${String(addedBy.name).trim()}`;
+        const raw = String(addedBy).trim();
+        if (!raw) return '';
+        if (participantsById.has(raw)) return `por ${participantsById.get(raw)}`;
+        if (raw === state.hostId && state.hostName) return `por ${state.hostName}`;
+        if (/^p_[A-Za-z0-9]+$/.test(raw)) return '';
+        return `por ${raw}`;
+      };
+      // Enriquece títulos/canais genéricos de itens da fila via YouTube oEmbed oficial sem bloquear a UI
+      for (const item of queue) {
+        const vid = item?.media?.videoId;
+        if (vid && /^[A-Za-z0-9_-]{11}$/.test(vid) && isGenericTitle(item.media.title) && !oembedTitleCache.has(vid)) {
+          fetchOfficialYoutubeTitle(vid).then((resolvedTitle) => {
+            if (resolvedTitle && roomState) {
+              queueRenderKey = '';
+              renderSharedQueue(roomState, iCanControl() && !roomState.closed);
+            }
+          });
+        }
+      }
       if (summary) {
         summary.replaceChildren();
         for (const line of [`Tocando: ${titleFor(state.media)}`, `Próximo: ${titleFor(queue[0]?.media)}`]) {
@@ -1443,25 +1502,114 @@
         }
       }
       list.replaceChildren();
+
+      // Card de destaque do vídeo em reprodução atual
+      if (state.media && (state.media.videoId || state.media.playlistId)) {
+        const activeRow = document.createElement('div');
+        activeRow.className = 'wt-queue-item active';
+        activeRow.setAttribute('role', 'listitem');
+        activeRow.dataset.queueCurrent = 'true';
+
+        const activeThumbFrame = document.createElement('div');
+        activeThumbFrame.className = 'wt-queue-thumb-wrap';
+        const activeThumbUrl = thumbFor(state.media);
+        if (activeThumbUrl) {
+          const activeThumb = document.createElement('img');
+          activeThumb.className = 'wt-queue-thumb';
+          activeThumb.alt = '';
+          activeThumb.loading = 'lazy';
+          activeThumb.src = activeThumbUrl;
+          activeThumbFrame.append(activeThumb);
+        }
+        const activeBadge = document.createElement('span');
+        activeBadge.className = 'wt-queue-order';
+        activeBadge.textContent = '▶';
+        activeThumbFrame.append(activeBadge);
+        const activeDurSec = Number(state.media.durationSec || state.playback?.durationSec) || 0;
+        if (activeDurSec > 0) {
+          const durEl = document.createElement('span');
+          durEl.className = 'wt-queue-dur';
+          durEl.textContent = formatSec(activeDurSec);
+          activeThumbFrame.append(durEl);
+        }
+
+        const activeMeta = document.createElement('div');
+        activeMeta.className = 'wt-queue-meta';
+        const activeTitle = document.createElement('div');
+        activeTitle.className = 'wt-queue-item-title';
+        activeTitle.textContent = titleFor(state.media);
+        activeTitle.title = activeTitle.textContent;
+        const activeSub = document.createElement('div');
+        activeSub.className = 'wt-queue-item-sub';
+        activeSub.textContent = authorFor(state.media) || 'YouTube';
+        activeSub.title = activeSub.textContent;
+        const activeStatus = document.createElement('span');
+        activeStatus.className = 'wt-queue-status-pill';
+        activeStatus.textContent = state.sessionState === 'ENDED' ? 'Concluído' : 'Tocando agora';
+        activeMeta.append(activeTitle, activeSub, activeStatus);
+
+        const activeSpacer = document.createElement('div');
+        activeSpacer.className = 'wt-queue-actions';
+        activeRow.append(activeThumbFrame, activeMeta, activeSpacer);
+        list.append(activeRow);
+      }
+
       if (!queue.length) {
-        list.textContent = 'Nenhum vídeo na fila.';
+        const emptyHint = document.createElement('div');
+        emptyHint.className = 'wt-playlist-queue-hint';
+        emptyHint.textContent = 'Nenhum próximo vídeo na fila.';
+        list.append(emptyHint);
         return;
       }
+
       for (const [index, item] of queue.entries()) {
+        const isUnavailable = Boolean(item.unavailable || item.status === 'unavailable');
         const row = document.createElement('div');
-        row.className = 'wt-queue-item';
+        row.className = `wt-queue-item${isUnavailable ? ' unavailable' : ''}`;
         row.setAttribute('role', 'listitem');
-        const thumb = document.createElement('img');
-        thumb.className = 'wt-queue-thumb';
-        thumb.alt = '';
-        thumb.loading = 'lazy';
-        if (/^[A-Za-z0-9_-]{11}$/.test(item.media.videoId)) {
-          thumb.src = `https://i.ytimg.com/vi/${item.media.videoId}/hqdefault.jpg`;
+
+        const thumbnailFrame = document.createElement('div');
+        thumbnailFrame.className = 'wt-queue-thumb-wrap';
+        const thumbUrl = thumbFor(item.media);
+        if (thumbUrl) {
+          const thumb = document.createElement('img');
+          thumb.className = 'wt-queue-thumb';
+          thumb.alt = '';
+          thumb.loading = 'lazy';
+          thumb.src = thumbUrl;
+          thumbnailFrame.append(thumb);
         }
-        const title = document.createElement('span');
+        const order = document.createElement('span');
+        order.className = 'wt-queue-order';
+        order.textContent = `#${index + 1}`;
+        thumbnailFrame.append(order);
+        const itemDurSec = Number(item.media?.durationSec) || 0;
+        if (itemDurSec > 0) {
+          const durEl = document.createElement('span');
+          durEl.className = 'wt-queue-dur';
+          durEl.textContent = formatSec(itemDurSec);
+          thumbnailFrame.append(durEl);
+        }
+
+        const meta = document.createElement('div');
+        meta.className = 'wt-queue-meta';
+        const title = document.createElement('div');
         title.className = 'wt-queue-item-title';
         title.textContent = titleFor(item.media);
         title.title = title.textContent;
+        const subParts = [authorFor(item.media), addedByLabel(item.addedBy)].filter(Boolean);
+        const sub = document.createElement('div');
+        sub.className = 'wt-queue-item-sub';
+        sub.textContent = subParts.join(' • ') || 'YouTube';
+        sub.title = sub.textContent;
+        const statusPill = document.createElement('span');
+        statusPill.className = 'wt-queue-status-pill';
+        statusPill.textContent = isUnavailable ? 'Indisponível' : 'Na fila';
+        if (isUnavailable && item.unavailableReason) {
+          statusPill.title = String(item.unavailableReason);
+        }
+        meta.append(title, sub, statusPill);
+
         const actions = document.createElement('div');
         actions.className = 'wt-queue-actions';
         if (canCtrl) {
@@ -1480,13 +1628,7 @@
             actions.append(button);
           }
         }
-        const thumbnailFrame = document.createElement('div');
-        thumbnailFrame.className = 'wt-queue-thumb-wrap';
-        const order = document.createElement('span');
-        order.className = 'wt-queue-order';
-        order.textContent = `#${index + 1}`;
-        thumbnailFrame.append(thumb, order);
-        row.append(thumbnailFrame, title, actions);
+        row.append(thumbnailFrame, meta, actions);
         list.append(row);
       }
     }
@@ -1620,6 +1762,8 @@
         const apiRes = await safeApiJsonRequest(url, { method: 'GET', timeoutMs: 5000 });
         if (apiRes.ok && apiRes.data) {
           const title = String(apiRes.data.title || '').trim().slice(0, 180);
+          const author = String(apiRes.data.author_name || '').trim().slice(0, 120);
+          if (author) oembedAuthorCache.set(videoId, author);
           if (title) {
             oembedTitleCache.set(videoId, title);
             return title;
