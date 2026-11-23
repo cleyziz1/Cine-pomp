@@ -250,7 +250,7 @@
   max-width: 1620px;
   margin: 0 auto;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 356px;
+  grid-template-columns: minmax(0, 1fr) 372px;
   gap: 1.2rem;
   align-items: start;
   animation: wtFadeSlideUp 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -258,8 +258,268 @@
 }
 
 .wt-room-stage.social-collapsed {
-  grid-template-columns: minmax(0, 1fr) 0px;
-  gap: 0;
+  grid-template-columns: minmax(0, 1fr) 372px;
+  gap: 1.2rem;
+}
+
+.wt-side-column {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  min-width: 0;
+}
+
+.wt-queue-panel {
+  background: rgba(16, 16, 24, 0.9);
+  border: 1px solid rgba(229, 169, 60, 0.26);
+  border-radius: 18px;
+  padding: 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+}
+
+.wt-queue-panel.collapsed .wt-queue-body {
+  display: none;
+}
+
+.wt-queue-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.wt-queue-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.wt-queue-title-wrap h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #fff;
+}
+
+.wt-queue-count-badge {
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 0.14rem 0.52rem;
+  border-radius: 999px;
+  background: rgba(229, 169, 60, 0.18);
+  color: #fde68a;
+  border: 1px solid rgba(229, 169, 60, 0.36);
+}
+
+.wt-queue-collapse-btn {
+  padding: 0.22rem 0.55rem;
+  font-size: 0.72rem;
+}
+
+.wt-queue-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.wt-queue-quick-add {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.wt-queue-quick-add input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  padding: 0.45rem 0.65rem;
+  color: #fff;
+  font-size: 0.78rem;
+}
+
+.wt-queue-quick-add input:focus {
+  outline: none;
+  border-color: rgba(229, 169, 60, 0.6);
+}
+
+.wt-queue-import-status {
+  font-size: 0.76rem;
+  color: #fde68a;
+  background: rgba(229, 169, 60, 0.12);
+  border: 1px solid rgba(229, 169, 60, 0.28);
+  border-radius: 10px;
+  padding: 0.42rem 0.65rem;
+}
+
+.wt-queue-import-status.error {
+  color: #fecaca;
+  background: rgba(220, 38, 38, 0.14);
+  border-color: rgba(248, 113, 113, 0.34);
+}
+
+.wt-queue-now-next {
+  font-size: 0.74rem;
+  color: var(--text-secondary, #a1a1aa);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.wt-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.48rem;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 0.15rem;
+}
+
+.wt-queue-item {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr) auto;
+  gap: 0.55rem;
+  align-items: center;
+  padding: 0.48rem;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.wt-queue-item.active {
+  background: rgba(229, 169, 60, 0.13);
+  border-color: rgba(229, 169, 60, 0.48);
+}
+
+.wt-queue-item.played {
+  opacity: 0.62;
+}
+
+.wt-queue-item.unavailable {
+  opacity: 0.55;
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+.wt-queue-thumb-wrap {
+  position: relative;
+  width: 74px;
+  height: 44px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.45);
+  flex-shrink: 0;
+}
+
+.wt-queue-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.wt-queue-order {
+  position: absolute;
+  left: 4px;
+  top: 4px;
+  font-size: 0.65rem;
+  font-weight: 800;
+  padding: 0.05rem 0.32rem;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.78);
+  color: #fff;
+}
+
+.wt-queue-dur {
+  position: absolute;
+  right: 4px;
+  bottom: 3px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  padding: 0.04rem 0.28rem;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.8);
+  color: #e4e4e7;
+}
+
+.wt-queue-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.14rem;
+}
+
+.wt-queue-item-title {
+  font-size: 0.79rem;
+  font-weight: 600;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wt-queue-item-sub {
+  font-size: 0.69rem;
+  color: var(--text-secondary, #a1a1aa);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wt-queue-status-pill {
+  display: inline-block;
+  width: fit-content;
+  font-size: 0.63rem;
+  font-weight: 700;
+  padding: 0.06rem 0.38rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #d4d4d8;
+}
+
+.wt-queue-item.active .wt-queue-status-pill {
+  background: rgba(229, 169, 60, 0.24);
+  color: #fde68a;
+}
+
+.wt-queue-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.wt-queue-actions-row {
+  display: flex;
+  gap: 0.2rem;
+}
+
+.wt-queue-mini-btn {
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e4e4e7;
+  border-radius: 6px;
+  padding: 0.16rem 0.34rem;
+  font-size: 0.68rem;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.wt-queue-mini-btn:hover:not(:disabled) {
+  background: rgba(229, 169, 60, 0.24);
+  border-color: rgba(229, 169, 60, 0.5);
+  color: #fff;
+}
+
+.wt-queue-mini-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .wt-main-stage {
@@ -967,6 +1227,98 @@
     opacity: 1;
     transform: translateY(0);
   }
+}
+
+@keyframes wtQueueItemIn {
+  from {
+    opacity: 0;
+    transform: translateX(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes wtSyncPulseGlow {
+  0% {
+    box-shadow: 0 0 0 0 rgba(229, 169, 60, 0.52);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(229, 169, 60, 0);
+    transform: scale(1.03);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(229, 169, 60, 0);
+    transform: scale(1);
+  }
+}
+
+@keyframes wtActiveGlow {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(229, 169, 60, 0.36), 0 8px 20px rgba(0, 0, 0, 0.28);
+  }
+  50% {
+    box-shadow: 0 0 0 1px rgba(253, 230, 138, 0.55), 0 10px 26px rgba(229, 169, 60, 0.16);
+  }
+}
+
+.wt-queue-item {
+  animation: wtQueueItemIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, background 0.2s ease, box-shadow 0.22s ease;
+}
+
+.wt-queue-item:hover {
+  transform: translateY(-1px);
+  border-color: rgba(229, 169, 60, 0.36);
+}
+
+.wt-queue-item.active {
+  animation: wtQueueItemIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) both, wtActiveGlow 3.6s ease-in-out infinite;
+}
+
+.wt-queue-thumb {
+  opacity: 0;
+  transition: opacity 0.28s ease, transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wt-queue-thumb.loaded {
+  opacity: 1;
+}
+
+.wt-queue-item:hover .wt-queue-thumb.loaded {
+  transform: scale(1.04);
+}
+
+.wt-ctrl-btn,
+.wt-queue-mini-btn {
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.wt-ctrl-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.wt-ctrl-btn:active:not(:disabled),
+.wt-queue-mini-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.wt-sync-pill.sync-pulse {
+  animation: wtSyncPulseGlow 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wt-queue-import-status:not(.hidden) {
+  animation: wtFadeSlideUp 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.wt-player-shell {
+  transition: box-shadow 0.3s ease, border-color 0.3s ease;
+}
+
+.wt-player-shell.wt-media-transition {
+  box-shadow: 0 0 0 2px rgba(229, 169, 60, 0.45), 0 20px 48px rgba(0, 0, 0, 0.65);
 }
 
 @media (max-width: 1120px) {
