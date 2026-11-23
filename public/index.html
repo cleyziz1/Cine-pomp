@@ -1078,7 +1078,7 @@
                 👑 Só anfitrião
               </button>
               <button type="button" id="wtChangeVideoToggleBtn" class="wt-ctrl-btn">
-                🎬 Trocar vídeo
+                ➕ Adicionar / Trocar
               </button>
               <button type="button" id="wtLeaveRoomBtn" class="wt-ctrl-btn">
                 Sair
@@ -1093,16 +1093,18 @@
             <input
               type="url"
               id="wtChangeVideoInput"
-              placeholder="Cole o novo link de vídeo ou playlist (YouTube, Vimeo, Dailymotion ou .mp4/.m3u8)..."
-              aria-label="Novo link de vídeo ou playlist"
+              placeholder="Cole o link do YouTube para a fila ou use Reproduzir agora"
+              aria-label="Link de vídeo ou playlist"
               autocomplete="off"
             />
-            <button type="submit" class="wt-ctrl-btn primary">Carregar na sala</button>
+            <button type="submit" id="wtAddToQueueBtn" class="wt-ctrl-btn primary">➕ Adicionar à fila</button>
+            <button type="button" id="wtPlayNowBtn" class="wt-ctrl-btn">▶ Reproduzir agora</button>
           </form>
+          <div id="wtQueueImportStatus" class="wt-queue-import-status hidden" role="status" aria-live="polite"></div>
           <div id="wtChangeVideoError" class="wt-change-video-error hidden" role="alert"></div>
         </div>
 
-        <!-- PAINEL DE PLAYLIST INTELIGENTE (EXIBIDO AUTOMATICAMENTE QUANDO O CONTEÚDO É PLAYLIST) -->
+        <!-- PAINEL DE PLAYLIST LEGADO (MANTIDO PARA COMPATIBILIDADE DE METADADOS) -->
         <section id="wtPlaylistPanel" class="wt-playlist-panel hidden" aria-label="Sequência da Playlist">
           <div class="wt-playlist-header">
             <div class="wt-playlist-title-group">
@@ -1135,8 +1137,37 @@
         </section>
       </div>
 
-      <!-- PAINEL SOCIAL RECOLHÍVEL -->
-      <aside id="wtSocialPanel" class="wt-social-panel" aria-label="Participantes e Chat da Sessão">
+      <!-- COLUNA LATERAL: FILA DE REPRODUÇÃO + PARTICIPANTES E CHAT -->
+      <div id="wtSideColumn" class="wt-side-column">
+        <section id="wtQueuePanel" class="wt-queue-panel" aria-label="Fila de reprodução">
+          <div class="wt-queue-header">
+            <div class="wt-queue-title-wrap">
+              <h3>📑 Fila de reprodução</h3>
+              <span id="wtQueueCountBadge" class="wt-queue-count-badge">0</span>
+            </div>
+            <button type="button" id="wtToggleQueueCollapseBtn" class="wt-ctrl-btn wt-queue-collapse-btn" aria-expanded="true" aria-controls="wtQueueBody">
+              Recolher
+            </button>
+          </div>
+          <div id="wtQueueBody" class="wt-queue-body">
+            <form id="wtQueueQuickAddForm" class="wt-queue-quick-add">
+              <input
+                type="url"
+                id="wtQueueQuickInput"
+                placeholder="Adicionar vídeo ou playlist à fila..."
+                aria-label="Adicionar vídeo ou playlist à fila"
+                autocomplete="off"
+              />
+              <button type="submit" id="wtQueueQuickAddBtn" class="wt-ctrl-btn primary" aria-label="Adicionar à fila" title="Adicionar à fila sem interromper">➕</button>
+            </form>
+            <div id="wtQueueQuickStatus" class="wt-queue-import-status hidden" role="status" aria-live="polite"></div>
+            <div id="wtQueueNowNextSummary" class="wt-queue-now-next"></div>
+            <div id="wtQueueList" class="wt-queue-list" role="list"></div>
+          </div>
+        </section>
+
+        <!-- PAINEL SOCIAL RECOLHÍVEL -->
+        <aside id="wtSocialPanel" class="wt-social-panel" aria-label="Participantes e Chat da Sessão">
         <div class="wt-social-header">
           <h3>
             👥 Sala
@@ -1178,10 +1209,11 @@
           <button type="submit" class="wt-ctrl-btn primary" style="padding:0.42rem 0.85rem;">Enviar</button>
         </form>
       </aside>
+      </div>
     </div>
   </section>
 
-  <script src="/watch-together.js?v=6.1.0"></script>
+  <script src="/watch-together.js?v=6.2.0"></script>
   <script src="/app.js?v=6.1.0"></script>
 </body>
 </html>
