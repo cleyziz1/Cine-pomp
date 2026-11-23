@@ -1,0 +1,17 @@
+# Changelog — Front-end Cine Pompeia (Antigravity)
+
+## 2026-11-23 — Bloco 1: Auditoria e Handoff de Back-end
+- **O que mudou**: Criados `docs/BACKEND_HANDOFF.md`, `docs/FRONTEND_REQUESTS.md` e `docs/DECISIONS.md`.
+- **Auditoria do baseline**: Front-end legado em `public/` soma **564.04 KB** (HTML+JS+CSS sem minificação ou code-splitting: `app.js` 236.55 KB, `watch-together.js` 148.36 KB, 5 CSS 114.79 KB, `index.html` 63.53 KB).
+- **Próximo passo**: Configurar React + Vite + Framer Motion + `hls.js` com code-splitting por rota e construir `<Poster>`, `<AudioTrackSelector>`, `<ChunkedUploadModal>` e `<SyncStatusBar>`.
+
+## 2026-11-23 — Bloco 2: Migração React + Vite + Motion, Poster, Áudio/HLS, Upload em Partes e Sync UI
+- **O que mudou**:
+  - Configurado Vite 8 (`vite.config.mjs`) compilando `src/frontend/` para `public/dist/` com code-splitting por rota (`React.lazy` + `Suspense`) e `manualChunks` (`vendor-react`, `vendor-motion`, `vendor-hls`, `vendor-icons`).
+  - Criados `<Poster>` (lazy, TMDB `srcSet`/`sizes`, skeleton 2:3 com 0 CLS, retry único + fallback), `<AudioTrackSelector>` (auto-seleção `pt-BR`, aviso explícito sem `pt-BR`, `hls.js` lazy, detecção de erro de decodificação/mudo), `<ChunkedUploadModal>` (envio em partes 5 MB com progresso por parte, pausar/retomar, tentar falhas + `inspectMediaFileTracks` binário MP4/MKV sem WASM) e `<SyncStatusBar>` (conectados, atraso em ms, ressincronizar, transição suave Filme ↔ YouTube).
+  - Adicionada atribuição oficial do TMDB no rodapé e rota `/v2` em `vercel.json` mantendo `outputDirectory: "public"` intacto.
+- **Antes / Depois do bundle**:
+  - **Antes (legado `public/`)**: `564.04 kB` (JS+CSS+HTML sem minificação nem code-splitting).
+  - **Depois (React + Vite em `public/dist/`)**: carga inicial de **~126.9 kB gzip** (`index.js` 2.32 kB, `index.css` 2.02 kB, `PortalPage` 1.16 kB, `vendor-react` 65.72 kB, `vendor-motion` 48.55 kB, `vendor-icons` 6.17 kB); chunks sob demanda (`CatalogPage` 1.82 kB, `WatchTogetherPage` 3.55 kB, `ChunkedUploadModal` 3.53 kB, `vendor-hls` 180.32 kB carregado apenas em streams `.m3u8`).
+- **Validação**: `npm run build:vercel`, `npm run lint` e `npm test` — **67/67 testes passando**.
+- **Pendências do Codex**: Implementação das rotas `/api/uploads/*` e `audioTracks` estruturado conforme `docs/FRONTEND_REQUESTS.md`.

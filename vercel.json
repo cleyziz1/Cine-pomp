@@ -1,7 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "buildCommand": "node scripts/prepare-vercel.js",
+  "installCommand": "npm install --include=dev",
+  "buildCommand": "npm run build:vercel",
   "outputDirectory": "public",
   "cleanUrls": false,
   "rewrites": [
@@ -28,6 +29,14 @@
     {
       "source": "/assistir-junto/:path*",
       "destination": "/index.html"
+    },
+    {
+      "source": "/v2",
+      "destination": "/dist/index.html"
+    },
+    {
+      "source": "/v2/:path*",
+      "destination": "/dist/index.html"
     }
   ],
   "headers": [
