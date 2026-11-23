@@ -392,6 +392,7 @@ export class WatchTogetherManager {
     media,
     maxParticipants,
     controlMode = 'host_only',
+    clientSessionId = '',
     clientIp = 'unknown'
   }) {
     this.cleanupIdleRooms();
@@ -449,6 +450,7 @@ export class WatchTogetherManager {
     room.participants.set(participantId, {
       participantId,
       token: participantToken,
+      clientSessionId: String(clientSessionId || '').trim().slice(0, 80),
       name: cleanHostName,
       avatar: cleanAvatar,
       isHost: true,
@@ -484,7 +486,15 @@ export class WatchTogetherManager {
     roomId,
     payload = {}
   ) {
-    const { name, avatar, participantId: existingPid, participantToken: existingToken, socketConnected = false } = payload;
+    const {
+      name,
+      avatar,
+      participantId: existingPid,
+      participantToken: existingToken,
+      clientSessionId: rawClientSessionId,
+      socketConnected = false
+    } = payload;
+    const clientSessionId = String(rawClientSessionId || '').trim().slice(0, 80);
     const normId = normalizeWatchTogetherRoomId(roomId);
     if (normId && this.closedRoomTombstones.has(normId)) {
       return {
@@ -511,6 +521,7 @@ export class WatchTogetherManager {
     }
 
     const now = Date.now();
+    this.pruneStaleParticipants(room, now);
     // Reentrada / Reconexão autenticada do mesmo participante (NUNCA altera o estado PAUSED/PLAYING!)
     if (existingPid && existingToken && room.participants.has(existingPid)) {
       const existing = room.participants.get(existingPid);
@@ -519,6 +530,7 @@ export class WatchTogetherManager {
         existing.lastSeenAt = now;
         existing.connectionState = 'connected';
         if (socketConnected) existing.socketConnected = true;
+        if (clientSessionId && !existing.clientSessionId) existing.clientSessionId = clientSessionId;
         if (name) existing.name = sanitizeDisplayName(name, existing.name);
         if (avatar) existing.avatar = sanitizeAvatar(avatar, existing.avatar);
         room.lastActivityAt = now;
@@ -531,6 +543,29 @@ export class WatchTogetherManager {
           participantToken: existing.token,
           state: this.serializeRoomState(room, now)
         };
+      }
+    }
+
+    // Reconciliação por clientSessionId estável do navegador (evita duplicação em refresh/nova aba)
+    if (clientSessionId) {
+      for (const existing of room.participants.values()) {
+        if (existing.clientSessionId && existing.clientSessionId === clientSessionId) {
+          existing.lastSeenAt = now;
+          existing.connectionState = 'connected';
+          if (socketConnected) existing.socketConnected = true;
+          if (name) existing.name = sanitizeDisplayName(name, existing.name);
+          if (avatar) existing.avatar = sanitizeAvatar(avatar, existing.avatar);
+          room.lastActivityAt = now;
+          return {
+            ok: true,
+            status: 200,
+            reconnected: true,
+            roomId: room.roomId,
+            participantId: existing.participantId,
+            participantToken: existing.token,
+            state: this.serializeRoomState(room, now)
+          };
+        }
       }
     }
 
@@ -552,6 +587,7 @@ export class WatchTogetherManager {
     room.participants.set(participantId, {
       participantId,
       token: participantToken,
+      clientSessionId: clientSessionId || '',
       name: cleanName,
       avatar: cleanAvatar,
       isHost: isFirst,
@@ -1266,6 +1302,7 @@ export class WatchTogetherManager {
   }
 
   serializeRoomState(room, now = Date.now()) {
+    this.pruneStaleParticipants(room, now);
     const expectedPositionSec = computeExpectedPlaybackPosition(room.playback, now);
     const participants = Array.from(room.participants.values()).map((p) => ({
       participantId: p.participantId,

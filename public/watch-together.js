@@ -249,30 +249,57 @@
     return { name: name.trim(), avatar };
   }
 
-  function saveWtSession(roomId, participantId, participantToken, name) {
+  function getOrCreateClientSessionId() {
+    const key = 'cine_pompeia_wt_client_session_id';
     try {
-      sessionStorage.setItem(
-        WT_STORAGE_KEY,
-        JSON.stringify({ roomId, participantId, participantToken, name, savedAt: Date.now() })
-      );
+      let existing = localStorage.getItem(key);
+      if (existing && /^[A-Za-z0-9_-]{8,64}$/.test(existing)) return existing;
+      existing = `cs_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      localStorage.setItem(key, existing);
+      return existing;
+    } catch (_) {
+      return `cs_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    }
+  }
+
+  function saveWtSession(roomId, participantId, participantToken, name) {
+    const payload = JSON.stringify({ roomId, participantId, participantToken, name, savedAt: Date.now() });
+    try {
+      sessionStorage.setItem(WT_STORAGE_KEY, payload);
+    } catch (_) {}
+    try {
+      if (roomId) localStorage.setItem(`${WT_STORAGE_KEY}:${roomId}`, payload);
     } catch (_) {}
   }
 
   function loadWtSession(roomId) {
-    try {
-      const raw = sessionStorage.getItem(WT_STORAGE_KEY);
+    const tryParse = (raw) => {
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (parsed && parsed.roomId === roomId && parsed.participantId && parsed.participantToken) {
         return parsed;
       }
+      return null;
+    };
+    try {
+      const fromSession = tryParse(sessionStorage.getItem(WT_STORAGE_KEY));
+      if (fromSession) return fromSession;
+    } catch (_) {}
+    try {
+      if (roomId) {
+        const fromLocal = tryParse(localStorage.getItem(`${WT_STORAGE_KEY}:${roomId}`));
+        if (fromLocal) return fromLocal;
+      }
     } catch (_) {}
     return null;
   }
 
-  function clearWtSession() {
+  function clearWtSession(roomId) {
     try {
       sessionStorage.removeItem(WT_STORAGE_KEY);
+    } catch (_) {}
+    try {
+      if (roomId) localStorage.removeItem(`${WT_STORAGE_KEY}:${roomId}`);
     } catch (_) {}
   }
 
@@ -443,6 +470,14 @@
           onReady: () => {
             if (this.destroyed) return;
             this.ready = true;
+            try {
+              const iframe = typeof this.player.getIframe === 'function' ? this.player.getIframe() : null;
+              if (iframe) {
+                iframe.setAttribute('allow', 'autoplay; fullscreen; picture-in-picture; encrypted-media');
+                iframe.setAttribute('allowfullscreen', 'true');
+                iframe.allowFullscreen = true;
+              }
+            } catch (_) {}
             if (this.isPlaylistMode && this.player) {
               try {
                 if (typeof this.player.setLoop === 'function') {
@@ -706,6 +741,24 @@
 
     unmute() {
       this._runWhenReady(() => this.player.unMute());
+    }
+
+    getVolume() {
+      if (!this.ready || !this.player || typeof this.player.getVolume !== 'function') return null;
+      try {
+        const v = Number(this.player.getVolume());
+        return Number.isFinite(v) && v >= 0 && v <= 100 ? v : null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    setVolume(vol) {
+      const clamped = Math.max(0, Math.min(100, Number(vol)));
+      if (!Number.isFinite(clamped)) return;
+      this._runWhenReady(() => {
+        if (typeof this.player.setVolume === 'function') this.player.setVolume(clamped);
+      });
     }
 
     isMuted() {
@@ -1137,9 +1190,17 @@
     const toggleSocialBtn = document.getElementById('wtToggleSocialBtn');
     const closeSocialBtn = document.getElementById('wtCloseSocialBtn');
 
+    const playerShell = document.getElementById('wtPlayerShell');
     const ambientBackdrop = document.getElementById('wtAmbientBackdrop');
     const playerMount = document.getElementById('wtPlayerMount');
+    const eventToastsEl = document.getElementById('wtEventToasts');
+    const playerLoadingOverlay = document.getElementById('wtPlayerLoadingOverlay');
+    const playerLoadingText = document.getElementById('wtPlayerLoadingText');
+    const playerRecoveryActions = document.getElementById('wtPlayerRecoveryActions');
+    const playerRecoverPlayBtn = document.getElementById('wtPlayerRecoverPlayBtn');
+    const playerReloadBtn = document.getElementById('wtPlayerReloadBtn');
     const unmuteSyncBtn = document.getElementById('wtUnmuteSyncBtn');
+    const fullscreenBtn = document.getElementById('wtFullscreenBtn');
     const playerErrorOverlay = document.getElementById('wtPlayerErrorOverlay');
     const playerErrorTitle = document.getElementById('wtPlayerErrorTitle');
     const playerErrorDesc = document.getElementById('wtPlayerErrorDesc');
@@ -1213,6 +1274,119 @@
     let pendingInviteRoomId = '';
     let autoplayCheckTimer = null;
     let lastRenderedMsgCount = 0;
+    let mediaLoadSeq = 0;
+    let playerRecoveryTimer = null;
+    let savedPlayerVolume = null;
+    let savedPlayerMuted = false;
+    let initializedSystemMessages = false;
+    const seenSystemMsgIds = new Set();
+    const activeToasts = new Map();
+    const clientSessionId = getOrCreateClientSessionId();
+    if (!Array.isArray(window.__wtSystemEventLog)) window.__wtSystemEventLog = [];
+
+    function pushTechnicalEventLog(text) {
+      window.__wtSystemEventLog.push({ ts: Date.now(), text: String(text || '') });
+      if (window.__wtSystemEventLog.length > 50) {
+        window.__wtSystemEventLog.splice(0, window.__wtSystemEventLog.length - 50);
+      }
+    }
+
+    function showOperationalToast(rawText, { durationMs = 4000 } = {}) {
+      const text = String(rawText || '').trim();
+      if (!text) return;
+      pushTechnicalEventLog(text);
+      if (!eventToastsEl) return;
+
+      const key = text.toLowerCase();
+      if (activeToasts.has(key)) {
+        const existing = activeToasts.get(key);
+        existing.count += 1;
+        let badge = existing.el.querySelector('.wt-event-toast-count');
+        if (!badge) {
+          badge = document.createElement('span');
+          badge.className = 'wt-event-toast-count';
+          existing.el.appendChild(badge);
+        }
+        badge.textContent = `×${existing.count}`;
+        clearTimeout(existing.timer);
+        existing.timer = setTimeout(() => dismissToast(key), durationMs);
+        return;
+      }
+
+      // Limite de 3 notificações simultâneas
+      if (activeToasts.size >= 3) {
+        const oldestKey = activeToasts.keys().next().value;
+        if (oldestKey) dismissToast(oldestKey, true);
+      }
+
+      const toastEl = document.createElement('div');
+      toastEl.className = 'wt-event-toast';
+      const label = document.createElement('span');
+      label.textContent = text;
+      toastEl.appendChild(label);
+      eventToastsEl.appendChild(toastEl);
+
+      requestAnimationFrame(() => toastEl.classList.add('visible'));
+      const timer = setTimeout(() => dismissToast(key), durationMs);
+      activeToasts.set(key, { el: toastEl, count: 1, timer });
+    }
+
+    function dismissToast(key, immediate = false) {
+      const entry = activeToasts.get(key);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      activeToasts.delete(key);
+      if (immediate) {
+        entry.el.remove();
+        return;
+      }
+      entry.el.classList.remove('visible');
+      entry.el.classList.add('leaving');
+      setTimeout(() => {
+        try {
+          entry.el.remove();
+        } catch (_) {}
+      }, 340);
+    }
+
+    function clearPlayerRecoveryTimeout() {
+      if (playerRecoveryTimer) {
+        clearTimeout(playerRecoveryTimer);
+        playerRecoveryTimer = null;
+      }
+    }
+
+    function showPlayerLoading(visible, message = 'Carregando vídeo...', showRecovery = false) {
+      if (!playerLoadingOverlay) return;
+      if (!visible) {
+        clearPlayerRecoveryTimeout();
+        playerLoadingOverlay.classList.add('hidden');
+        if (playerRecoveryActions) playerRecoveryActions.classList.add('hidden');
+        return;
+      }
+      if (playerLoadingText) playerLoadingText.textContent = message;
+      playerLoadingOverlay.classList.remove('hidden');
+      if (playerRecoveryActions) {
+        playerRecoveryActions.classList.toggle('hidden', !showRecovery);
+      }
+    }
+
+    function armPlayerRecoveryTimeout(loadId) {
+      clearPlayerRecoveryTimeout();
+      playerRecoveryTimer = setTimeout(() => {
+        if (loadId !== mediaLoadSeq || roomClosedPermanently) return;
+        const st = adapter && adapter.ready ? adapter.getPlaybackState() : 'unstarted';
+        if (st === 'playing' || st === 'paused' || st === 'cued') {
+          showPlayerLoading(false);
+          return;
+        }
+        showPlayerLoading(
+          true,
+          'O player demorou para responder. Clique abaixo para iniciar ou recuperar sem recarregar a página.',
+          true
+        );
+      }, 6000);
+    }
 
     function clearPauseReinforceTimers() {
       while (pauseReinforceTimers.length > 0) {
@@ -1698,18 +1872,29 @@
 
       renderPlaylistUi(state, canCtrl, syncSupported);
 
+      const rawParticipants = Array.isArray(state.participants) ? state.participants : [];
+      const uniqueParticipantsMap = new Map();
+      for (const p of rawParticipants) {
+        if (!p || !p.participantId) continue;
+        const prev = uniqueParticipantsMap.get(p.participantId);
+        if (!prev || (prev.connectionState === 'reconnecting' && p.connectionState === 'connected')) {
+          uniqueParticipantsMap.set(p.participantId, p);
+        }
+      }
+      const uniqueParticipants = Array.from(uniqueParticipantsMap.values());
+
       if (participantsCountEl) {
-        participantsCountEl.textContent = `${state.participantCount || 0}/${state.maxParticipants || 12}`;
+        participantsCountEl.textContent = `${uniqueParticipants.length}/${state.maxParticipants || 12}`;
       }
 
-      if (participantsListEl && Array.isArray(state.participants)) {
-        participantsListEl.innerHTML = state.participants
+      if (participantsListEl) {
+        participantsListEl.innerHTML = uniqueParticipants
           .map((p) => {
             const isMe = p.participantId === myParticipantId;
             const hostTag = p.isHost ? '<span class="wt-host-badge">👑 Anfitrião</span>' : '';
             const dotClass = p.connectionState === 'reconnecting' ? 'wt-conn-dot reconnecting' : 'wt-conn-dot';
             return `
-              <div class="wt-participant-item">
+              <div class="wt-participant-item" data-participant-id="${escapeHtml(p.participantId)}">
                 <div class="wt-participant-left">
                   <span>${escapeHtml(p.avatar || '🍿')}</span>
                   <span class="wt-participant-name">${escapeHtml(p.name)}${isMe ? ' (você)' : ''}</span>
@@ -1723,29 +1908,47 @@
       }
 
       if (chatFeedEl && Array.isArray(state.messages)) {
-        const shouldScroll =
-          state.messages.length !== lastRenderedMsgCount ||
-          chatFeedEl.scrollHeight - chatFeedEl.scrollTop - chatFeedEl.clientHeight < 60;
-        lastRenderedMsgCount = state.messages.length;
-        chatFeedEl.innerHTML = state.messages
-          .map((m) => {
-            if (m.type === 'system') {
-              return `<div class="wt-msg system">${escapeHtml(m.text)}</div>`;
+        const userMessages = [];
+        for (const m of state.messages) {
+          if (!m) continue;
+          if (m.type === 'system') {
+            const msgKey = m.id || `${m.ts || 0}:${m.text || ''}`;
+            if (!seenSystemMsgIds.has(msgKey)) {
+              seenSystemMsgIds.add(msgKey);
+              if (initializedSystemMessages && m.text) {
+                showOperationalToast(m.text);
+              }
             }
-            const t = m.ts
-              ? new Date(m.ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-              : '';
-            return `
-              <div class="wt-msg">
-                <div class="wt-msg-head">
-                  <span class="wt-msg-author">${escapeHtml(m.avatar || '🍿')} ${escapeHtml(m.author)}${m.isHost ? ' 👑' : ''}</span>
-                  <span class="wt-msg-time">${escapeHtml(t)}</span>
+          } else {
+            userMessages.push(m);
+          }
+        }
+        initializedSystemMessages = true;
+
+        const shouldScroll =
+          userMessages.length !== lastRenderedMsgCount ||
+          chatFeedEl.scrollHeight - chatFeedEl.scrollTop - chatFeedEl.clientHeight < 60;
+        lastRenderedMsgCount = userMessages.length;
+        if (userMessages.length === 0) {
+          chatFeedEl.innerHTML = '<div class="wt-chat-empty-hint">Envie uma mensagem para conversar com a sala.</div>';
+        } else {
+          chatFeedEl.innerHTML = userMessages
+            .map((m) => {
+              const t = m.ts
+                ? new Date(m.ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+                : '';
+              return `
+                <div class="wt-msg">
+                  <div class="wt-msg-head">
+                    <span class="wt-msg-author">${escapeHtml(m.avatar || '🍿')} ${escapeHtml(m.author)}${m.isHost ? ' 👑' : ''}</span>
+                    <span class="wt-msg-time">${escapeHtml(t)}</span>
+                  </div>
+                  <div>${escapeHtml(m.text)}</div>
                 </div>
-                <div>${escapeHtml(m.text)}</div>
-              </div>
-            `;
-          })
-          .join('');
+              `;
+            })
+            .join('');
+        }
         if (shouldScroll) {
           chatFeedEl.scrollTop = chatFeedEl.scrollHeight;
         }
@@ -2099,9 +2302,23 @@
       const expectedSec = computeServerExpectedSec(state.playback);
 
       if (mediaChanged && state.media) {
+        const loadId = ++mediaLoadSeq;
         showPlayerError(null);
         if (unmuteSyncBtn) unmuteSyncBtn.classList.add('hidden');
         setRemoteGuard(2200);
+        showPlayerLoading(true, 'Carregando vídeo...');
+        armPlayerRecoveryTimeout(loadId);
+
+        // Preserva volume e preferência de mudo antes de trocar ou remontar o player
+        if (adapter && adapter.ready) {
+          if (typeof adapter.getVolume === 'function') {
+            const vol = adapter.getVolume();
+            if (vol !== null) savedPlayerVolume = vol;
+          }
+          if (typeof adapter.isMuted === 'function') {
+            savedPlayerMuted = Boolean(adapter.isMuted());
+          }
+        }
 
         // Fast-path para troca repetida de vídeos individuais do mesmo provedor YouTube sem recriar o iframe
         if (
@@ -2123,8 +2340,12 @@
               startSeconds: expectedSec,
               autoplay: shouldPlay
             });
-            if (!shouldPlay) {
+            if (loadId !== mediaLoadSeq) return;
+            if (shouldPlay) {
+              attemptSynchronizedPlay();
+            } else {
               schedulePauseEnforcement(2600);
+              showPlayerLoading(false);
             }
             updateDebugSnapshot();
             return;
@@ -2133,11 +2354,20 @@
           }
         }
 
+        if (loadId !== mediaLoadSeq) return;
         destroyAdapter();
         sessionState = 'INITIALIZING';
         try {
           adapter = createProviderAdapter(state.media.provider, playerMount, {
             onReady: () => {
+              if (loadId !== mediaLoadSeq) return;
+              showPlayerLoading(false);
+              if (savedPlayerVolume !== null && typeof adapter.setVolume === 'function') {
+                adapter.setVolume(savedPlayerVolume);
+              }
+              if (savedPlayerMuted && typeof adapter.mute === 'function') {
+                adapter.mute();
+              }
               if (roomClosedPermanently || (roomState && roomState.closed)) {
                 if (adapter) adapter.pause();
                 return;
@@ -2370,6 +2600,10 @@
         return;
       }
       if (adapter && adapter.capabilities && adapter.capabilities.sync === false) return;
+
+      if (nextState === 'playing' || nextState === 'paused' || nextState === 'cued') {
+        showPlayerLoading(false);
+      }
 
       if (nextState === 'playing' && unmuteSyncBtn && adapter && !adapter.isMuted()) {
         unmuteSyncBtn.classList.add('hidden');
@@ -2721,6 +2955,23 @@
     }
 
     function connectRealtimeTransport(roomId, name, avatar) {
+      if (wtSocket) {
+        try {
+          wtSocket.removeAllListeners?.();
+          wtSocket.disconnect();
+        } catch (_) {}
+        wtSocket = null;
+      }
+      if (wtWebSocket) {
+        try {
+          wtWebSocket.onopen = null;
+          wtWebSocket.onmessage = null;
+          wtWebSocket.onclose = null;
+          wtWebSocket.onerror = null;
+          wtWebSocket.close();
+        } catch (_) {}
+        wtWebSocket = null;
+      }
       const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
 
       // Transporte 1: Socket.IO dedicado (/watch-together) no Localhost
@@ -2748,7 +2999,8 @@
               name,
               avatar,
               participantId: myParticipantId,
-              participantToken: myParticipantToken
+              participantToken: myParticipantToken,
+              clientSessionId
             },
             (res) => {
               if (res && res.ok) {
@@ -2883,7 +3135,8 @@
             name: displayName,
             avatar: displayAvatar,
             participantId: myParticipantId,
-            participantToken: myParticipantToken
+            participantToken: myParticipantToken,
+            clientSessionId
           })
         });
         if (!apiRes.ok || !apiRes.data || !apiRes.data.ok) {
@@ -2923,7 +3176,11 @@
       roomState = null;
       lastAppliedVersion = 0;
       lastRenderedMsgCount = 0;
-      clearWtSession();
+      initializedSystemMessages = false;
+      seenSystemMsgIds.clear();
+      clearPlayerRecoveryTimeout();
+      showPlayerLoading(false);
+      clearWtSession(leavingId);
       showPlayerError(null);
       if (changeVideoBar) changeVideoBar.classList.add('hidden');
 
@@ -3101,6 +3358,53 @@
         const dur = adapter ? adapter.getDuration() : 0;
         const next = dur > 0 ? Math.min(dur, cur + 10) : cur + 10;
         sendRoomCommand('seek', { currentTime: next, durationSec: dur });
+      });
+    }
+
+    if (playerRecoverPlayBtn) {
+      playerRecoverPlayBtn.addEventListener('click', () => {
+        showPlayerLoading(false);
+        if (adapter && adapter.ready) {
+          if (typeof adapter.unmute === 'function' && !savedPlayerMuted) adapter.unmute();
+          if (roomState && roomState.playback) {
+            const target = computeServerExpectedSec(roomState.playback);
+            if (target > 1) adapter.seek(target);
+            if (roomState.playback.status === 'playing') adapter.play();
+          }
+        }
+      });
+    }
+
+    if (playerReloadBtn) {
+      playerReloadBtn.addEventListener('click', async () => {
+        if (!roomState || !roomState.media) return;
+        showPlayerLoading(true, 'Recarregando player...');
+        destroyAdapter();
+        await applyAuthoritativeRoomState(roomState, { forceApply: true });
+      });
+    }
+
+    if (fullscreenBtn && playerShell) {
+      const updateFsLabel = () => {
+        const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+        fullscreenBtn.textContent = isFs ? '🗗 Sair da tela cheia' : '⛶ Tela cheia';
+      };
+      document.addEventListener('fullscreenchange', updateFsLabel);
+      document.addEventListener('webkitfullscreenchange', updateFsLabel);
+      fullscreenBtn.addEventListener('click', async () => {
+        try {
+          const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+          if (isFs) {
+            if (document.exitFullscreen) await document.exitFullscreen();
+            else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+          } else {
+            if (playerShell.requestFullscreen) await playerShell.requestFullscreen();
+            else if (playerShell.webkitRequestFullscreen) playerShell.webkitRequestFullscreen();
+            else showOperationalToast('Tela cheia não suportada neste navegador.');
+          }
+        } catch (_) {
+          showOperationalToast('Tela cheia bloqueada pelo navegador. Use o botão do próprio player.');
+        }
       });
     }
 
