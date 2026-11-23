@@ -1232,6 +1232,7 @@
     const playerReloadBtn = document.getElementById('wtPlayerReloadBtn');
     const unmuteSyncBtn = document.getElementById('wtUnmuteSyncBtn');
     const fullscreenBtn = document.getElementById('wtFullscreenBtn');
+    const fsExitBtn = document.getElementById('wtFsExitBtn');
     const playerErrorOverlay = document.getElementById('wtPlayerErrorOverlay');
     const playerErrorTitle = document.getElementById('wtPlayerErrorTitle');
     const playerErrorDesc = document.getElementById('wtPlayerErrorDesc');
@@ -1408,20 +1409,22 @@
       }
     }
 
+    function setPlayerUiState(nextUiState) {
+      if (playerShell) playerShell.dataset.playerUiState = nextUiState;
+    }
+
     function armPlayerRecoveryTimeout(loadId) {
       clearPlayerRecoveryTimeout();
       playerRecoveryTimer = setTimeout(() => {
         if (loadId !== mediaRevision || roomClosedPermanently) return;
-        const st = adapter && adapter.ready ? adapter.getPlaybackState() : 'unstarted';
-        if (!youtubeTransition && (st === 'playing' || st === 'paused' || st === 'cued')) {
+        const status = adapter?.ready ? adapter.getPlaybackState() : 'unstarted';
+        if (!youtubeTransition && ['playing', 'paused', 'cued'].includes(status)) {
+          setPlayerUiState(status === 'cued' ? 'ready' : status);
           showPlayerLoading(false);
           return;
         }
-        showPlayerLoading(
-          true,
-          'O player demorou para responder. Clique abaixo para iniciar ou recuperar sem recarregar a página.',
-          true
-        );
+        setPlayerUiState('recovering');
+        showPlayerLoading(true, 'O player demorou para responder. Você pode iniciar ou recarregar sem sair da sala.', true);
       }, 6000);
     }
 
@@ -1517,6 +1520,7 @@
         playerErrorOverlay.classList.add('hidden');
         return;
       }
+      setPlayerUiState('error');
       if (playerErrorTitle) playerErrorTitle.textContent = title;
       if (playerErrorDesc) playerErrorDesc.textContent = desc || '';
       if (playerErrorActionBtn) {
@@ -2305,13 +2309,21 @@
         nextMediaKind === 'PLAYLIST' &&
         Boolean(nextPlaylistId && prevPlaylistId === nextPlaylistId);
 
+      const nextCanonicalVideoId = state.media && state.media.videoId ? String(state.media.videoId).trim() : '';
+      const observedVideoId = adapter?.getVideoData?.().videoId;
+      const adapterVideoMismatch = Boolean(
+        !youtubeTransition && state.media?.provider === 'youtube' && adapter?.ready &&
+        observedVideoId && observedVideoId !== nextCanonicalVideoId
+      );
+
       const mediaChanged =
         !adapter ||
         switchedQueueItem ||
+        adapterVideoMismatch ||
         prevProvider !== (state.media && state.media.provider) ||
         prevMediaKind !== nextMediaKind ||
         (nextMediaKind === 'PLAYLIST'
-          ? prevPlaylistId !== nextPlaylistId
+          ? prevPlaylistId !== nextPlaylistId || (hasCanonical11CharVideo && nextCanonicalVideoId !== prevMediaId)
           : state.media && state.media.videoId !== prevMediaId);
 
       const playlistTrackChanged =
@@ -2367,6 +2379,7 @@
       const expectedSec = computeServerExpectedSec(state.playback);
 
       if (mediaChanged && state.media) {
+        setPlayerUiState('loading');
         showPlayerError(null);
         if (unmuteSyncBtn) unmuteSyncBtn.classList.add('hidden');
         setRemoteGuard(2200);
@@ -2396,6 +2409,7 @@
               if (current.getVideoData().videoId === state.media.videoId &&
                   ['cued', 'paused', 'playing'].includes(current.getPlaybackState())) {
                 youtubeTransition = false;
+                setPlayerUiState('ready');
                 showPlayerLoading(false);
                 applyPlaybackSnapshotToAdapter(roomState.playback, true);
                 updateDebugSnapshot();
@@ -2433,6 +2447,7 @@
                   return;
                 }
               }
+              setPlayerUiState('ready');
               showPlayerLoading(false);
               if (savedPlayerVolume !== null) current.setVolume?.(savedPlayerVolume);
               if (savedPlayerMuted) current.mute?.();
@@ -2623,6 +2638,13 @@
         return;
       }
       if (adapter && adapter.capabilities && adapter.capabilities.sync === false) return;
+
+      if (nextState === 'playing' || nextState === 'paused' || nextState === 'cued') {
+        setPlayerUiState(nextState === 'cued' ? 'ready' : nextState);
+        showPlayerLoading(false);
+      } else if (nextState === 'buffering') {
+        setPlayerUiState('buffering');
+      }
 
       if (nextState === 'playing' && unmuteSyncBtn && adapter && !adapter.isMuted()) {
         unmuteSyncBtn.classList.add('hidden');
@@ -3604,6 +3626,15 @@
       };
       document.addEventListener('fullscreenchange', updateFsLabel);
       document.addEventListener('webkitfullscreenchange', updateFsLabel);
+      document.addEventListener('fullscreenerror', () => {
+        showOperationalToast('Não foi possível ativar tela cheia neste navegador.');
+      });
+      fsExitBtn?.addEventListener('click', async () => {
+        try {
+          if (document.exitFullscreen) await document.exitFullscreen();
+          else document.webkitExitFullscreen?.();
+        } catch (_) {}
+      });
       fullscreenBtn.addEventListener('click', async () => {
         try {
           const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
