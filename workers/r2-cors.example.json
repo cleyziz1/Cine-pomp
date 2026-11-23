@@ -1,0 +1,9 @@
+[
+  {
+    "AllowedOrigins": ["https://cine-pomp.vercel.app"],
+    "AllowedMethods": ["PUT"],
+    "AllowedHeaders": ["Content-Type"],
+    "ExposeHeaders": ["ETag"],
+    "MaxAgeSeconds": 600
+  }
+]
