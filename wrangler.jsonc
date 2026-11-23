@@ -3,6 +3,7 @@
   "name": "cine-pomp",
   "main": "src/worker.js",
   "compatibility_date": "2024-11-01",
+  "build": { "command": "node scripts/write-release.js" },
   "vars": {
     "ENVIRONMENT": "production"
   },

@@ -118,3 +118,21 @@ jobs:
           VERCEL_PREVIEW_URL: ${{ inputs.preview_url }}
           VERCEL_PREVIEW_SHA: ${{ inputs.preview_sha }}
         run: node scripts/smoke-release.mjs vercel verify
+
+  smoke-production:
+    name: Verificar SHA servido em produção
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    concurrency:
+      group: cine-pompeia-production-smoke
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - run: node scripts/verify-production-release.mjs

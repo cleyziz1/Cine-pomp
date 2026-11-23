@@ -1816,6 +1816,19 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
 
+    if (path === '/api/release' && request.method === 'GET') {
+      const headers = { 'Cache-Control': 'no-store' };
+      const asset = await env?.ASSETS?.fetch(new Request(new URL('/release.json', request.url)));
+      const stamp = asset?.ok ? await asset.json().catch(() => null) : null;
+      if (stamp?.provider !== 'cloudflare' || !/^[a-f0-9]{40}$/.test(stamp.sha || '')) {
+        return jsonResponse({ error: 'Identificação da versão indisponível.' }, 503, headers);
+      }
+      return jsonResponse({
+        provider: 'cloudflare', environment: env.ENVIRONMENT || 'production',
+        sha: stamp.sha, buildId: stamp.buildId, version: stamp.version, builtAt: stamp.builtAt
+      }, 200, headers);
+    }
+
     // Health-check leve para monitoramento da arquitetura híbrida (Vercel <-> Cloudflare)
     if (path === '/api/health' && (request.method === 'GET' || request.method === 'HEAD')) {
       return jsonResponse({

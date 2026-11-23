@@ -1,5 +1,13 @@
 # Orquestração e publicação
 
+## Incidente de publicação de 23/11/2026
+
+O PR #15 integrou a branch de teste OIDC em `main` no commit `e08994e0d526adbc75e6f89aafd91b5811f339c7`. As duas integrações Git publicaram essa revisão. O domínio Vercel resolve para `dpl_XModoM3ztVdQFBy8gmJNJQkmKFUM` e o Worker ativo usa a versão `05aa3818-cbdb-40de-927a-2350dc883cbb`. O painel e seu motor estavam em PRs abertos, e o workflow diagnóstico substituiu o workflow principal na merge. A divergência foi comprovada pelo SHA e pelos assets servidos.
+
+O PR #14 é o candidato consolidado sobre essa base. Ele restaura o workflow, inclui os PRs #11 e #13 e incorpora o refinamento de interface do Antigravity em `27b4ad3` (#16). O deploy continua a cargo das integrações Git. O novo job de produção só lê os domínios, aguarda até cinco minutos por propagação e falha se os três caminhos indicarem SHA divergente. Somente smokes superados por revisões novas podem ser cancelados.
+
+A identificação de build é pública em `/release.json` na Vercel e em `/api/release` no Worker. Os campos são provedor, ambiente, SHA, ID de build, data e versão do pacote. O job compara o SHA por acesso direto aos dois provedores e pelo rewrite da Vercel para o Worker. Depois verifica que `/assistir-junto` serve o painel. [Variáveis de build da Vercel](https://vercel.com/docs/environment-variables/system-environment-variables) · [Build customizado do Wrangler](https://developers.cloudflare.com/workers/wrangler/custom-builds/)
+
 ## Mapa observado antes da correção
 
 ```mermaid
