@@ -127,6 +127,82 @@ export function buildNormalizedRoomMedia(media = {}) {
   };
 }
 
+export function buildQueueItem(media = {}, addedBy = null, now = Date.now(), status = 'queued') {
+  const norm = buildNormalizedRoomMedia(media);
+  return {
+    id: `qi_${randomAlnum(10)}`,
+    media: norm,
+    addedBy: {
+      participantId: addedBy && addedBy.participantId ? String(addedBy.participantId) : 'system',
+      name: sanitizeDisplayName(addedBy && addedBy.name, 'Anfitrião'),
+      avatar: sanitizeAvatar(addedBy && addedBy.avatar, '🎬')
+    },
+    addedAt: now,
+    status: status === 'playing' || status === 'played' || status === 'unavailable' ? status : 'queued',
+    unavailableReason: '',
+    sourcePlaylistId: String(media.sourcePlaylistId || norm.playlistId || '').trim().slice(0, 64)
+  };
+}
+
+export function expandMediaIntoQueueItems(media = {}, addedBy = null, now = Date.now()) {
+  const norm = buildNormalizedRoomMedia(media);
+  if (norm.mediaKind === 'PLAYLIST' && Array.isArray(norm.playlistItems) && norm.playlistItems.length > 0) {
+    return norm.playlistItems.map((it, idx) => {
+      const vid = String(it.videoId || '').trim();
+      const itemTitle = String(it.title || '').trim() || `Vídeo ${idx + 1} (${vid})`;
+      const itemAuthor = String(it.author || norm.author || 'YouTube').trim().slice(0, 120);
+      const itemThumb = it.thumbnailUrl || (/^[A-Za-z0-9_-]{11}$/.test(vid) ? `https://i.ytimg.com/vi/${vid}/hqdefault.jpg` : '');
+      return buildQueueItem(
+        {
+          provider: norm.provider || 'youtube',
+          providerLabel: 'YouTube',
+          mediaKind: 'VIDEO',
+          contentType: 'video',
+          videoId: vid,
+          canonicalUrl: `https://www.youtube.com/watch?v=${vid}`,
+          embedUrl: `https://www.youtube.com/embed/${vid}?enablejsapi=1&rel=0&modestbranding=1`,
+          title: itemTitle,
+          author: itemAuthor,
+          thumbnailUrl: itemThumb,
+          durationSec: Number(it.durationSec) || 0,
+          sourcePlaylistId: norm.playlistId,
+          capabilities: norm.capabilities
+        },
+        addedBy,
+        now + idx,
+        'queued'
+      );
+    });
+  }
+  return [buildQueueItem(norm, addedBy, now, 'queued')];
+}
+
+export function ensureRoomQueueInitialized(room, now = Date.now()) {
+  if (!room) return;
+  if (!Array.isArray(room.queue)) {
+    room.queue = [];
+  }
+  if (!Number.isFinite(Number(room.queueVersion)) || room.queueVersion < 1) {
+    room.queueVersion = 1;
+  }
+  if (room.queue.length === 0 && room.media && (room.media.videoId || room.media.playlistId)) {
+    const initialItem = buildQueueItem(
+      room.media,
+      { participantId: room.hostId, name: room.hostName, avatar: '🎬' },
+      room.createdAt || now,
+      'playing'
+    );
+    room.queue.push(initialItem);
+    room.currentQueueItemId = initialItem.id;
+  } else if (!room.currentQueueItemId && room.queue.length > 0) {
+    const playingItem = room.queue.find((q) => q.status === 'playing') || room.queue[0];
+    if (playingItem) {
+      playingItem.status = 'playing';
+      room.currentQueueItemId = playingItem.id;
+    }
+  }
+}
+
 export function normalizeWatchTogetherRoomId(raw) {
   const upper = String(raw || '')
     .trim()
@@ -221,6 +297,7 @@ export class WatchTogetherManager {
       seenEventIds: new Set(Array.isArray(snapshot.seenEventIds) ? snapshot.seenEventIds : []),
       participants: new Map(Array.isArray(snapshot.participants) ? snapshot.participants : [])
     };
+    ensureRoomQueueInitialized(restored);
     this.rooms.set(restored.roomId, restored);
     if (restored.closed || restored.sessionState === SESSION_STATES.CLOSED) {
       this.closedRoomTombstones.set(restored.roomId, restored.closedAt || Date.now());
@@ -428,10 +505,14 @@ export class WatchTogetherManager {
       closed: false,
       closedAt: null,
       version: 1,
+      queueVersion: 1,
+      lastMediaChangeVersion: 1,
       lastEventId: `init_${now}`,
       lastPauseVersion: 1,
       seenEventIds: new Set(),
       media: buildNormalizedRoomMedia(media),
+      queue: [],
+      currentQueueItemId: null,
       playback: {
         status: 'paused',
         basePositionSec: Math.max(0, Number(media.startSeconds) || 0),
@@ -443,6 +524,7 @@ export class WatchTogetherManager {
       participants: new Map(),
       messages: []
     };
+    ensureRoomQueueInitialized(room, now);
 
     room.participants.set(participantId, {
       participantId,
@@ -1010,6 +1092,22 @@ export class WatchTogetherManager {
     }
 
     if (action === 'seek') {
+      ensureRoomQueueInitialized(room, now);
+      // Proteção contra seek obsoleto de mídia anterior ou versão anterior à troca de vídeo
+      if (
+        (expectedBaseVersion > 0 && expectedBaseVersion < (room.lastMediaChangeVersion || 0)) ||
+        (payload.videoId && room.media.videoId && String(payload.videoId).trim() !== String(room.media.videoId).trim()) ||
+        (payload.currentQueueItemId &&
+          room.currentQueueItemId &&
+          String(payload.currentQueueItemId).trim() !== String(room.currentQueueItemId).trim())
+      ) {
+        return {
+          ok: true,
+          status: 200,
+          staleIgnored: true,
+          state: this.serializeRoomState(room, now)
+        };
+      }
       // Seek NUNCA altera PAUSED para PLAYING sozinho! Preserva estritamente o status atual salvo se explicitamente solicitado.
       const nextStatus =
         payload.keepStatus === 'paused'
@@ -1022,6 +1120,7 @@ export class WatchTogetherManager {
       room.sessionState = nextStatus === 'playing' ? SESSION_STATES.PLAYING : SESSION_STATES.PAUSED;
       room.playback = {
         status: nextStatus,
+        ended: false,
         basePositionSec: requestedPos,
         serverTimestampMs: now,
         playbackRate: requestedRate,
@@ -1035,7 +1134,246 @@ export class WatchTogetherManager {
       return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
     }
 
+    if (action === 'queue_add') {
+      ensureRoomQueueInitialized(room, now);
+      const rawInputs = Array.isArray(payload.items) && payload.items.length > 0
+        ? payload.items
+        : payload.media
+        ? [payload.media]
+        : [];
+      if (rawInputs.length === 0) {
+        return { ok: false, status: 400, code: 'INVALID_MEDIA', error: 'Conteúdo inválido para adicionar à fila.' };
+      }
+
+      const shouldDedupe = payload.dedupe !== false;
+      const existingActiveKeys = new Set(
+        room.queue
+          .filter((q) => q && (q.status === 'playing' || q.status === 'queued'))
+          .map((q) => `${q.media.provider}:${q.media.videoId || q.media.playlistId}`)
+      );
+
+      const addedItems = [];
+      let skippedDuplicates = 0;
+      for (const rawMedia of rawInputs) {
+        if (!rawMedia || !rawMedia.provider || (!rawMedia.videoId && !rawMedia.playlistId)) continue;
+        const expanded = expandMediaIntoQueueItems(rawMedia, participant, now);
+        for (const item of expanded) {
+          if (room.queue.length + addedItems.length >= MAX_PLAYLIST_ITEMS) break;
+          const key = `${item.media.provider}:${item.media.videoId || item.media.playlistId}`;
+          if (shouldDedupe && existingActiveKeys.has(key)) {
+            skippedDuplicates += 1;
+            continue;
+          }
+          existingActiveKeys.add(key);
+          addedItems.push(item);
+        }
+      }
+
+      if (addedItems.length === 0) {
+        return {
+          ok: true,
+          status: 200,
+          addedCount: 0,
+          skippedDuplicates,
+          unchanged: true,
+          state: this.serializeRoomState(room, now)
+        };
+      }
+
+      // Nunca interrompe ou recarrega o vídeo em reprodução! Apenas anexa à fila.
+      room.queue.push(...addedItems);
+      room.queueVersion = (room.queueVersion || 1) + 1;
+      room.version += 1;
+      room.lastEventId = eventId || `qadd_${now}`;
+      room.lastActivityAt = now;
+
+      if (addedItems.length === 1) {
+        this.pushSystemMessage(room, `➕ ${participant.name} adicionou "${addedItems[0].media.title}" à fila.`, now);
+      } else {
+        this.pushSystemMessage(
+          room,
+          `➕ ${participant.name} adicionou ${addedItems.length} vídeos à fila${skippedDuplicates > 0 ? ` (${skippedDuplicates} duplicado(s) ignorado(s))` : ''}.`,
+          now
+        );
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        addedCount: addedItems.length,
+        skippedDuplicates,
+        state: this.serializeRoomState(room, now)
+      };
+    }
+
+    if (action === 'queue_remove') {
+      ensureRoomQueueInitialized(room, now);
+      const targetId = String(payload.itemId || '').trim();
+      const idx = room.queue.findIndex((q) => q.id === targetId);
+      if (idx === -1) {
+        return { ok: false, status: 404, code: 'QUEUE_ITEM_NOT_FOUND', error: 'Item não encontrado na fila.' };
+      }
+      if (targetId === room.currentQueueItemId || room.queue[idx].status === 'playing') {
+        return { ok: false, status: 400, code: 'CANNOT_REMOVE_ACTIVE', error: 'Não é possível remover o vídeo que está tocando agora.' };
+      }
+      const [removed] = room.queue.splice(idx, 1);
+      room.queueVersion = (room.queueVersion || 1) + 1;
+      room.version += 1;
+      room.lastEventId = eventId || `qrem_${now}`;
+      room.lastActivityAt = now;
+      this.pushSystemMessage(room, `🗑️ ${participant.name} removeu "${removed.media.title}" da fila.`, now);
+      return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
+    }
+
+    if (action === 'queue_reorder') {
+      ensureRoomQueueInitialized(room, now);
+      const targetId = String(payload.itemId || '').trim();
+      const fromIdx = room.queue.findIndex((q) => q.id === targetId);
+      if (fromIdx === -1) {
+        return { ok: false, status: 404, code: 'QUEUE_ITEM_NOT_FOUND', error: 'Item não encontrado na fila.' };
+      }
+      if (targetId === room.currentQueueItemId || room.queue[fromIdx].status !== 'queued') {
+        return { ok: false, status: 400, code: 'CANNOT_REORDER_ITEM', error: 'Apenas itens futuros na fila podem ser reordenados.' };
+      }
+      const activeIdx = room.queue.findIndex((q) => q.id === room.currentQueueItemId);
+      const minIdx = activeIdx >= 0 ? activeIdx + 1 : 0;
+      const maxIdx = room.queue.length - 1;
+      let toIdx = fromIdx;
+      if (payload.direction === 'up') toIdx = fromIdx - 1;
+      else if (payload.direction === 'down') toIdx = fromIdx + 1;
+      else if (Number.isFinite(Number(payload.targetIndex))) toIdx = Math.floor(Number(payload.targetIndex));
+      toIdx = Math.max(minIdx, Math.min(maxIdx, toIdx));
+
+      if (toIdx !== fromIdx) {
+        const [moved] = room.queue.splice(fromIdx, 1);
+        room.queue.splice(toIdx, 0, moved);
+        room.queueVersion = (room.queueVersion || 1) + 1;
+        room.version += 1;
+        room.lastEventId = eventId || `qreord_${now}`;
+        room.lastActivityAt = now;
+      }
+      return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
+    }
+
+    if (action === 'playback_next' || action === 'playback_failed') {
+      ensureRoomQueueInitialized(room, now);
+      const isFailure = action === 'playback_failed';
+      const reason = isFailure ? 'skip_unavailable' : String(payload.reason || 'auto_advance').trim();
+      const isAuto = reason === 'auto_advance' || reason === 'skip_unavailable';
+
+      if (
+        isAuto &&
+        payload.expectedCurrentQueueItemId &&
+        room.currentQueueItemId &&
+        String(payload.expectedCurrentQueueItemId).trim() !== String(room.currentQueueItemId).trim()
+      ) {
+        return {
+          ok: true,
+          status: 200,
+          duplicate: true,
+          state: this.serializeRoomState(room, now)
+        };
+      }
+
+      if (isAuto && !isFailure && room.sessionState === SESSION_STATES.PAUSED && !payload.explicitUserAction) {
+        return {
+          ok: true,
+          status: 200,
+          staleIgnored: true,
+          state: this.serializeRoomState(room, now)
+        };
+      }
+
+      const currentIdx = room.queue.findIndex((q) => q.id === room.currentQueueItemId);
+      if (currentIdx >= 0) {
+        room.queue[currentIdx].status = isFailure ? 'unavailable' : 'played';
+        if (isFailure) {
+          room.queue[currentIdx].unavailableReason = String(payload.errorReason || 'Vídeo indisponível ou privado').slice(0, 140);
+        }
+      }
+
+      let nextItem = null;
+      if (payload.itemId && !isFailure) {
+        nextItem = room.queue.find((q) => q.id === String(payload.itemId).trim()) || null;
+      } else {
+        const searchStart = currentIdx >= 0 ? currentIdx + 1 : 0;
+        for (let i = searchStart; i < room.queue.length; i++) {
+          if (room.queue[i] && room.queue[i].status === 'queued') {
+            nextItem = room.queue[i];
+            break;
+          }
+        }
+      }
+
+      if (!nextItem) {
+        room.sessionState = SESSION_STATES.ENDED;
+        room.playback = {
+          ...room.playback,
+          status: 'paused',
+          ended: true,
+          basePositionSec: requestedDuration > 0 ? requestedDuration : requestedPos,
+          serverTimestampMs: now,
+          updatedBy: participant.name
+        };
+        room.queueVersion = (room.queueVersion || 1) + 1;
+        room.version += 1;
+        room.lastPauseVersion = room.version;
+        room.lastEventId = eventId || `qend_${now}`;
+        room.lastActivityAt = now;
+        this.pushSystemMessage(
+          room,
+          isFailure
+            ? `⚠️ Vídeo indisponível e não há mais itens na fila. Aguardando novo link do anfitrião.`
+            : `🏁 Fila concluída. Aguardando novo link do anfitrião.`,
+          now
+        );
+        return { ok: true, status: 200, queueEnded: true, state: this.serializeRoomState(room, now) };
+      }
+
+      // Itens anteriores ao próximo escolhido ficam marcados como 'played' caso tenha havido salto manual
+      const nextIdx = room.queue.findIndex((q) => q.id === nextItem.id);
+      for (let i = 0; i < nextIdx; i++) {
+        if (room.queue[i].status === 'playing' || room.queue[i].status === 'queued') {
+          room.queue[i].status = 'played';
+        }
+      }
+
+      nextItem.status = 'playing';
+      room.currentQueueItemId = nextItem.id;
+      room.media = buildNormalizedRoomMedia(nextItem.media);
+      room.sessionState = SESSION_STATES.PLAYING;
+      room.playback = {
+        status: 'playing',
+        ended: false,
+        basePositionSec: 0,
+        serverTimestampMs: now,
+        playbackRate: requestedRate,
+        durationSec: Number(nextItem.media.durationSec) || 0,
+        updatedBy: participant.name
+      };
+      room.queueVersion = (room.queueVersion || 1) + 1;
+      room.version += 1;
+      room.lastMediaChangeVersion = room.version;
+      room.lastEventId = eventId || `qnext_${now}`;
+      room.lastActivityAt = now;
+
+      if (isFailure) {
+        this.pushSystemMessage(
+          room,
+          `⚠️ Vídeo anterior indisponível. Avançando para "${room.media.title}".`,
+          now
+        );
+      } else if (reason === 'auto_advance') {
+        this.pushSystemMessage(room, `⏭️ Próximo da fila: "${room.media.title}".`, now);
+      } else {
+        this.pushSystemMessage(room, `▶ ${participant.name} iniciou "${room.media.title}" da fila.`, now);
+      }
+
+      return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
+    }
+
     if (action === 'change_video') {
+      ensureRoomQueueInitialized(room, now);
       const nextMedia = payload.media;
       if (!nextMedia || !nextMedia.provider || (!nextMedia.videoId && !nextMedia.playlistId)) {
         return { ok: false, status: 400, code: 'INVALID_MEDIA', error: 'Novo conteúdo inválido.' };
@@ -1043,6 +1381,20 @@ export class WatchTogetherManager {
       room.sessionState = SESSION_STATES.PAUSED;
       // Substitui integralmente o conteúdo e limpa qualquer estado residual de playlist anterior se o novo for VIDEO
       room.media = buildNormalizedRoomMedia(nextMedia);
+      const activeIdx = room.queue.findIndex((q) => q.id === room.currentQueueItemId);
+      if (activeIdx >= 0) {
+        room.queue[activeIdx].status = 'played';
+      }
+      const newItems = expandMediaIntoQueueItems(room.media, participant, now);
+      if (newItems.length > 0) {
+        newItems[0].status = 'playing';
+        const insertAt = activeIdx >= 0 ? activeIdx + 1 : room.queue.length;
+        room.queue.splice(insertAt, 0, ...newItems);
+        room.currentQueueItemId = newItems[0].id;
+        if (newItems.length > 1 && room.media.mediaKind !== 'PLAYLIST') {
+          room.media = buildNormalizedRoomMedia(newItems[0].media);
+        }
+      }
       room.playback = {
         status: 'paused',
         ended: false,
@@ -1052,7 +1404,9 @@ export class WatchTogetherManager {
         durationSec: Number(nextMedia.durationSec) || 0,
         updatedBy: participant.name
       };
+      room.queueVersion = (room.queueVersion || 1) + 1;
       room.version += 1;
+      room.lastMediaChangeVersion = room.version;
       room.lastPauseVersion = room.version;
       room.lastEventId = eventId || `video_${now}`;
       room.lastActivityAt = now;
@@ -1134,6 +1488,7 @@ export class WatchTogetherManager {
   }
 
   serializeRoomState(room, now = Date.now()) {
+    ensureRoomQueueInitialized(room, now);
     const expectedPositionSec = computeExpectedPlaybackPosition(room.playback, now);
     const participants = Array.from(room.participants.values()).map((p) => ({
       participantId: p.participantId,
@@ -1157,9 +1512,12 @@ export class WatchTogetherManager {
       closed: Boolean(room.closed),
       closedAt: room.closedAt || null,
       version: room.version,
+      queueVersion: room.queueVersion || 1,
+      currentQueueItemId: room.currentQueueItemId || null,
       lastPauseVersion: room.lastPauseVersion || 0,
       lastEventId: room.lastEventId,
       media: { ...room.media },
+      queue: Array.isArray(room.queue) ? room.queue.map((q) => ({ ...q, media: { ...q.media } })) : [],
       playback: {
         ...room.playback,
         expectedPositionSec: Number(expectedPositionSec.toFixed(3))

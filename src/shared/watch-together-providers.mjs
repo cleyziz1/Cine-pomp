@@ -492,6 +492,159 @@ export function parseAndValidateExternalUrl(rawInput) {
  * Consulta metadados e disponibilidade de incorporação usando exclusivamente endpoints
  * oficiais oEmbed construídos a partir de IDs validados (nunca faz fetch para hosts arbitrários).
  */
+function decodeXmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+function parseYouTubeDurationText(text) {
+  const parts = String(text || '').trim().split(':').map((n) => Number(n));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return 0;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+}
+
+export async function resolveYouTubePlaylistItems(playlistId, fetchImpl = globalThis.fetch, options = {}) {
+  const cleanListId = String(playlistId || '').trim();
+  if (!YOUTUBE_PLAYLIST_ID_RE.test(cleanListId) || typeof fetchImpl !== 'function') {
+    return { ok: false, items: [], playlistTitle: '', author: '', unavailableCount: 0 };
+  }
+  const timeoutMs = Number(options.timeoutMs) || 4500;
+  const fetchWithTimeout = async (url) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetchImpl(url, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/xml,text/html,application/json;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8'
+        }
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const itemsById = new Map();
+  let playlistTitle = '';
+  let playlistAuthor = '';
+  let unavailableCount = 0;
+
+  // 1. Tenta página HTML pública da playlist (suporta >15 itens e duração)
+  try {
+    const htmlUrl = `https://www.youtube.com/playlist?list=${encodeURIComponent(cleanListId)}`;
+    const htmlRes = await fetchWithTimeout(htmlUrl);
+    if (htmlRes && htmlRes.ok && typeof htmlRes.text === 'function') {
+      const html = await htmlRes.text();
+      if (html && html.includes('playlistVideoRenderer')) {
+        const titleMatch = html.match(/<title>([^<]+)<\/title>/i);
+        if (titleMatch && titleMatch[1]) {
+          playlistTitle = decodeXmlEntities(titleMatch[1].replace(/\s*-\s*YouTube\s*$/i, '')).trim().slice(0, 180);
+        }
+        const rendererRe = /"playlistVideoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"([\s\S]{0,1800}?)"index":\{"simpleText":"(\d+)"\}/g;
+        let match;
+        while ((match = rendererRe.exec(html)) !== null && itemsById.size < 100) {
+          const videoId = match[1];
+          const chunk = match[2] || '';
+          const titleM = chunk.match(/"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"\}/);
+          const authorM = chunk.match(/"shortBylineText":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"/);
+          const durSecM = chunk.match(/"lengthSeconds":"(\d+)"/);
+          const durTextM = chunk.match(/"lengthText":\{[^}]*"simpleText":"([0-9:]+)"/);
+          let title = '';
+          let author = '';
+          try {
+            if (titleM && titleM[1]) title = JSON.parse(`"${titleM[1]}"`);
+          } catch (_) {
+            if (titleM && titleM[1]) title = titleM[1];
+          }
+          try {
+            if (authorM && authorM[1]) author = JSON.parse(`"${authorM[1]}"`);
+          } catch (_) {
+            if (authorM && authorM[1]) author = authorM[1];
+          }
+          const durationSec = durSecM
+            ? Number(durSecM[1]) || 0
+            : durTextM
+            ? parseYouTubeDurationText(durTextM[1])
+            : 0;
+          if (/^\[(Private|Deleted) video\]$/i.test(title) || /^\[(Vídeo privado|Vídeo excluído)\]$/i.test(title)) {
+            unavailableCount += 1;
+            continue;
+          }
+          if (!itemsById.has(videoId)) {
+            itemsById.set(videoId, {
+              index: itemsById.size,
+              videoId,
+              title: String(title || '').trim().slice(0, 180),
+              author: String(author || '').trim().slice(0, 120),
+              durationSec,
+              thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
+            });
+          }
+        }
+      }
+    }
+  } catch (_) {}
+
+  // 2. Fallback / complemento via feed Atom oficial (feeds/videos.xml)
+  if (itemsById.size === 0) {
+    try {
+      const feedUrl = `https://www.youtube.com/feeds/videos.xml?playlist_id=${encodeURIComponent(cleanListId)}`;
+      const feedRes = await fetchWithTimeout(feedUrl);
+      if (feedRes && feedRes.ok && typeof feedRes.text === 'function') {
+        const xml = await feedRes.text();
+        if (xml && xml.includes('<entry>')) {
+          if (!playlistTitle) {
+            const feedTitleM = xml.match(/<feed[\s\S]*?<title>([^<]+)<\/title>/);
+            if (feedTitleM && feedTitleM[1]) {
+              playlistTitle = decodeXmlEntities(feedTitleM[1]).trim().slice(0, 180);
+            }
+          }
+          const entryRe = /<entry>([\s\S]*?)<\/entry>/g;
+          let entryMatch;
+          while ((entryMatch = entryRe.exec(xml)) !== null && itemsById.size < 100) {
+            const entry = entryMatch[1];
+            const vidM = entry.match(/<yt:videoId>([A-Za-z0-9_-]{11})<\/yt:videoId>/);
+            if (!vidM) continue;
+            const videoId = vidM[1];
+            const tM = entry.match(/<title>([^<]*)<\/title>/);
+            const aM = entry.match(/<author>[\s\S]*?<name>([^<]*)<\/name>/);
+            const title = tM ? decodeXmlEntities(tM[1]).trim().slice(0, 180) : '';
+            const author = aM ? decodeXmlEntities(aM[1]).trim().slice(0, 120) : '';
+            if (!playlistAuthor && author) playlistAuthor = author;
+            if (!itemsById.has(videoId)) {
+              itemsById.set(videoId, {
+                index: itemsById.size,
+                videoId,
+                title,
+                author,
+                durationSec: 0,
+                thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
+              });
+            }
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  const items = Array.from(itemsById.values());
+  return {
+    ok: items.length > 0,
+    items,
+    playlistTitle,
+    author: playlistAuthor,
+    unavailableCount
+  };
+}
+
 export async function verifyExternalMediaEmbed(parsedMedia, fetchImpl = globalThis.fetch) {
   if (!parsedMedia || !parsedMedia.ok) {
     return {
@@ -575,8 +728,26 @@ export async function verifyExternalMediaEmbed(parsedMedia, fetchImpl = globalTh
         } catch (_) {}
       }
 
+      const resolvedFeed = await resolveYouTubePlaylistItems(parsedMedia.playlistId, fetchImpl, { timeoutMs: 4000 });
+      const resolvedItems = Array.isArray(resolvedFeed.items) ? resolvedFeed.items : [];
+      if (!playlistTitle && resolvedFeed.playlistTitle) {
+        playlistTitle = resolvedFeed.playlistTitle;
+      }
+      if ((!author || author === 'YouTube') && resolvedFeed.author) {
+        author = resolvedFeed.author;
+      }
+      const firstResolved = resolvedItems[Number(parsedMedia.playlistIndex) || 0] || resolvedItems[0] || null;
+      const effectiveInitialVideoId =
+        parsedMedia.initialVideoId ||
+        (firstResolved && firstResolved.videoId) ||
+        '';
+      if (!thumbnailUrl && firstResolved && firstResolved.thumbnailUrl) {
+        thumbnailUrl = firstResolved.thumbnailUrl;
+      }
+
       const displayTitle =
         initialVideoTitle ||
+        (firstResolved && firstResolved.title) ||
         playlistTitle ||
         `Playlist do YouTube (${parsedMedia.playlistId})`;
 
@@ -592,10 +763,11 @@ export async function verifyExternalMediaEmbed(parsedMedia, fetchImpl = globalTh
           playlistId: parsedMedia.playlistId,
           playlistTitle: playlistTitle || '',
           playlistIndex: Number(parsedMedia.playlistIndex) || 0,
-          playlistTotalItems: 0,
-          playlistItems: [],
-          initialVideoId: parsedMedia.initialVideoId || '',
-          videoId: parsedMedia.initialVideoId || parsedMedia.playlistId,
+          playlistTotalItems: resolvedItems.length,
+          playlistItems: resolvedItems,
+          unavailableCount: resolvedFeed.unavailableCount || 0,
+          initialVideoId: effectiveInitialVideoId,
+          videoId: effectiveInitialVideoId || parsedMedia.playlistId,
           canonicalUrl: parsedMedia.canonicalUrl,
           embedUrl: parsedMedia.embedUrl,
           startSeconds: parsedMedia.startSeconds || 0,
