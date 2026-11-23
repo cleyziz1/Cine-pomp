@@ -22,7 +22,7 @@ const {
 const {
   SUPPORTED_EXTERNAL_PROVIDERS,
   parseAndValidateExternalUrl,
-  verifyExternalMediaEmbed
+  prepareWatchTogetherMedia
 } = require('./src/shared/watch-together-providers.mjs');
 const {
   WatchTogetherManager,
@@ -4600,10 +4600,8 @@ app.post('/api/watch-together/validate', async (req, res) => {
   if (!parsed.ok) {
     return res.status(400).json(parsed);
   }
-  const verified = await verifyExternalMediaEmbed(parsed);
-  if (!verified.ok) {
-    return res.status(422).json(verified);
-  }
+  const verified = await prepareWatchTogetherMedia(parsed, { youtubeApiKey: process.env.YOUTUBE_DATA_API_KEY });
+  if (!verified.ok) return res.status(verified.status).json(verified);
   return res.json(verified);
 });
 
@@ -4613,14 +4611,13 @@ app.post('/api/watch-together/rooms', async (req, res) => {
   if (!parsed.ok) {
     return res.status(400).json(parsed);
   }
-  const verified = await verifyExternalMediaEmbed(parsed);
-  if (!verified.ok) {
-    return res.status(422).json(verified);
-  }
+  const verified = await prepareWatchTogetherMedia(parsed, { youtubeApiKey: process.env.YOUTUBE_DATA_API_KEY });
+  if (!verified.ok) return res.status(verified.status).json(verified);
   const created = watchTogether.createRoom({
     hostName: body.hostName || body.name,
     hostAvatar: body.hostAvatar || body.avatar,
     media: verified.media,
+    followingItems: verified.followingItems,
     maxParticipants: body.maxParticipants,
     controlMode: body.controlMode,
     clientIp: req.ip || 'localhost'
@@ -4650,29 +4647,23 @@ app.post('/api/watch-together/rooms/:roomId/join', (req, res) => {
     name: body.name,
     avatar: body.avatar,
     participantId: body.participantId,
-    participantToken: body.participantToken
+    participantToken: body.participantToken,
+    joinKey: body.joinKey
   });
   if (!joined.ok) {
     return res.status(joined.status || 400).json(joined);
   }
-  broadcastWtRoomState(joined.roomId, joined.state);
+  if (joined.presenceChanged) broadcastWtRoomState(joined.roomId, joined.state);
   return res.json(joined);
 });
 
 app.post('/api/watch-together/rooms/:roomId/command', async (req, res) => {
   const body = { ...(req.body || {}) };
-  if (body.action === 'change_video') {
-    const parsed = parseAndValidateExternalUrl(body.url);
-    if (!parsed.ok) return res.status(400).json(parsed);
-    const verified = await verifyExternalMediaEmbed(parsed);
-    if (!verified.ok) return res.status(422).json(verified);
-    body.media = verified.media;
-  }
   const result = await watchTogether.applyRoomCommand(req.params.roomId, body, { youtubeApiKey: process.env.YOUTUBE_DATA_API_KEY });
   if (!result.ok) {
     return res.status(result.status || 400).json(result);
   }
-  if (!result.heartbeat && !result.duplicate && !result.staleIgnored && !result.unchanged && result.state) {
+  if ((result.presenceChanged || (!result.heartbeat && !result.duplicate && !result.staleIgnored && !result.unchanged)) && result.state) {
     broadcastWtRoomState(result.state.roomId, result.state);
     if (result.closed || result.state.closed) {
       wtIo.in(result.state.roomId).socketsLeave(result.state.roomId);
@@ -4717,21 +4708,23 @@ wtIo.on('connection', (socket) => {
       avatar: payload.avatar,
       participantId: payload.participantId,
       participantToken: payload.participantToken,
-      socketConnected: true
-    });
+      joinKey: payload.joinKey
+    }, socket.id);
     if (!joined.ok) {
       if (typeof ack === 'function') ack(joined);
       return;
     }
-    if (boundRoomId && boundRoomId !== joined.roomId) {
+    if (boundRoomId && (boundRoomId !== joined.roomId || boundParticipantId !== joined.participantId)) {
       socket.leave(boundRoomId);
+      const previous = watchTogether.disconnectParticipant(boundRoomId, boundParticipantId, socket.id);
+      if (previous) broadcastWtRoomState(boundRoomId, previous);
     }
     boundRoomId = joined.roomId;
     boundParticipantId = joined.participantId;
     boundToken = joined.participantToken;
     socket.join(boundRoomId);
     if (typeof ack === 'function') ack(joined);
-    broadcastWtRoomState(boundRoomId, joined.state);
+    if (joined.presenceChanged) broadcastWtRoomState(boundRoomId, joined.state);
   });
 
   socket.on('wt_command', async (payload = {}, ack) => {
@@ -4740,22 +4733,9 @@ wtIo.on('connection', (socket) => {
       return;
     }
     const cmd = { ...payload, participantId: boundParticipantId, participantToken: boundToken };
-    if (cmd.action === 'change_video') {
-      const parsed = parseAndValidateExternalUrl(cmd.url);
-      if (!parsed.ok) {
-        if (typeof ack === 'function') ack(parsed);
-        return;
-      }
-      const verified = await verifyExternalMediaEmbed(parsed);
-      if (!verified.ok) {
-        if (typeof ack === 'function') ack(verified);
-        return;
-      }
-      cmd.media = verified.media;
-    }
     const result = await watchTogether.applyRoomCommand(boundRoomId, cmd, { youtubeApiKey: process.env.YOUTUBE_DATA_API_KEY });
     if (typeof ack === 'function') ack(result);
-    if (result.ok && !result.heartbeat && !result.duplicate && !result.staleIgnored && !result.unchanged && result.state) {
+    if (result.ok && (result.presenceChanged || (!result.heartbeat && !result.duplicate && !result.staleIgnored && !result.unchanged)) && result.state) {
       broadcastWtRoomState(boundRoomId, result.state);
       if (result.closed || result.state.closed) {
         const closingRoomId = boundRoomId;
@@ -4805,7 +4785,7 @@ wtIo.on('connection', (socket) => {
 
   socket.on('disconnect', () => {
     if (!boundRoomId || !boundParticipantId) return;
-    const state = watchTogether.markSocketState(boundRoomId, boundParticipantId, false);
+    const state = watchTogether.disconnectParticipant(boundRoomId, boundParticipantId, socket.id);
     if (state) broadcastWtRoomState(boundRoomId, state);
   });
 });
