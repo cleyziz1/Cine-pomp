@@ -1,16 +1,111 @@
-name: Validar OIDC Vercel
+name: CI/CD Híbrido (Vercel Front-end + Cloudflare Back-end)
+
 on:
   push:
-    branches: [codex/vercel-oidc-check]
+    branches: [main, staging]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: 'Validar ou publicar no ambiente selecionado'
+        required: true
+        default: 'verify'
+        type: choice
+        options:
+          - verify
+          - smoke-vercel
+          - staging
+      preview_url:
+        description: URL imutável do deployment Vercel Preview (smoke-vercel)
+        type: string
+      preview_sha:
+        description: SHA completo entregue pelo deployment Vercel Preview (smoke-vercel)
+        type: string
+
 permissions:
   contents: read
+
 jobs:
-  smoke:
+  verify:
+    name: Lint, Build Vercel & Testes Automatizados
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - name: Análise estática dos workflows
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --fail --silent --show-error --location \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            --output "$archive"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build:vercel
+      - run: npm test
+
+
+  release-cloudflare:
+    name: Publicar Worker Cloudflare staging
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && inputs.target_env == 'staging' && github.ref == 'refs/heads/staging'
+    environment: staging
+    concurrency:
+      group: cine-pompeia-cloudflare-staging
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_ENV: staging
+      RELEASE_ENABLED: ${{ vars.CLOUDFLARE_RELEASE_ENABLED }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Validar a revisão e verificar a versão ativa
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RELEASE_ENABLED" = true || { echo 'Publicação Cloudflare indisponível neste environment.'; exit 1; }
+          remote_sha="$(git ls-remote --exit-code origin "$GITHUB_REF" | cut -f1)"
+          test "$remote_sha" = "$GITHUB_SHA" || { echo 'A branch avançou. Selecione a revisão atual.'; exit 1; }
+          node scripts/smoke-release.mjs cloudflare gate >> "$GITHUB_OUTPUT"
+      - name: Publicar o SHA verificado
+        if: steps.gate.outputs.deploy == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo 'Credenciais Cloudflare ausentes no environment.'; exit 1; }
+          remote_sha="$(git ls-remote --exit-code origin "$GITHUB_REF" | cut -f1)"
+          test "$remote_sha" = "$GITHUB_SHA" || { echo 'A branch avançou durante a validação.'; exit 1; }
+          npx --yes wrangler@4.166.0 deploy --env staging --var "RELEASE_SHA:$GITHUB_SHA"
+      - name: Confirmar SHA e capabilities publicados
+        run: node scripts/smoke-release.mjs cloudflare verify
+
+  smoke-vercel:
+    name: Validar preview Vercel protegido
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.target_env == 'smoke-vercel'
     environment: vercel-preview
     permissions:
       contents: read
       id-token: write
+    concurrency:
+      group: cine-pompeia-vercel-smoke-${{ inputs.preview_sha }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -18,32 +113,26 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
-      - name: Confirmar autenticação na primeira execução
-        if: github.run_attempt == 1
+      - name: Testar o deployment criado pela integração Git
         env:
-          VERCEL_PREVIEW_URL: https://cine-pomp-3m04gvnq0-cleyziz1s-projects.vercel.app
-          VERCEL_PREVIEW_SHA: 6f7f7c6c2996b3719ff283c39279bdae145f3d38
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --input-type=module -e 'const r=await fetch(process.env.VERCEL_PREVIEW_URL+"/assistir-junto",{redirect:"manual"});if(![302,401,403].includes(r.status))throw Error("Prévia sem autenticação retornou "+r.status);console.log("Sem autenticação: HTTP "+r.status);await r.body?.cancel();'
-          node scripts/smoke-release.mjs vercel verify
+          VERCEL_PREVIEW_URL: ${{ inputs.preview_url }}
+          VERCEL_PREVIEW_SHA: ${{ inputs.preview_sha }}
+        run: node scripts/smoke-release.mjs vercel verify
 
-      - name: Confirmar revogação da branch de teste nas reexecuções
-        if: github.run_attempt != 1
-        env:
-          VERCEL_PREVIEW_URL: https://cine-pomp-3m04gvnq0-cleyziz1s-projects.vercel.app
-          VERCEL_PREVIEW_SHA: 6f7f7c6c2996b3719ff283c39279bdae145f3d38
-        shell: bash
-        run: |
-          set -euo pipefail
-          output="$RUNNER_TEMP/vercel-denial.log"
-          if node scripts/smoke-release.mjs vercel verify > "$output" 2>&1; then
-            echo 'A branch de teste ainda tem acesso após a revogação.'
-            exit 1
-          fi
-          if ! grep -Eq '^Preview /assistir-junto retornou HTTP (302|401|403)\.$' "$output"; then
-            cat "$output"
-            exit 1
-          fi
-          echo 'A Vercel recusou a identidade temporária revogada.'
+  smoke-production:
+    name: Verificar SHA servido em produção
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    concurrency:
+      group: cine-pompeia-production-smoke
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - run: node scripts/verify-production-release.mjs

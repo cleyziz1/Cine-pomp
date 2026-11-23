@@ -10,6 +10,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { writeRelease } = require('./write-release');
 
 const ROOT = path.resolve(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -38,6 +39,7 @@ for (const f of requiredFiles) {
 }
 
 const vercelEnv = process.env.VERCEL_ENV || process.env.NODE_ENV || 'development';
+writeRelease('vercel', vercelEnv, process.env.VERCEL_GIT_COMMIT_SHA, process.env.VERCEL_DEPLOYMENT_ID);
 // Alinha backendOrigin com o destino real configurado no rewrite de vercel.json,
 // permitindo sobrescrever explicitamente via CLOUDFLARE_BACKEND_URL quando um Worker staging estiver ativo.
 const backendUrl = (

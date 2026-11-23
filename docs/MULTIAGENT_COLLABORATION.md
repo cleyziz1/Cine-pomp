@@ -53,7 +53,7 @@ Para preservar alterações existentes, copie os arquivos versionados para um di
 
 ## CI/CD e responsabilidades
 
-Verificação em Node 22 no GitHub Actions para PRs à main, push nas branches principais e disparo manual. A integração Git da Vercel é a única que publica o frontend. O job manual `smoke-vercel` verifica o preview protegido usando o secret do environment `vercel-preview` e exige que o SHA entregue em `env-config.js` corresponda ao SHA do workflow.
+Verificação em Node 22 no GitHub Actions para PRs à main, push nas branches principais e disparo manual. A integração Git da Vercel é a única que publica o frontend. O job manual `smoke-vercel` verifica o preview protegido com OIDC no environment `vercel-preview` e exige que o SHA entregue em `env-config.js` corresponda ao `preview_sha` informado. O disparo roda em `main` com uma URL imutável do projeto Vercel.
 
 Cloudflare Workers Builds publica o Worker de produção a partir de main e cria previews com namespaces próprios de Durable Objects. O GitHub Actions tem um único fluxo de publicação, para o Worker de staging, depois que esse environment for habilitado. O fluxo serializa releases de staging, exige a branch certa, recusa SHA ultrapassado e consulta o SHA ativo antes de publicar. O smoke confirma a revisão entregue. Veja [o diagnóstico de publicação](CINE_POMPEIA_RELEASE_AUDIT.md).
 

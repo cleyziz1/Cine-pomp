@@ -51,6 +51,10 @@
       ]
     },
     {
+      "source": "/release.json",
+      "headers": [{ "key": "Cache-Control", "value": "no-store" }]
+    },
+    {
       "source": "/env-config.js",
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, must-revalidate" }
