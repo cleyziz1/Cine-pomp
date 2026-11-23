@@ -6,7 +6,7 @@
 // • Exportação/hidratação de snapshot para persistência transacional em Durable Object SQLite
 // ============================================================================
 
-import { parseAndValidateExternalUrl, resolveYouTubeQueueLink } from './watch-together-providers.mjs';
+import { parseAndValidateExternalUrl, prepareWatchTogetherMedia, resolveYouTubeQueueLink } from './watch-together-providers.mjs';
 
 const ROOM_ID_RE = /^WT-[A-Z0-9]{4,12}$/;
 const DEFAULT_MAX_PARTICIPANTS = 12;
@@ -117,6 +117,7 @@ export function buildNormalizedRoomMedia(media = {}) {
     playlistTotalItems,
     playlistItems,
     initialVideoId: isPlaylist ? String(media.initialVideoId || '').trim() : '',
+    sourcePlaylistId: String(media.sourcePlaylistId || '').slice(0, 64),
     videoId,
     canonicalUrl: media.canonicalUrl || '',
     embedUrl: media.embedUrl || '',
@@ -125,6 +126,7 @@ export function buildNormalizedRoomMedia(media = {}) {
     author: String(media.author || media.providerLabel || 'Externo').slice(0, 120),
     thumbnailUrl: media.thumbnailUrl || '',
     durationSec: Number(media.durationSec) || 0,
+    startSeconds: Math.max(0, Number(media.startSeconds) || 0),
     capabilities: media.capabilities || null
   };
 }
@@ -163,6 +165,7 @@ export function computeExpectedPlaybackPosition(playback, nowMs = Date.now()) {
 export class WatchTogetherManager {
   constructor(options = {}) {
     this.rooms = new Map(); // roomId -> roomRecord
+    this.pendingPlaylistImports = new WeakMap();
     this.closedRoomTombstones = new Map(); // roomId -> closedAtMs
     this.connections = new WeakMap(); // sockets are process-local, never restored from SQLite
     this.rateLimits = new Map(); // key -> { count, windowStart }
@@ -308,6 +311,7 @@ export class WatchTogetherManager {
     hostName,
     hostAvatar,
     media,
+    followingItems = [],
     maxParticipants,
     controlMode = 'host_only',
     clientIp = 'unknown'
@@ -352,6 +356,10 @@ export class WatchTogetherManager {
       lastPauseVersion: 1,
       seenEventIds: new Set(),
       media: buildNormalizedRoomMedia(media),
+      queue: followingItems.map((item, index) => ({
+        id: `${roomId}:1:${index}`, media: item, addedBy: participantId
+      })),
+      queueVersion: followingItems.length ? 1 : 0,
       playback: {
         status: 'paused',
         basePositionSec: Math.max(0, Number(media.startSeconds) || 0),
@@ -518,11 +526,28 @@ export class WatchTogetherManager {
   }
 
   async applyRoomCommand(roomId, payload = {}, { youtubeApiKey, fetchImpl } = {}) {
-    if (payload.action !== 'queue_add') return this.applyCommand(roomId, payload);
-    const room = this.rooms.get(normalizeWatchTogetherRoomId(roomId));
+    if (['playlist_item_change', 'playlist_metadata'].includes(payload.action)) {
+      return { ok: false, status: 409, code: 'PLAYLIST_REIMPORT_REQUIRED',
+        error: 'Reimporte a playlist para que todos recebam a mesma sequência.' };
+    }
+    if (payload.action !== 'queue_add' && payload.action !== 'change_video') return this.applyCommand(roomId, payload);
+    const room = this.getRoom(roomId);
     const participant = room && this.authenticateParticipant(room, payload.participantId, payload.participantToken);
     if (!room || !participant || room.closed) {
       return { ok: false, status: 403, code: 'FORBIDDEN', error: 'Sala ativa e participação autorizada são necessárias.' };
+    }
+    if (payload.action === 'change_video') {
+      if (!this.canParticipantControl(room, participant)) {
+        return { ok: false, status: 403, code: 'HOST_ONLY', error: 'Sem permissão para trocar o vídeo.' };
+      }
+      if (payload.eventId && room.seenEventIds.has(payload.eventId)) {
+        return { ok: true, status: 200, duplicate: true, state: this.serializeRoomState(room) };
+      }
+      const baseVersion = payload.baseVersion || room.version;
+      const currentQueueItemId = payload.currentQueueItemId ?? this.getCurrentQueueItemId(room);
+      const prepared = await prepareWatchTogetherMedia(parseAndValidateExternalUrl(payload.url), { youtubeApiKey, fetchImpl });
+      if (!prepared.ok) return prepared;
+      return this.applyCommand(roomId, { ...payload, baseVersion, currentQueueItemId, media: prepared.media }, prepared.followingItems);
     }
     if (!payload.eventId || typeof payload.eventId !== 'string' || payload.eventId.length > 80) {
       return { ok: false, status: 400, code: 'EVENT_ID_REQUIRED', error: 'Informe um identificador único de evento.' };
@@ -533,9 +558,30 @@ export class WatchTogetherManager {
     if (!this.checkRateLimit(`queue-add:${room.roomId}:${participant.participantId}`, 12, 10000)) {
       return { ok: false, status: 429, code: 'RATE_LIMITED', error: 'Aguarde antes de adicionar novos links.' };
     }
-    const resolved = await resolveYouTubeQueueLink(parseAndValidateExternalUrl(payload.url), { youtubeApiKey, fetchImpl });
+    const parsed = parseAndValidateExternalUrl(payload.url);
+    if (!(parsed.ok && parsed.mediaKind === 'PLAYLIST')) {
+      const resolved = await resolveYouTubeQueueLink(parsed, { youtubeApiKey, fetchImpl });
+      return resolved.ok ? this.applyCommand(roomId, payload, resolved.items) : resolved;
+    }
+    if (this.hasQueuedPlaylist(room, parsed.playlistId)) {
+      this.recordEventId(room, payload.eventId);
+      return { ok: true, status: 200, duplicate: true, replayRecorded: true, state: this.serializeRoomState(room) };
+    }
+    if (!this.pendingPlaylistImports.has(room)) this.pendingPlaylistImports.set(room, new Map());
+    const pending = this.pendingPlaylistImports.get(room);
+    let request = pending.get(parsed.playlistId);
+    if (!request) {
+      request = resolveYouTubeQueueLink(parsed, { youtubeApiKey, fetchImpl }).finally(() => pending.delete(parsed.playlistId));
+      pending.set(parsed.playlistId, request);
+    }
+    const resolved = await request;
     if (!resolved.ok) return resolved;
     return this.applyCommand(roomId, payload, resolved.items);
+  }
+
+  hasQueuedPlaylist(room, playlistId) {
+    return (!room.playback.ended && room.media.sourcePlaylistId === playlistId) ||
+      (room.queue || []).some(item => item.media.sourcePlaylistId === playlistId);
   }
 
   getCurrentQueueItemId(room) {
@@ -597,7 +643,8 @@ export class WatchTogetherManager {
     }
 
     const eventId = payload.eventId ? String(payload.eventId).slice(0, 80) : '';
-    if (eventId && action !== 'heartbeat' && (room.seenEventIds.has(eventId) || (action !== 'queue_add' && !this.recordEventId(room, eventId)))) {
+    if (eventId && action !== 'heartbeat' && (room.seenEventIds.has(eventId) ||
+        (!action.startsWith('queue_') && action !== 'change_video' && !this.recordEventId(room, eventId)))) {
       return {
         ok: true,
         status: 200,
@@ -624,6 +671,11 @@ export class WatchTogetherManager {
       if (!eventId) return { ok: false, status: 400, code: 'EVENT_ID_REQUIRED', error: 'Identificador do evento obrigatório.' };
       if (!resolvedQueueItems?.length) return { ok: false, status: 400, code: 'INVALID_QUEUE_MEDIA', error: 'Link da fila não resolvido.' };
       const currentQueue = room.queue || [];
+      const playlistId = resolvedQueueItems[0].sourcePlaylistId;
+      if (playlistId && this.hasQueuedPlaylist(room, playlistId)) {
+        this.recordEventId(room, eventId);
+        return { ok: true, status: 200, duplicate: true, replayRecorded: true, state: this.serializeRoomState(room, now) };
+      }
       if (currentQueue.length + resolvedQueueItems.length > MAX_PLAYLIST_ITEMS) {
         return { ok: false, status: 409, code: 'QUEUE_FULL', error: 'A fila comporta até 200 itens.' };
       }
@@ -733,6 +785,7 @@ export class WatchTogetherManager {
       const next = [...queue];
       const [item] = next.splice(from, 1);
       if (action === 'queue_reorder') next.splice(payload.toIndex, 0, item);
+      this.recordEventId(room, eventId);
       room.queue = next;
       room.queueVersion = (room.queueVersion || 0) + 1;
       room.version += 1;
@@ -800,6 +853,9 @@ export class WatchTogetherManager {
     }
 
     if (action === 'ended' || action === 'playback_next' || action === 'playback_failed') {
+      if (action === 'playback_failed' && participant.participantId !== room.hostId) {
+        return { ok: false, status: 403, code: 'HOST_ONLY', error: 'Somente o anfitrião pode avançar por erro do player.' };
+      }
       if (action === 'playback_failed' && ![2, 100, 101, 150].includes(payload.errorCode)) {
         return { ok: false, status: 400, code: 'INVALID_PLAYBACK_FAILURE', error: 'Falha permanente de reprodução não confirmada.' };
       }
@@ -809,8 +865,14 @@ export class WatchTogetherManager {
       if (action === 'playback_failed') {
         this.pushSystemMessage(room, `O YouTube não conseguiu reproduzir o item atual (código ${payload.errorCode}).`, now);
       }
+      const preservePause = action === 'playback_failed' && room.playback.status === 'paused';
       if (this.advanceQueue(room, participant, now)) {
         room.version += 1;
+        if (preservePause) {
+          room.playback.status = 'paused';
+          room.sessionState = SESSION_STATES.PAUSED;
+          room.lastPauseVersion = room.version;
+        }
         room.lastPlaybackVersion = room.version;
         room.lastPlaybackAction = action;
         room.lastActivityAt = now;
@@ -1091,6 +1153,17 @@ export class WatchTogetherManager {
       if (!nextMedia || !nextMedia.provider || (!nextMedia.videoId && !nextMedia.playlistId)) {
         return { ok: false, status: 400, code: 'INVALID_MEDIA', error: 'Novo conteúdo inválido.' };
       }
+      if (nextMedia.sourcePlaylistId && Array.isArray(resolvedQueueItems)) {
+        const remaining = (room.queue || []).filter(item => item.media.sourcePlaylistId !== nextMedia.sourcePlaylistId);
+        if (remaining.length + resolvedQueueItems.length > MAX_PLAYLIST_ITEMS) {
+          return { ok: false, status: 409, code: 'QUEUE_FULL', error: 'A fila comporta até 200 itens.' };
+        }
+        room.queue = [...resolvedQueueItems.map((media, index) => ({
+          id: `${room.roomId}:${room.version + 1}:${index}`, media, addedBy: participant.participantId
+        })), ...remaining];
+        room.queueVersion = (room.queueVersion || 0) + 1;
+      }
+      this.recordEventId(room, eventId);
       room.sessionState = SESSION_STATES.PAUSED;
       // Substitui integralmente o conteúdo e limpa qualquer estado residual de playlist anterior se o novo for VIDEO
       room.media = buildNormalizedRoomMedia(nextMedia);

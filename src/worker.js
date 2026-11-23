@@ -26,7 +26,7 @@ import {
 import {
   SUPPORTED_EXTERNAL_PROVIDERS,
   parseAndValidateExternalUrl,
-  verifyExternalMediaEmbed
+  prepareWatchTogetherMedia
 } from './shared/watch-together-providers.mjs';
 import {
   WatchTogetherManager,
@@ -2707,8 +2707,8 @@ export default {
       } catch (_) {}
       const parsed = parseAndValidateExternalUrl(body && body.url);
       if (!parsed.ok) return jsonResponse(parsed, 400);
-      const verified = await verifyExternalMediaEmbed(parsed);
-      if (!verified.ok) return jsonResponse(verified, 422);
+      const verified = await prepareWatchTogetherMedia(parsed, { youtubeApiKey: env?.YOUTUBE_DATA_API_KEY });
+      if (!verified.ok) return jsonResponse(verified, verified.status);
       return jsonResponse(verified);
     }
 
@@ -2719,8 +2719,8 @@ export default {
       } catch (_) {}
       const parsed = parseAndValidateExternalUrl(body && body.url);
       if (!parsed.ok) return jsonResponse(parsed, 400);
-      const verified = await verifyExternalMediaEmbed(parsed);
-      if (!verified.ok) return jsonResponse(verified, 422);
+      const verified = await prepareWatchTogetherMedia(parsed, { youtubeApiKey: env?.YOUTUBE_DATA_API_KEY });
+      if (!verified.ok) return jsonResponse(verified, verified.status);
       const clientIp = request.headers.get('cf-connecting-ip') || 'edge';
 
       // Quando Durable Object WATCH_TOGETHER_ROOMS estiver vinculado (Produção / Staging Cloudflare),
@@ -2737,6 +2737,7 @@ export default {
               hostName: body.hostName || body.name,
               hostAvatar: body.hostAvatar || body.avatar,
               media: verified.media,
+              followingItems: verified.followingItems,
               maxParticipants: body.maxParticipants,
               controlMode: body.controlMode,
               clientIp
@@ -2749,6 +2750,7 @@ export default {
         hostName: body.hostName || body.name,
         hostAvatar: body.hostAvatar || body.avatar,
         media: verified.media,
+        followingItems: verified.followingItems,
         maxParticipants: body.maxParticipants,
         controlMode: body.controlMode,
         clientIp
@@ -2846,19 +2848,6 @@ export default {
             participantId: peerRecord.participantId || msg.participantId,
             participantToken: peerRecord.token || msg.participantToken
           };
-          if (cmd.action === 'change_video') {
-            const parsed = parseAndValidateExternalUrl(cmd.url);
-            if (!parsed.ok) {
-              serverSock.send(JSON.stringify({ type: 'wt_error', ...parsed }));
-              return;
-            }
-            const verified = await verifyExternalMediaEmbed(parsed);
-            if (!verified.ok) {
-              serverSock.send(JSON.stringify({ type: 'wt_error', ...verified }));
-              return;
-            }
-            cmd.media = verified.media;
-          }
           const result = await watchTogether.applyRoomCommand(normId, cmd, { youtubeApiKey: env?.YOUTUBE_DATA_API_KEY });
           if (!result.ok) {
             serverSock.send(JSON.stringify({ type: 'wt_error', ...result }));
@@ -2919,13 +2908,6 @@ export default {
           try {
             body = await request.json();
           } catch (_) {}
-          if (subAction === 'command' && body && body.action === 'change_video') {
-            const parsed = parseAndValidateExternalUrl(body.url);
-            if (!parsed.ok) return jsonResponse(parsed, 400);
-            const verified = await verifyExternalMediaEmbed(parsed);
-            if (!verified.ok) return jsonResponse(verified, 422);
-            body.media = verified.media;
-          }
           const stub = env.WATCH_TOGETHER_ROOMS.get(env.WATCH_TOGETHER_ROOMS.idFromName(normId));
           return stub.fetch(
             new Request(`https://wt-do.internal/${subAction}`, {
@@ -2973,13 +2955,6 @@ export default {
 
         if (subAction === 'command') {
           const cmd = { ...body };
-          if (cmd.action === 'change_video') {
-            const parsed = parseAndValidateExternalUrl(cmd.url);
-            if (!parsed.ok) return jsonResponse(parsed, 400);
-            const verified = await verifyExternalMediaEmbed(parsed);
-            if (!verified.ok) return jsonResponse(verified, 422);
-            cmd.media = verified.media;
-          }
           const result = await watchTogether.applyRoomCommand(normId, cmd, { youtubeApiKey: env?.YOUTUBE_DATA_API_KEY });
           if (!result.ok) return jsonResponse(result, result.status || 400);
           if ((result.presenceChanged || (!result.heartbeat && !result.duplicate && !result.staleIgnored && !result.unchanged)) && result.state) {
@@ -3170,25 +3145,14 @@ export class WatchTogetherRoomDO {
             participantId: peer.participantId || msg.participantId,
             participantToken: peer.token || msg.participantToken
           };
-          if (cmd.action === 'change_video') {
-            const parsed = parseAndValidateExternalUrl(cmd.url);
-            if (!parsed.ok) {
-              serverSock.send(JSON.stringify({ type: 'wt_error', ...parsed }));
-              return;
-            }
-            const verified = await verifyExternalMediaEmbed(parsed);
-            if (!verified.ok) {
-              serverSock.send(JSON.stringify({ type: 'wt_error', ...verified }));
-              return;
-            }
-            cmd.media = verified.media;
-          }
           const result = await this.manager.applyRoomCommand(this.roomId, cmd, { youtubeApiKey: this.env?.YOUTUBE_DATA_API_KEY });
           if (!result.ok) {
             serverSock.send(JSON.stringify({ type: 'wt_error', ...result }));
           } else if ((result.presenceChanged || (!result.heartbeat && !result.duplicate && !result.staleIgnored && !result.unchanged)) && result.state) {
             await this.persistRoom();
             this.broadcastState(result.state, { closeAllAfter: Boolean(result.closed || result.state.closed) });
+          } else if (result.replayRecorded) {
+            await this.persistRoom();
           } else if (result.heartbeat && result.state?.version > Number(cmd.baseVersion || 0)) {
             serverSock.send(JSON.stringify({ type: 'wt_state', state: result.state }));
           }
@@ -3288,6 +3252,7 @@ export class WatchTogetherRoomDO {
       if (path === '/command') {
         const result = await this.manager.applyRoomCommand(targetId, body, { youtubeApiKey: this.env?.YOUTUBE_DATA_API_KEY });
         if (!result.ok) return jsonResponse(result, result.status || 400);
+        if (result.replayRecorded) await this.persistRoom();
         if (!result.duplicate && !result.staleIgnored && !result.unchanged && result.state) {
           await this.persistRoom();
           if (!result.heartbeat || result.presenceChanged) {

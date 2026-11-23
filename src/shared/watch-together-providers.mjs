@@ -529,7 +529,9 @@ export async function resolveYouTubeQueueLink(parsed, { youtubeApiKey, fetchImpl
       for (const item of data.items) {
         const videoId = item.contentDetails?.videoId;
         if (item.status?.privacyStatus === 'private' || !YOUTUBE_VIDEO_ID_RE.test(videoId || '')) continue;
-        items.push({ position: item.snippet?.position, media: toVideo(videoId, item.snippet?.title) });
+        items.push({ position: item.snippet?.position, media: {
+          ...toVideo(videoId, item.snippet?.title), sourcePlaylistId: parsed.playlistId
+        } });
       }
       pageToken = data.nextPageToken;
       if (!pageToken) break;
@@ -540,7 +542,37 @@ export async function resolveYouTubeQueueLink(parsed, { youtubeApiKey, fetchImpl
   if (pageToken) return failure(422, 'YOUTUBE_IMPORT_LIMIT', 'A playlist excede o limite de 200 itens.');
   if (!items.length) return failure(422, 'YOUTUBE_PLAYLIST_EMPTY', 'A playlist não contém vídeos acessíveis.');
   items.sort((a, b) => (a.position ?? Infinity) - (b.position ?? Infinity));
-  return { ok: true, items: items.map(item => item.media) };
+  return { ok: true, items: items.map(item => item.media), positions: items.map(item => item.position) };
+}
+
+export async function prepareWatchTogetherMedia(parsed, { youtubeApiKey, fetchImpl } = {}) {
+  if (!parsed?.ok) return { ...parsed, ok: false, status: 400 };
+  if (parsed.provider !== 'youtube' || parsed.mediaKind !== 'PLAYLIST') {
+    const verified = await verifyExternalMediaEmbed(parsed, fetchImpl);
+    return verified.ok ? verified : { ...verified, status: 422 };
+  }
+
+  const resolved = await resolveYouTubeQueueLink(parsed, { youtubeApiKey, fetchImpl });
+  if (!resolved.ok) return resolved;
+  const { items, positions } = resolved;
+  const selectedPosition = positions.indexOf(parsed.playlistIndex);
+  let index;
+  if (parsed.initialVideoId) {
+    index = items[selectedPosition]?.videoId === parsed.initialVideoId
+      ? selectedPosition : items.findIndex(item => item.videoId === parsed.initialVideoId);
+  } else {
+    index = positions.findIndex(position => position >= parsed.playlistIndex);
+    if (index < 0 && parsed.playlistIndex === 0) index = 0;
+  }
+  if (index < 0) {
+    return { ok: false, status: 422, code: 'YOUTUBE_START_ITEM_UNAVAILABLE',
+      error: 'O vídeo inicial não está disponível na playlist. Selecione outro item ou use o link da playlist.' };
+  }
+  return {
+    ok: true, embeddable: true,
+    media: { ...items[index], startSeconds: parsed.startSeconds },
+    followingItems: items.slice(index + 1)
+  };
 }
 
 export async function verifyExternalMediaEmbed(parsedMedia, fetchImpl = globalThis.fetch) {

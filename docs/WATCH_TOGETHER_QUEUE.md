@@ -12,6 +12,15 @@
 - O cliente usa a versão da sala e o ID do item atual para descartar eventos antigos. Entre vídeos individuais do YouTube, preserva o iframe e espera o vídeo correto ficar pronto antes de aplicar a posição compartilhada. Durante a transição, eventos do player não geram play ou pause para a sala.
 - Se o iframe não responder, o cliente tenta remontá-lo. A tela de erro permite recarregar o player da mesma sala. O controle Tela cheia funciona quando o navegador oferece a Fullscreen API. Se o navegador encerrar tela cheia ao trocar o iframe, use o controle novamente.
 
+## Playlist canônica do YouTube
+
+- Criar sala e usar Reproduzir agora resolvem a playlist pelo backend. O item corrente e cada item futuro são vídeos individuais. `sourcePlaylistId` identifica a origem sem ativar a playlist nativa do iframe. A abertura respeita o vídeo ou índice inicial do link quando disponível. Reproduzir agora coloca os sucessores antes dos itens de outras origens.
+- Adicionar à fila resolve a lista completa, preserva o vídeo em reprodução e agrupa solicitações simultâneas da mesma playlist. Enquanto a origem estiver no item atual ou na fila, outra adição da mesma playlist mantém a sequência existente. Cada ocorrência de um vídeo dentro da playlist continua com seu próprio ID.
+- O backend consulta páginas da API oficial, ordena por posição e ignora entradas privadas ou sem ID de vídeo válido. A lista importada é um snapshot. Reimporte para aplicar mudanças feitas no YouTube. Falhas definitivas de incorporação podem avançar a fila quando o anfitrião identifica o vídeo atual. Falhas locais de HTML5, origem ou autoplay mantêm a posição da sala disponível para recuperação.
+- O servidor exige `YOUTUBE_DATA_API_KEY` para playlists. Se estiver ausente, responde 503 `YOUTUBE_IMPORT_UNCONFIGURED`, sem criar uma sequência a partir do navegador. Links de vídeo individual continuam disponíveis. Para salas abertas no formato antigo, o cliente mostra um aviso para escolher outro vídeo ou reimportar o link.
+
+[API oficial de itens da playlist](https://developers.google.com/youtube/data/reference/rest/v3/playlistItems/list) · [Estados e erros do player](https://developers.google.com/youtube/iframe_api_reference)
+
 O projeto usa o mesmo motor autoritativo no Node com Socket.IO, no Worker e no Durable Object. O comando chega pelo transporte já conectado ou por `POST /api/watch-together/rooms/:roomId/command`. Cada conexão recebe o snapshot completo em `wt_state` ou no resultado de entrada. O Node mantém o estado em memória. O Durable Object armazena fila, identidade do item, versões e IDs recentes junto do registro da sala.
 
 ## Contrato
