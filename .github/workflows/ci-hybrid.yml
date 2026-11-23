@@ -18,7 +18,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
-      - name: Confirmar autenticação de preview
+      - name: Confirmar autenticação na primeira execução
+        if: github.run_attempt == 1
         env:
           VERCEL_PREVIEW_URL: https://cine-pomp-3m04gvnq0-cleyziz1s-projects.vercel.app
           VERCEL_PREVIEW_SHA: 6f7f7c6c2996b3719ff283c39279bdae145f3d38
@@ -27,3 +28,22 @@ jobs:
           set -euo pipefail
           node --input-type=module -e 'const r=await fetch(process.env.VERCEL_PREVIEW_URL+"/assistir-junto",{redirect:"manual"});if(![302,401,403].includes(r.status))throw Error("Prévia sem autenticação retornou "+r.status);console.log("Sem autenticação: HTTP "+r.status);await r.body?.cancel();'
           node scripts/smoke-release.mjs vercel verify
+
+      - name: Confirmar revogação da branch de teste nas reexecuções
+        if: github.run_attempt != 1
+        env:
+          VERCEL_PREVIEW_URL: https://cine-pomp-3m04gvnq0-cleyziz1s-projects.vercel.app
+          VERCEL_PREVIEW_SHA: 6f7f7c6c2996b3719ff283c39279bdae145f3d38
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/vercel-denial.log"
+          if node scripts/smoke-release.mjs vercel verify > "$output" 2>&1; then
+            echo 'A branch de teste ainda tem acesso após a revogação.'
+            exit 1
+          fi
+          if ! grep -Eq '^Preview /assistir-junto retornou HTTP (302|401|403)\.$' "$output"; then
+            cat "$output"
+            exit 1
+          fi
+          echo 'A Vercel recusou a identidade temporária revogada.'
