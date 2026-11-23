@@ -1201,6 +1201,7 @@
     const playerReloadBtn = document.getElementById('wtPlayerReloadBtn');
     const unmuteSyncBtn = document.getElementById('wtUnmuteSyncBtn');
     const fullscreenBtn = document.getElementById('wtFullscreenBtn');
+    const fsExitBtn = document.getElementById('wtFsExitBtn');
     const playerErrorOverlay = document.getElementById('wtPlayerErrorOverlay');
     const playerErrorTitle = document.getElementById('wtPlayerErrorTitle');
     const playerErrorDesc = document.getElementById('wtPlayerErrorDesc');
@@ -1275,6 +1276,8 @@
     let autoplayCheckTimer = null;
     let lastRenderedMsgCount = 0;
     let mediaLoadSeq = 0;
+    let playerUiState = 'idle';
+    let recoveryAttempts = 0;
     let playerRecoveryTimer = null;
     let savedPlayerVolume = null;
     let savedPlayerMuted = false;
@@ -1371,21 +1374,51 @@
       }
     }
 
+    function setPlayerUiState(nextUiState) {
+      playerUiState = nextUiState;
+      if (playerShell) playerShell.dataset.playerUiState = nextUiState;
+    }
+
     function armPlayerRecoveryTimeout(loadId) {
       clearPlayerRecoveryTimeout();
-      playerRecoveryTimer = setTimeout(() => {
-        if (loadId !== mediaLoadSeq || roomClosedPermanently) return;
+      const delayMs = recoveryAttempts === 0 ? 3500 : 4500;
+      playerRecoveryTimer = setTimeout(async () => {
+        if (loadId !== mediaLoadSeq || roomClosedPermanently || !roomState || !roomState.media) return;
         const st = adapter && adapter.ready ? adapter.getPlaybackState() : 'unstarted';
         if (st === 'playing' || st === 'paused' || st === 'cued') {
+          recoveryAttempts = 0;
+          setPlayerUiState(st === 'cued' ? 'ready' : st);
           showPlayerLoading(false);
           return;
         }
+        // Até 2 tentativas automáticas com limite (sem loop infinito e sem recarregar a página!)
+        if (recoveryAttempts < 2) {
+          recoveryAttempts += 1;
+          setPlayerUiState('recovering');
+          showPlayerLoading(true, `Recuperando reprodução (tentativa ${recoveryAttempts}/2)...`, false);
+          try {
+            const shouldPlay = Boolean(roomState.playback && roomState.playback.status === 'playing');
+            const expected = computeServerExpectedSec(roomState.playback);
+            if (recoveryAttempts === 1 && adapter && adapter.ready) {
+              await adapter.load(roomState.media, { startSeconds: expected, autoplay: shouldPlay });
+              if (shouldPlay) attemptSynchronizedPlay();
+            } else {
+              destroyAdapter();
+              await applyAuthoritativeRoomState(roomState, { forceApply: true });
+            }
+          } catch (_) {}
+          if (loadId === mediaLoadSeq) {
+            armPlayerRecoveryTimeout(loadId);
+          }
+          return;
+        }
+        setPlayerUiState('error');
         showPlayerLoading(
           true,
-          'O player demorou para responder. Clique abaixo para iniciar ou recuperar sem recarregar a página.',
+          'O player não respondeu automaticamente (possível bloqueio de autoplay ou lentidão de rede). Clique para iniciar ou recarregar o player.',
           true
         );
-      }, 6000);
+      }, delayMs);
     }
 
     function clearPauseReinforceTimers() {
@@ -2249,13 +2282,24 @@
         nextMediaKind === 'PLAYLIST' &&
         Boolean(nextPlaylistId && prevPlaylistId === nextPlaylistId);
 
+      const nextCanonicalVideoId = state.media && state.media.videoId ? String(state.media.videoId).trim() : '';
+      const hasCanonical11CharVideo = /^[A-Za-z0-9_-]{11}$/.test(nextCanonicalVideoId);
+      const adapterVideoMismatch = Boolean(
+        adapter &&
+        adapter.ready &&
+        hasCanonical11CharVideo &&
+        adapter.currentVideoId &&
+        adapter.currentVideoId !== nextCanonicalVideoId
+      );
+
       const mediaChanged =
         !adapter ||
         switchedQueueItem ||
+        adapterVideoMismatch ||
         prevProvider !== (state.media && state.media.provider) ||
         prevMediaKind !== nextMediaKind ||
         (nextMediaKind === 'PLAYLIST'
-          ? prevPlaylistId !== nextPlaylistId
+          ? prevPlaylistId !== nextPlaylistId || (hasCanonical11CharVideo && nextCanonicalVideoId !== prevMediaId)
           : state.media && state.media.videoId !== prevMediaId);
 
       const playlistTrackChanged =
@@ -2303,6 +2347,8 @@
 
       if (mediaChanged && state.media) {
         const loadId = ++mediaLoadSeq;
+        recoveryAttempts = 0;
+        setPlayerUiState('loading');
         showPlayerError(null);
         if (unmuteSyncBtn) unmuteSyncBtn.classList.add('hidden');
         setRemoteGuard(2200);
@@ -2320,9 +2366,8 @@
           }
         }
 
-        // Fast-path para troca repetida de vídeos individuais do mesmo provedor YouTube sem recriar o iframe
+        // Reutiliza o iframe YouTube pronto na troca de vídeo/fila (preserva Fullscreen e evita tela preta!)
         if (
-          !switchedQueueItem &&
           adapter &&
           adapter.ready &&
           prevProvider === 'youtube' &&
@@ -2602,7 +2647,11 @@
       if (adapter && adapter.capabilities && adapter.capabilities.sync === false) return;
 
       if (nextState === 'playing' || nextState === 'paused' || nextState === 'cued') {
+        recoveryAttempts = 0;
+        setPlayerUiState(nextState === 'cued' ? 'ready' : nextState);
         showPlayerLoading(false);
+      } else if (nextState === 'buffering') {
+        setPlayerUiState('buffering');
       }
 
       if (nextState === 'playing' && unmuteSyncBtn && adapter && !adapter.isMuted()) {
@@ -3391,6 +3440,17 @@
       };
       document.addEventListener('fullscreenchange', updateFsLabel);
       document.addEventListener('webkitfullscreenchange', updateFsLabel);
+      document.addEventListener('fullscreenerror', () => {
+        showOperationalToast('Não foi possível ativar tela cheia neste navegador.');
+      });
+      if (fsExitBtn) {
+        fsExitBtn.addEventListener('click', async () => {
+          try {
+            if (document.exitFullscreen) await document.exitFullscreen();
+            else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+          } catch (_) {}
+        });
+      }
       fullscreenBtn.addEventListener('click', async () => {
         try {
           const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
