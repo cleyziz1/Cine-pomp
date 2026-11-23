@@ -292,7 +292,8 @@ function recordFailedLogin(ip) {
 // FASE 1 — RBAC: AUTENTICAÇÃO E AUTORIZAÇÃO DE ADMINISTRADOR (Web Crypto HMAC)
 // ============================================================================
 function getAdminPassword(env) {
-  return (env && env.ADMIN_PASSWORD ? String(env.ADMIN_PASSWORD) : 'admin-pompeia-2026').trim();
+  if (env?.ENVIRONMENT === 'preview') return '';
+  return String(env?.ADMIN_PASSWORD || '').trim();
 }
 
 function getAdminSecret(env) {
@@ -341,7 +342,7 @@ function extractBearerToken(request) {
 
 async function verifyAdminRequest(request, env) {
   const token = extractBearerToken(request);
-  if (!token || revokedTokens.has(token)) return false;
+  if (!getAdminPassword(env) || !token || revokedTokens.has(token)) return false;
   const parts = token.split('.');
   if (parts.length !== 2) return false;
   const [payloadB64, sig] = parts;
@@ -1833,6 +1834,7 @@ export default {
           audiovisualAudit: true
         },
         environment: (env && env.ENVIRONMENT) || 'production',
+        releaseSha: /^[a-f0-9]{40}$/.test(env?.RELEASE_SHA || '') ? env.RELEASE_SHA : null,
         officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
         syncStatus: lastAutoSyncState.status,
         lastReconciledAt: lastAutoSyncState.lastCompletedAt,
@@ -1842,6 +1844,7 @@ export default {
 
     // 0. Autenticação e RBAC (/api/auth/*) com rate limiting + comparação em tempo constante
     if (path === '/api/auth/login' && request.method === 'POST') {
+      if (!getAdminPassword(env)) return jsonResponse({ error: 'Administração indisponível.' }, 503);
       const clientIp = getClientIp(request);
       const rl = checkLoginRateLimit(clientIp);
       if (!rl.allowed) {

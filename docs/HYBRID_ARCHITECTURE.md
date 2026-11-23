@@ -26,10 +26,10 @@
 | `/api/videos/:id/thumbnails/*` | `GET` | `meta`, `thumbnails.vtt` e recorte de sprites na linha do tempo |
 
 ## Ambientes: Homologação vs. Produção
-- **Cloudflare Staging:** `npx wrangler deploy --env staging` (`cine-pomp-staging`)
-- **Cloudflare Production:** `npx wrangler deploy` (`cine-pomp`)
-- **Vercel Preview (Homologação):** deploy automático em Pull Requests / branch `staging`
-- **Vercel Production:** somente após aprovação explícita
+- **Cloudflare Preview:** Workers Builds cria um preview por branch com Durable Objects isolados. Use a URL imutável do build para smoke com escrita.
+- **Cloudflare Staging:** o GitHub Actions publica `cine-pomp-staging` por disparo autorizado da branch `staging`, após configurar o environment.
+- **Cloudflare Production:** Workers Builds executa o deploy de `cine-pomp` a partir de `main`. O build vincula SHA e versão publicada.
+- **Vercel Preview e Production:** a integração Git cria os deployments. O Actions pode validar o preview protegido por `target_env=smoke-vercel`. Os rewrites continuam apontando para produção. Consulte [as evidências e os pré-requisitos de publicação](CINE_POMPEIA_RELEASE_AUDIT.md).
 
 ## Custos e Limites dos Planos Gratuitos
 - **Vercel Hobby (Gratuito):** `100 GB`/mês de banda Fast Data Transfer; sem funções serverless ativas neste projeto (custo `$0`).
@@ -37,13 +37,7 @@
 - **Google Drive:** armazenamento existente do usuário (sem custo adicional).
 
 ## Procedimento de Reversão (Rollback)
-1. **Reversão completa para o ponto pré-migração híbrida (tag criada antes das alterações):**
-   ```powershell
-   git checkout backup/pre-hybrid-vercel-cloudflare
-   ```
-2. **Reversão em produção após merge/deploy:**
-   ```powershell
-   git revert HEAD --no-edit
-   git push origin main
-   ```
-   A Cloudflare restaura automaticamente o Worker anterior em ~45s e o site continua 100% operacional em `https://cine-pomp.cz-santosf.workers.dev` mesmo sem a Vercel.
+1. Identificar o commit/deployment saudável e a alteração a reverter; confirmar a existência de referências de backup, sem assumir que uma tag histórica existe ou que HEAD é o commit correto.
+2. Preparar a reversão em branch/worktree própria, preservando alterações locais. Revisar compatibilidade de API, frontend, mídia e estado persistente; validar o candidato e obter aprovação humana.
+3. Coordenar a publicação nos dois provedores. A integração de uma reversão em main pode publicar tanto pela Vercel Git quanto pelo Workers Builds. Para restaurar uma versão diretamente pelo provedor, registre a versão revertida e sincronize a alteração no GitHub antes de uma nova publicação.
+4. Verificar o resultado no ambiente autorizado. Não há garantia de duração, disponibilidade contínua ou restauração automática de dados/estado de Durable Objects. Este procedimento não autoriza deploy durante uma tarefa documental.

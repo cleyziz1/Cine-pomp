@@ -192,7 +192,7 @@ app.use((req, res, next) => {
 // ==========================================
 // FASE 1 — CONTROLE DE ACESSO BASEADO EM PAPÉIS (RBAC: ADMIN vs USUÁRIO COMUM)
 // ==========================================
-const ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || 'admin-pompeia-2026').trim();
+const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || '').trim();
 const ADMIN_TOKEN_SECRET =
   (process.env.ADMIN_TOKEN_SECRET || '').trim() ||
   crypto.createHash('sha256').update(`${ADMIN_PASSWORD}::cine_pompeia_rbac_v1`).digest('hex');
@@ -211,7 +211,7 @@ function createAdminToken() {
 }
 
 function verifyAdminToken(token) {
-  if (!token || typeof token !== 'string' || revokedTokens.has(token)) return null;
+  if (!ADMIN_PASSWORD || !token || typeof token !== 'string' || revokedTokens.has(token)) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payloadB64, sig] = parts;
@@ -265,6 +265,7 @@ const LOCAL_LOGIN_RATE_LIMIT_MAX = 8;
 const LOCAL_LOGIN_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 
 app.post('/api/auth/login', (req, res) => {
+  if (!ADMIN_PASSWORD) return res.status(503).json({ error: 'Administração indisponível.' });
   const clientIp =
     (req.headers['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0].trim() : '') ||
     req.socket.remoteAddress ||
