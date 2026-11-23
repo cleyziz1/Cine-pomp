@@ -1518,7 +1518,10 @@
           activeThumb.className = 'wt-queue-thumb';
           activeThumb.alt = '';
           activeThumb.loading = 'lazy';
+          activeThumb.addEventListener('load', () => activeThumb.classList.add('loaded'), { once: true });
+          activeThumb.addEventListener('error', () => activeThumb.classList.add('loaded'), { once: true });
           activeThumb.src = activeThumbUrl;
+          if (activeThumb.complete) activeThumb.classList.add('loaded');
           activeThumbFrame.append(activeThumb);
         }
         const activeBadge = document.createElement('span');
@@ -1576,7 +1579,10 @@
           thumb.className = 'wt-queue-thumb';
           thumb.alt = '';
           thumb.loading = 'lazy';
+          thumb.addEventListener('load', () => thumb.classList.add('loaded'), { once: true });
+          thumb.addEventListener('error', () => thumb.classList.add('loaded'), { once: true });
           thumb.src = thumbUrl;
+          if (thumb.complete) thumb.classList.add('loaded');
           thumbnailFrame.append(thumb);
         }
         const order = document.createElement('span');

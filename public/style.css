@@ -1187,7 +1187,7 @@ body {
   cursor: pointer;
 }
 
-.screen-reactions-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 15; }
+.screen-reactions-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 28; }
 .floating-reaction {
   position: absolute;
   bottom: 10px;
@@ -1206,7 +1206,7 @@ body {
   margin-top: 2px;
 }
 @keyframes floatUpReaction {
-  0% { transform: translateY(0) scale(0.6); opacity: 0; }
+  0% { transform: translateY(0) scale(0.72); opacity: 0.92; }
   15% { transform: translateY(-25px) scale(1.15); opacity: 1; }
   100% { transform: translateY(-260px) scale(0.95); opacity: 0; }
 }
@@ -1233,7 +1233,7 @@ body {
   border: 1px solid rgba(82, 123, 255, 0.35);
 }
 .sync-timer { font-family: monospace; font-size: 0.9rem; color: var(--gold); }
-.reaction-bar { display: flex; align-items: center; gap: 0.4rem; }
+.reaction-bar { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
 .reaction-label { font-size: 0.78rem; color: var(--text-muted); }
 .reaction-btn {
   background: var(--bg-card);
@@ -1242,7 +1242,10 @@ body {
   font-size: 1.15rem;
   padding: 0.28rem 0.55rem;
   cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
 }
+.reaction-btn:hover { border-color: rgba(245, 197, 24, 0.55); transform: translateY(-1px); }
+.reaction-btn.is-reacting { transform: scale(1.22); border-color: var(--gold); background: rgba(245, 197, 24, 0.18); }
 
 /* 12 Poltronas */
 .seating-auditorium {
@@ -1268,6 +1271,7 @@ body {
 .row-label { font-size: 0.7rem; font-weight: 700; color: var(--text-muted); width: 68px; text-align: center; }
 .seat-row { display: grid; grid-template-columns: repeat(6, minmax(84px, 115px)); gap: 0.75rem; justify-content: center; flex: 1; }
 @media (max-width: 768px) { .seat-row { grid-template-columns: repeat(3, 1fr); } .row-label { display: none; } }
+@media (max-width: 420px) { .seat-row { grid-template-columns: repeat(2, 1fr); } }
 
 .cinema-seat {
   position: relative;
@@ -1405,4 +1409,187 @@ body {
 .active-rooms-section { margin-top: 1.25rem; }
 .section-divider { text-align: center; font-size: 0.76rem; color: var(--text-muted); margin-bottom: 0.65rem; text-transform: uppercase; }
 .active-rooms-list { display: flex; flex-direction: column; gap: 0.45rem; }
-.active-room-item { display: flex; align-items: center; justify-content: space-between; background: var(--bg-card); padding: 0.55rem 0.85rem; border-radius: 10px; border: 1px solid var(--border-color); font-size: 0.82rem; cursor: pointer; }
+.active-room-item { display: flex; align-items: center; justify-content: space-between; background: var(--bg-card); padding: 0.55rem 0.85rem; border-radius: 10px; border: 1px solid var(--border-color); font-size: 0.82rem; cursor: pointer; transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, background 0.2s ease; }
+
+/* ==========================================
+   SISTEMA DE MOVIMENTO CINEMATOGRÁFICO (FASE 3–5)
+   GPU-only (transform & opacity), sutil e responsivo
+   ========================================== */
+@keyframes cineFadeSlideIn {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes cineModalPop {
+  from { opacity: 0; transform: translateY(10px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes cineBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes cineSeatPop {
+  0% { transform: scale(0.94); }
+  60% { transform: scale(1.04); }
+  100% { transform: scale(1); }
+}
+
+@keyframes cineShimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+/* Transições suaves entre views e seções */
+#entryPortalView:not(.hidden),
+#catalogView:not(.hidden),
+#roomView:not(.hidden),
+#watchTogetherView:not(.hidden) {
+  animation: cineFadeSlideIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Hover fluido nos cards de filmes e portal */
+.movie-card,
+.catalog-card,
+.portal-card,
+.action-option-card {
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.26s ease, border-color 0.22s ease;
+  will-change: transform;
+}
+
+.movie-card:hover,
+.catalog-card:hover {
+  transform: translateY(-6px) scale(1.02);
+  box-shadow: 0 18px 36px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(245, 197, 24, 0.32);
+}
+
+.movie-card img,
+.catalog-card img {
+  transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.28s ease;
+}
+
+.movie-card:hover img,
+.catalog-card:hover img {
+  transform: scale(1.04);
+}
+
+.action-option-card:hover,
+.active-room-item:hover {
+  transform: translateY(-2px);
+  border-color: rgba(245, 197, 24, 0.38);
+}
+
+/* Microinterações em botões */
+.btn-primary,
+.btn-blue-pill,
+.btn-gold,
+.btn-secondary,
+.btn-icon,
+.avatar-btn,
+.btn-close-floating {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, filter 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+}
+
+.btn-primary:hover:not(:disabled),
+.btn-blue-pill:hover:not(:disabled),
+.btn-gold:hover:not(:disabled),
+.btn-secondary:hover:not(:disabled),
+.avatar-btn:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.07);
+}
+
+.btn-primary:active:not(:disabled),
+.btn-blue-pill:active:not(:disabled),
+.btn-gold:active:not(:disabled),
+.btn-secondary:active:not(:disabled),
+.avatar-btn:active,
+.btn-close-floating:active {
+  transform: scale(0.96);
+}
+
+/* Modais com entrada cinematográfica */
+.modal-backdrop:not(.hidden) {
+  animation: cineBackdropIn 0.22s ease both;
+}
+
+.modal-backdrop:not(.hidden) .modal-card,
+.modal-backdrop:not(.hidden) .lobby-card,
+.modal-backdrop:not(.hidden) .detail-modal-card {
+  animation: cineModalPop 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Plateia / Poltronas com arco de tela iluminado e transições de ocupação */
+.seating-auditorium {
+  position: relative;
+}
+
+.seating-auditorium::before {
+  content: '';
+  display: block;
+  width: min(76%, 540px);
+  height: 4px;
+  margin: 0 auto 0.6rem;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent 0%, rgba(245, 197, 24, 0.65) 50%, transparent 100%);
+  box-shadow: 0 0 18px rgba(245, 197, 24, 0.35);
+}
+
+.cinema-seat {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.24s ease, border-color 0.22s ease, background 0.24s ease;
+}
+
+.cinema-seat:hover:not(.occupied) {
+  transform: translateY(-3px) scale(1.03);
+  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(245, 197, 24, 0.35);
+}
+
+.cinema-seat:active {
+  transform: scale(0.96);
+}
+
+.cinema-seat.mine {
+  box-shadow: 0 0 18px rgba(245, 158, 11, 0.32);
+  animation: cineSeatPop 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Skeleton loading reutilizável */
+.cine-skeleton {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.04) 25%, rgba(255, 255, 255, 0.1) 50%, rgba(255, 255, 255, 0.04) 75%);
+  background-size: 200% 100%;
+  animation: cineShimmer 1.4s ease-in-out infinite;
+  border-radius: 10px;
+}
+
+/* Notificações / feedback discreto */
+.error-banner:not(.hidden),
+.toast-notification {
+  animation: cineFadeSlideIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #entryPortalView:not(.hidden),
+  #catalogView:not(.hidden),
+  #roomView:not(.hidden),
+  #watchTogetherView:not(.hidden),
+  .modal-backdrop:not(.hidden),
+  .modal-backdrop:not(.hidden) .modal-card,
+  .modal-backdrop:not(.hidden) .lobby-card,
+  .modal-backdrop:not(.hidden) .detail-modal-card,
+  .cinema-seat.mine,
+  .cine-skeleton,
+  .error-banner:not(.hidden),
+  .toast-notification {
+    animation: none !important;
+  }
+  .movie-card,
+  .catalog-card,
+  .cinema-seat,
+  .btn-primary,
+  .btn-gold,
+  .btn-blue-pill,
+  .btn-secondary {
+    transition-duration: 0.01ms !important;
+  }
+}
