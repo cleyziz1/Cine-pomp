@@ -47,10 +47,16 @@ test('WatchTogether stability: HTML/CSS/JS expose loading recovery, fullscreen, 
   assert.match(html, /id="wtPlayerLoadingOverlay"/);
   assert.match(html, /id="wtEventToasts"/);
   assert.match(html, /id="wtFullscreenBtn"/);
+  assert.match(html, /id="wtFsExitBtn"/);
   assert.match(css, /\.wt-event-toast\.visible/);
   assert.match(css, /\.wt-player-loading-overlay/);
+  assert.match(css, /\.wt-ambient-backdrop\s*\{\s*display:\s*none;/);
+  assert.match(css, /\.wt-player-shell:fullscreen \.wt-player-aspect[\s\S]*max-height:\s*none !important;/);
   assert.match(js, /showOperationalToast/);
   assert.match(js, /armPlayerRecoveryTimeout/);
+  assert.match(js, /setPlayerUiState/);
+  assert.match(js, /adapterVideoMismatch/);
+  assert.match(js, /fullscreenerror/);
   assert.match(js, /mediaLoadSeq/);
   assert.match(js, /uniqueParticipantsMap/);
   assert.match(js, /getOrCreateClientSessionId/);
