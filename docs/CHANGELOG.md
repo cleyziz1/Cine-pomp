@@ -15,3 +15,7 @@
   - **Depois (React + Vite em `public/dist/`)**: carga inicial de **~126.9 kB gzip** (`index.js` 2.32 kB, `index.css` 2.02 kB, `PortalPage` 1.16 kB, `vendor-react` 65.72 kB, `vendor-motion` 48.55 kB, `vendor-icons` 6.17 kB); chunks sob demanda (`CatalogPage` 1.82 kB, `WatchTogetherPage` 3.55 kB, `ChunkedUploadModal` 3.53 kB, `vendor-hls` 180.32 kB carregado apenas em streams `.m3u8`).
 - **Validação**: `npm run build:vercel`, `npm run lint` e `npm test` — **67/67 testes passando**.
 - **Pendências do Codex**: Implementação das rotas `/api/uploads/*` e `audioTracks` estruturado conforme `docs/FRONTEND_REQUESTS.md`.
+
+## 2026-11-23 — Bloco 3: Correção da Build Cloudflare após PR #22 (`5b635e1`)
+- **Causa raiz comprovada pelos logs do build `e367f9c8-992e-4e51-a12a-9e6434286860`**: `npm clean-install --progress=false` falhou com `code 1` em `node_modules/ffmpeg-static/install.js` (`Error: Failed to download ffmpeg b6.1.1.`, `statusCode: 500` em `https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/linux-x64.LICENSE`).
+- **Correção**: movidos `ffmpeg-static` e `ffprobe-static` para `optionalDependencies` em `package.json` e `package-lock.json`, protegendo Cloudflare Workers Builds e Vercel contra indisponibilidade externa de binários nativos que o Worker não utiliza.
