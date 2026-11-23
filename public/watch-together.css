@@ -1229,6 +1229,98 @@
   }
 }
 
+@keyframes wtQueueItemIn {
+  from {
+    opacity: 0;
+    transform: translateX(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes wtSyncPulseGlow {
+  0% {
+    box-shadow: 0 0 0 0 rgba(229, 169, 60, 0.52);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(229, 169, 60, 0);
+    transform: scale(1.03);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(229, 169, 60, 0);
+    transform: scale(1);
+  }
+}
+
+@keyframes wtActiveGlow {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(229, 169, 60, 0.36), 0 8px 20px rgba(0, 0, 0, 0.28);
+  }
+  50% {
+    box-shadow: 0 0 0 1px rgba(253, 230, 138, 0.55), 0 10px 26px rgba(229, 169, 60, 0.16);
+  }
+}
+
+.wt-queue-item {
+  animation: wtQueueItemIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, background 0.2s ease, box-shadow 0.22s ease;
+}
+
+.wt-queue-item:hover {
+  transform: translateY(-1px);
+  border-color: rgba(229, 169, 60, 0.36);
+}
+
+.wt-queue-item.active {
+  animation: wtQueueItemIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) both, wtActiveGlow 3.6s ease-in-out infinite;
+}
+
+.wt-queue-thumb {
+  opacity: 0;
+  transition: opacity 0.28s ease, transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wt-queue-thumb.loaded {
+  opacity: 1;
+}
+
+.wt-queue-item:hover .wt-queue-thumb.loaded {
+  transform: scale(1.04);
+}
+
+.wt-ctrl-btn,
+.wt-queue-mini-btn {
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.wt-ctrl-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.wt-ctrl-btn:active:not(:disabled),
+.wt-queue-mini-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.wt-sync-pill.sync-pulse {
+  animation: wtSyncPulseGlow 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wt-queue-import-status:not(.hidden) {
+  animation: wtFadeSlideUp 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.wt-player-shell {
+  transition: box-shadow 0.3s ease, border-color 0.3s ease;
+}
+
+.wt-player-shell.wt-media-transition {
+  box-shadow: 0 0 0 2px rgba(229, 169, 60, 0.45), 0 20px 48px rgba(0, 0, 0, 0.65);
+}
+
 @media (max-width: 1120px) {
   .wt-room-stage {
     grid-template-columns: 1fr;
