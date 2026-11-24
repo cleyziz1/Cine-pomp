@@ -1,3 +1,6 @@
+const { fetchDriveMedia, matchesDriveRange } = require('./src/shared/drive-media.mjs');
+const { catalogArtwork } = require('./src/shared/catalog-artwork.mjs');
+const { preparedMediaUrl } = require('./src/shared/prepared-media.mjs');
 const { catalogAudio, detectCatalogLanguage } = require('./src/shared/catalog-audio.mjs');
 const { adminConfigured, driveWatchAddress, MEDIA_PLACEHOLDER, registerDriveWatch, socketOriginAllowed, validDriveWebhook } = require('./src/shared/backend-security.mjs');
 require('dotenv').config();
@@ -711,7 +714,7 @@ function enrichMovieWithPlaybackInfo(movie) {
   if (!cachedDiag) {
     return {
       ...movie,
-      poster: cleanPoster,
+      ...catalogArtwork({ ...movie, poster: cleanPoster }),
       posterFallbackUrl,
       duration: Number(movie.duration) || 0,
       container: /\.mkv$/i.test(movie.driveFileName || movie.fileName || '') ? 'mkv' : 'mp4',
@@ -755,6 +758,7 @@ function enrichMovieWithPlaybackInfo(movie) {
   return {
     ...movie,
     ...catalogAudio(movie, audioTracks),
+    mediaUrl: preparedMediaUrl(movie),
     poster: cleanPoster,
     posterFallbackUrl,
     duration: duration > 0 ? duration : movie.duration || 0,
@@ -3973,7 +3977,7 @@ async function handleVideoStreamRequest(req, res) {
       )}?alt=media&supportsAllDrives=true&key=${encodeURIComponent(googleApiKey)}`;
     }
 
-    const upstream = await fetch(upstreamUrl, {
+    const upstream = await fetchDriveMedia(upstreamUrl, {
       headers: upstreamHeaders,
       redirect: 'follow',
       signal: abortController.signal
@@ -3992,10 +3996,16 @@ async function handleVideoStreamRequest(req, res) {
 
     const upstreamType = upstream.headers.get('content-type') || '';
     if (upstreamType.includes('text/html')) {
+      await upstream.body?.cancel();
       logStructured('VIDEO_STREAM', 'html_blocked_by_drive', { fileId, cid: req.correlationId });
       return res.status(403).json({
-        error: 'O Google Drive retornou página de bloqueio em vez dos bytes do vídeo.'
+        error: 'O Google Drive retornou uma página de bloqueio ou cota. Tente novamente mais tarde.', code: 'DRIVE_MEDIA_BLOCKED'
       });
+    }
+
+    if (!matchesDriveRange(upstream, start, end, totalSize)) {
+      await upstream.body?.cancel();
+      return res.status(502).json({ error: 'O Google Drive devolveu um intervalo diferente do solicitado.', code: 'DRIVE_RANGE_MISMATCH' });
     }
 
     const ttfbMs = Date.now() - reqStartMs;
@@ -4097,6 +4107,7 @@ app.get('/api/videos/:id/meta', handleVideoMetadataRequest);
 app.get('/api/gdrive/meta/:fileId', handleVideoMetadataRequest);
 app.get('/api/videos/:id/stream', handleVideoStreamRequest);
 app.get('/api/gdrive/stream/:fileId', handleVideoStreamRequest);
+app.get('/api/media/:fileId', handleVideoStreamRequest);
 
 // ==========================================
 // GERENCIAMENTO DE SALAS DE CINEMA (12 POLTRONAS + WEBSOCKETS)
