@@ -1,0 +1,6 @@
+# Ações de infraestrutura pendentes
+
+- Cloudflare: disponibilizar sessão Wrangler autorizada na conta do Cine Pompeia ou token com permissão de publicar e apagar somente o Worker temporário na conta. `wrangler whoami` retornou sem autenticação. Nenhuma credencial foi alterada. Consultar o fluxo e os respectivos comandos em [TESTING.md](TESTING.md).
+- Vercel: vincular uma sessão de CLI autorizada ao projeto Cine Pompeia para enviar a versão de prévia com os rewrites isolados. `vercel whoami` retornou sem autenticação. Se a proteção estiver ativa, disponibilizar o bypass apenas no ambiente do verificador ou usar a sessão autenticada.
+- GitHub Actions não possui `CLOUDFLARE_API_TOKEN` nem `CLOUDFLARE_ACCOUNT_ID` no repositório. A publicação atual é gerenciada por Workers Builds. Se a operação migrar para Actions, configurar os dois secrets e desativar o gatilho concorrente antes de habilitar a variável `CLOUDFLARE_DEPLOY_VIA_ACTIONS`.
+- Auto-merge e remoção de branches mescladas foram habilitados no GitHub. O Antigravity ativou a proteção strict de main, com Vercel e Workers Builds obrigatórios, proibição de force-push e exclusão. Adicione `Verify localhost` aos checks obrigatórios quando o workflow chegar à main.
