@@ -1,3 +1,7 @@
+import { fetchDriveMedia, matchesDriveRange } from './shared/drive-media.mjs';
+import { catalogArtwork } from './shared/catalog-artwork.mjs';
+import { mergePublishedDerivatives, preparedMediaUrl, preparedObjectKey, readPreparedMedia } from './shared/prepared-media.mjs';
+import { catalogAudio, detectCatalogLanguage } from './shared/catalog-audio.mjs';
 import { adminConfigured, driveWatchAddress, MEDIA_PLACEHOLDER, registerDriveWatch, validDriveWebhook } from './shared/backend-security.mjs';
 // ============================================================================
 // CINE POMPEIA — CLOUDFLARE WORKER API, RBAC, SYNC, THUMBNAILS & STREAMING PROXY
@@ -464,7 +468,9 @@ async function getCatalog(env, requestUrl, options = {}) {
         if (!existing) {
           mergedMap.set(sm.id, sm);
         } else if (!existing.manualOverride && !existing.posterLocked && !existing.tmdbId && sm.tmdbId) {
-          mergedMap.set(sm.id, { ...existing, ...sm });
+          mergedMap.set(sm.id, mergePublishedDerivatives({ ...existing, ...sm, defaultAudioTrack: existing.defaultAudioTrack }, sm));
+        } else {
+          mergedMap.set(sm.id, mergePublishedDerivatives(existing, sm));
         }
       }
     }
@@ -736,6 +742,8 @@ async function probeMediaCodecsWorker(fileId, env, requestUrl) {
   if (codecProbeCache.has(fileId)) return codecProbeCache.get(fileId);
 
   const reg = await getMediaRegistry(env, requestUrl);
+  const catalog = await getCatalog(env, requestUrl).catch(() => null);
+  const movie = catalog?.movies?.find(entry => entry.driveFileId === fileId);
   const regEntry = reg && reg.files && reg.files[fileId];
   if (regEntry) {
     const hasSidecar = Boolean(regEntry.hasSidecarAudio0);
@@ -757,8 +765,7 @@ async function probeMediaCodecsWorker(fileId, env, requestUrl) {
       audioCodecs: regEntry.audioCodecs || ['AAC'],
       audioTrackCount: Array.isArray(regEntry.audioTracks) ? regEntry.audioTracks.length : 1,
       isDualAudio: Array.isArray(regEntry.audioTracks) && regEntry.audioTracks.length > 1,
-      languages: regEntry.languages || [{ code: 'pt-BR', label: 'Português (Brasil)' }],
-      audioTracks: regEntry.audioTracks || [],
+      ...catalogAudio(movie, regEntry.audioTracks),
       subtitleTracks: regEntry.subtitleTracks || [],
       browserVideoSupported: regEntry.container !== 'avi',
       browserAudioSupported: primaryCompat || isEbmlDual || hasSidecar || hasCompatMp4,
@@ -853,9 +860,15 @@ async function probeMediaCodecsWorker(fileId, env, requestUrl) {
     audioCodecs,
     audioTrackCount: isEbmlDual ? 2 : 1,
     isDualAudio: isEbmlDual,
-    languages: [{ code: 'pt-BR', label: 'Português (Brasil)' }],
+    ...catalogAudio(movie, [(() => {
+      const language = detectCatalogLanguage('', fileName);
+      const aac = aacPos !== -1 || ascii.includes('mp4a');
+      return { language: language.code, languageLabel: language.label, languageConfidence: language.confidence,
+        codec: aac ? 'aac' : eac3Pos !== -1 ? 'eac3' : ac3Pos !== -1 ? 'ac3' : 'unknown',
+        browserSupported: aac && container !== 'avi' };
+    })()]),
     browserVideoSupported: container !== 'avi',
-    browserAudioSupported: true,
+    browserAudioSupported: container !== 'avi' && (aacPos !== -1 || ascii.includes('mp4a')),
     isEbmlRemappableDual: isEbmlDual,
     requiresAudioFallbackOrRemux: false,
     recommendedCustomPlayerUrl: `/api/videos/${fileId}/stream`,
@@ -973,36 +986,11 @@ async function handleStream(request, env, fileId) {
     )}?alt=media&supportsAllDrives=true&key=${encodeURIComponent(googleApiKey)}`;
   }
 
-  // Retry controlado (máx. 2 tentativas) apenas para falhas transitórias do Google Drive (5xx / 429 / rede)
-  let upstream = null;
-  let lastFetchErr = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const res = await fetch(upstreamUrl, {
-        headers: upstreamHeaders,
-        redirect: 'follow'
-      });
-      if (res.status === 206 || res.status === 200) {
-        upstream = res;
-        break;
-      }
-      upstream = res;
-      if (![429, 500, 502, 503, 504].includes(res.status) || attempt === 1) {
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
-    } catch (err) {
-      lastFetchErr = err;
-      if (attempt === 1) break;
-      await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
-    }
-  }
-
-  if (!upstream) {
-    return jsonResponse(
-      { error: 'Falha transitória de rede ao obter fluxo do Google Drive: ' + (lastFetchErr ? lastFetchErr.message : '') },
-      502
-    );
+  let upstream;
+  try {
+    upstream = await fetchDriveMedia(upstreamUrl, { headers: upstreamHeaders, redirect: 'follow' });
+  } catch {
+    return jsonResponse({ error: 'Falha transitória ao obter fluxo do Drive.' }, 502);
   }
 
   if (!upstream.ok && upstream.status !== 206) {
@@ -1011,22 +999,16 @@ async function handleStream(request, env, fileId) {
 
   const upstreamType = upstream.headers.get('content-type') || '';
   if (upstreamType.includes('text/html')) {
+    await upstream.body?.cancel();
     return jsonResponse(
-      { error: 'O Google Drive retornou página de bloqueio em vez dos bytes do vídeo.' },
+      { error: 'O Google Drive retornou uma página de bloqueio ou cota. Tente novamente mais tarde.', code: 'DRIVE_MEDIA_BLOCKED' },
       403
     );
   }
 
-  // Proteção contra corrupção de stream: se pedimos start > 0 e o Drive ignorou Range retornando 200 (byte 0),
-  // jamais empacotar como 206 com Content-Range falso!
-  if (start > 0 && upstream.status === 200) {
-    try {
-      upstream.body && upstream.body.cancel();
-    } catch (_) {}
-    return jsonResponse(
-      { error: 'Origem retornou fluxo completo (200) para requisição parcial (Range > 0).' },
-      502
-    );
+  if (!matchesDriveRange(upstream, start, end, totalSize)) {
+    await upstream.body?.cancel();
+    return jsonResponse({ error: 'O Google Drive devolveu um intervalo diferente do solicitado.', code: 'DRIVE_RANGE_MISMATCH' }, 502);
   }
 
   const chunkLen = end - start + 1;
@@ -1116,7 +1098,7 @@ async function handleStream(request, env, fileId) {
   });
 }
 
-function enrichMovieForWorkerCatalog(movie, reg) {
+function enrichMovieForWorkerCatalog(movie, reg, mediaEnabled = false) {
   if (!movie || !movie.driveFileId) return movie;
   const fileId = movie.driveFileId;
   const regEntry = reg && reg.files && reg.files[fileId];
@@ -1124,6 +1106,8 @@ function enrichMovieForWorkerCatalog(movie, reg) {
 
   const enriched = {
     ...movie,
+    ...catalogAudio(movie, regEntry?.audioTracks),
+    mediaUrl: mediaEnabled ? preparedMediaUrl(movie) : undefined,
     title: !movie.customEdited && curated ? curated.title : movie.title,
     year: !movie.customEdited && curated ? curated.year : movie.year,
     rating: !movie.customEdited && curated ? curated.rating : movie.rating || '8.0',
@@ -1178,7 +1162,7 @@ function enrichMovieForWorkerCatalog(movie, reg) {
     enriched.mediaStatus = movie.mediaStatus || 'ready';
     enriched.syncState = movie.syncState || 'Disponível';
   }
-  return enriched;
+  return { ...enriched, ...catalogArtwork(enriched) };
 }
 
 const NON_VIDEO_EXT_RE = /\.(jpg|jpeg|png|gif|webp|srt|vtt|ass|ssa|txt|nfo|pdf|zip|rar|7z|json)$/i;
@@ -1877,6 +1861,15 @@ export default {
       return jsonResponse({ success: true, role: 'user' });
     }
 
+    if (/^\/posters\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\.jpg$/.test(path) && ['GET', 'HEAD'].includes(request.method)) {
+      const asset = await env?.ASSETS?.fetch(request);
+      if (!asset?.ok || !asset.headers.get('Content-Type')?.startsWith('image/')) {
+        return new Response(null, { status: 404 });
+      }
+      const headers = new Headers(asset.headers);
+      headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+      return new Response(asset.body, { status: asset.status, headers });
+    }
     if (path === '/api/media-placeholder.svg' && request.method === 'GET') {
       return new Response(MEDIA_PLACEHOLDER, { headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' } });
     }
@@ -1919,6 +1912,19 @@ export default {
       path.match(/^\/api\/gdrive\/stream\/([a-zA-Z0-9_-]+)$/);
     if (streamMatch) {
       return handleStream(request, env, streamMatch[1]);
+    }
+
+    const preparedMatch = path.match(/^\/api\/media\/([a-zA-Z0-9_-]+)$/);
+    if (preparedMatch && ['GET', 'HEAD'].includes(request.method)) {
+      const fileId = preparedMatch[1];
+      const catalog = await getCatalog(env, request.url);
+      const movie = catalog.movies?.find(item => item.driveFileId === fileId && !item.unavailable && !item.trashed);
+      if (!movie) return jsonResponse({ error: 'Filme fora do catálogo.' }, 404);
+      if (env?.MEDIA && preparedMediaUrl(movie)) {
+        const prepared = await readPreparedMedia(env.MEDIA, preparedObjectKey(fileId), request);
+        if (prepared) return prepared;
+      }
+      return handleStream(request, env, fileId);
     }
 
     // 1b. Download direto seguro sem carregar o filme na memória do Worker (/api/videos/:id/download)
@@ -2113,7 +2119,7 @@ export default {
 
       let visibleMovies = (cat.movies || [])
         .filter((m) => !m.unavailable && !m.trashed)
-        .map((m) => enrichMovieForWorkerCatalog(m, reg));
+        .map((m) => enrichMovieForWorkerCatalog(m, reg, !!env?.MEDIA));
 
       if (category && category !== 'all') {
         visibleMovies = visibleMovies.filter((m) => (m.category || '').toLowerCase() === category.toLowerCase());
@@ -2127,11 +2133,9 @@ export default {
         );
       }
 
-      const etagSeed = `${visibleMovies.length}:${cat.lastReconciledAt || 'seed'}:${visibleMovies
-        .slice(0, 8)
-        .map((m) => m.driveFileId || m.id)
-        .join(',')}`;
-      const etag = `W/"${etagSeed}"`;
+      const etagSeed = JSON.stringify([cat.lastReconciledAt, cat.folders, visibleMovies]);
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(etagSeed));
+      const etag = `W/"${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')}"`;
       if (!forceRefresh && request.headers.get('if-none-match') === etag) {
         return new Response(null, {
           status: 304,

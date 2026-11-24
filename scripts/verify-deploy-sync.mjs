@@ -14,6 +14,7 @@ const args = process.argv.slice(2);
 const targetIdx = args.indexOf('--target');
 const targetArg = targetIdx !== -1 && args[targetIdx + 1] ? args[targetIdx + 1] : '';
 const strictMode = args.includes('--strict');
+const readOnly = args.includes('--read-only');
 
 const defaultTargets = targetArg
   ? [{ name: 'Target', baseUrl: targetArg.replace(/\/+$/, '') }]
@@ -77,7 +78,7 @@ async function inspectTarget(name, baseUrl) {
 
     // 4. Contrato JSON 404 (nunca retornar 404 vazio ou HTML em /api/*)
     const notFoundRes = await safeJson(
-      await fetch(`${baseUrl}/api/nonexistent-contract-probe`, { method: 'POST' })
+      await fetch(`${baseUrl}/api/nonexistent-contract-probe`, { method: readOnly ? 'GET' : 'POST' })
     );
     const json404Ok =
       notFoundRes.status === 404 &&
@@ -94,6 +95,11 @@ async function inspectTarget(name, baseUrl) {
       report.issues.push(
         `Contrato /api/* 404 violado (status=${notFoundRes.status}, ct=${notFoundRes.contentType || 'none'}, len=${notFoundRes.bodyLen})`
       );
+    }
+
+    if (readOnly) {
+      report.compatible = report.issues.length === 0;
+      return report;
     }
 
     // 5. Teste real de criação, entrada, comandos e encerramento de sala

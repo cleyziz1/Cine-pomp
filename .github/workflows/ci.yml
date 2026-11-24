@@ -1,0 +1,32 @@
+name: CI
+on:
+  push:
+    branches: [main, staging, 'codex/**', 'antigravity/**']
+  pull_request:
+    branches: [main, staging]
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build:vercel
+      - run: npm test
+      - name: Verify isolated deployment contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERCEL=1 node -e 'require("./server.js").listen(18780, "127.0.0.1")' > "${RUNNER_TEMP}/cine-ci.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --fail --silent --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:18780/api/health > /dev/null
+          node scripts/verify-deploy-sync.mjs --target http://127.0.0.1:18780 --strict --read-only
