@@ -6,3 +6,4 @@ stremio_addons.json
 prepared_media/
 
 public/dist/
+wrangler.media.generated.jsonc

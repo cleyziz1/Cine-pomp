@@ -1,0 +1,8 @@
+# Exclua mídia de ingestão do deploy de assets. Preserve os derivados legados em uso.
+/prepared_media/
+/**/*.mkv
+/**/*.avi
+/**/*.mov
+/**/*.webm
+/**/*.mp4
+!/media_cache/19pYQK72iWgHojbZeAJ5cjfmexFoyu4DN/compat.mp4
