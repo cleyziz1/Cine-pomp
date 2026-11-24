@@ -39,7 +39,7 @@ await writeFile(configPath, JSON.stringify({
   durable_objects: { bindings: source.durable_objects.bindings.filter(binding => !binding.script_name) },
   migrations: source.migrations
 }, null, 2));
-const commands = action === 'delete' ? ['delete', '--name', name, '--force']
+const commands = action === 'delete' ? ['delete', name]
   : action === 'dev' ? ['dev', '--ip', '127.0.0.1', '--port', String(opts.port || 8789), '--persist-to', join(directory, 'state')]
   : ['deploy', '--name', name, ...(action === 'dry-run' ? ['--dry-run', '--outdir', join(directory, 'build')] : [])];
 const cli = join(root, 'node_modules/wrangler/bin/wrangler.js');
