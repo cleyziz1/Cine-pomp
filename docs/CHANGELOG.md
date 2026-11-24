@@ -45,3 +45,13 @@
   - **Higiene e dissuasão (Tarefa 8 / AC9)**: removidos todos os comentários, `console.*`, `placehold.co` e IDs internos do código cliente da sala de filmes; bloqueados menu de contexto (fora de inputs) e `F12`/`Ctrl+Shift+I/J/C`/`Ctrl+U` na sala de filmes.
   - **Suíte Playwright E2E (Tarefa 9)**: adicionada em `tests/e2e/` (`9/9` testes aprovados em 2 rodadas consecutivas em `PORT=3200` cobrindo Chrome, Chrome sem flag de autoplay, Firefox e WebKit mobile).
 - **Dependências do Codex**: merge do PR #29 (`server.js` 20 poltronas + `cinema-room-engine.mjs` + remoção de `manifest.webmanifest` do build script), transporte WebSocket da sala de filmes no Cloudflare Worker (`wss://<worker>/api/rooms/:roomId/ws`), preview Vercel apontando ao Worker de teste e minificação/ofuscação em `dist/`.
+
+## 2026-11-24 — Bloco 6: Ajuste Pós-Merge em Produção (`vercel-prod` & `cf-prod`)
+- **Diagnóstico pós-merge no SHA `68eba3d`**:
+  - Em `https://cine-pomp.vercel.app`, `window.io("https://cine-pomp.cz-santosf.workers.dev")` disparava polling HTTP `/socket.io/?EIO=4` contra o Cloudflare Worker (que não expõe Socket.IO), gerando erro de CORS no console antes do fallback para `wss://<worker>/api/rooms/:roomId/ws` / P2P.
+  - Em `/filmes`, os primeiros cards da fileira inicial usavam `loading="lazy"` abaixo do banner principal, adiando a execução da cadeia de fallback SVG (`handlePosterFallback`) até o scroll manual.
+  - Em `page.reload()` no modo P2P fallback, `peerInstance` permanecia registrado alguns segundos se não destruído em `pagehide`.
+- **Correções aplicadas (`public/app.js`)**:
+  - Desativada instanciação de Socket.IO HTTP polling quando `backendOrigin` é `*.workers.dev` (preservando a conexão WebSocket nativa `connectWorkerRoomWebSocket` e o Socket.IO em Node/localhost).
+  - Adicionado `loading="eager"` (`priority: true`) nos 8 primeiros pôsteres da 1ª fileira e listeners JS `load`/`error` em `bindPosterCardClicks` para fallback imediato para `/assets/poster-placeholder.svg`.
+  - Adicionada limpeza de `peerInstance` e `roomWs` em `pagehide`.

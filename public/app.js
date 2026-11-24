@@ -118,7 +118,7 @@
   try {
     if (rtConfig.blockedPreviewToProd) {
       useServerlessP2P = true;
-    } else if (typeof window.io === 'function') {
+    } else if (typeof window.io === 'function' && !rtConfig.backendOrigin.includes('.workers.dev')) {
       const ioTarget = rtConfig.backendOrigin !== window.location.origin ? rtConfig.backendOrigin : undefined;
       socket = window.io(ioTarget, {
         reconnection: true,
@@ -1657,6 +1657,22 @@
     syncViewFromCurrentUrl();
   });
 
+  window.addEventListener('pagehide', () => {
+    if (peerInstance) {
+      try {
+        peerInstance.destroy();
+      } catch (_) {}
+      peerInstance = null;
+    }
+    if (roomWs) {
+      try {
+        roomWs.onclose = null;
+        roomWs.close();
+      } catch (_) {}
+      roomWs = null;
+    }
+  });
+
   function sendRoomAction(event, payload) {
     if (isSessionReplaced) return;
     if (!useServerlessP2P && socket && socket.connected) {
@@ -2484,15 +2500,15 @@
     return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`;
   }
 
-  function createPosterCardHtml(item) {
+  function createPosterCardHtml(item, isPriority = false) {
     const fileId = item.driveFileId || extractDriveFileId(item.rawUrl || item.streamUrl || '') || '';
     const frameFallback =
       item.posterFallbackUrl ||
       (fileId ? `/media_cache/${encodeURIComponent(fileId)}/poster_fallback.jpg` : '');
     const posterHtml =
       typeof window.renderPoster === 'function'
-        ? window.renderPoster({ ...item, posterFallbackUrl: frameFallback }, { title: item.title })
-        : `<img src="${escapeHtml(item.poster || '/assets/poster-placeholder.svg')}" alt="${escapeHtml(item.title)}" loading="lazy" decoding="async" />`;
+        ? window.renderPoster({ ...item, posterFallbackUrl: frameFallback }, { title: item.title, priority: Boolean(isPriority) })
+        : `<img src="${escapeHtml(item.poster || '/assets/poster-placeholder.svg')}" alt="${escapeHtml(item.title)}" loading="${isPriority ? 'eager' : 'lazy'}" decoding="async" />`;
     const hasValidRating = item.rating && !Number.isNaN(Number(item.rating)) && Number(item.rating) > 0;
     const ratingBadgeHtml = hasValidRating
       ? `<span class="stream-card-rating">⭐ ${escapeHtml(String(item.rating))}</span>`
@@ -2530,6 +2546,18 @@
     container.querySelectorAll('.stream-card').forEach((card) => {
       if (cardPreviewIntersectionObserver) {
         cardPreviewIntersectionObserver.observe(card);
+      }
+      const posterImg = card.querySelector('img.poster-img');
+      if (posterImg) {
+        posterImg.addEventListener('load', () => {
+          if (typeof window.handlePosterLoad === 'function') window.handlePosterLoad(posterImg);
+        });
+        posterImg.addEventListener('error', () => {
+          if (typeof window.handlePosterFallback === 'function') window.handlePosterFallback(posterImg);
+        });
+        if (posterImg.complete && posterImg.naturalWidth === 0) {
+          if (typeof window.handlePosterFallback === 'function') window.handlePosterFallback(posterImg);
+        }
       }
 
       const scheduleHoverPreview = () => {
@@ -2614,8 +2642,8 @@
 
     streamingRowsContainer.innerHTML = rows
       .filter((r) => Array.isArray(r.items) && r.items.length > 0)
-      .map((row) => {
-        const cardsHtml = row.items.map((item) => createPosterCardHtml(item)).join('');
+      .map((row, rowIdx) => {
+        const cardsHtml = row.items.map((item, itemIdx) => createPosterCardHtml(item, rowIdx === 0 && itemIdx < 8)).join('');
 
         return `
           <div class="catalog-row">

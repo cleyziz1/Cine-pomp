@@ -129,7 +129,7 @@ test.describe('Cine Pompeia — Sala de Filmes & Aceite Completo (AC1–AC12)', 
     let postersChecked = 0;
     let postersOk200 = 0;
     for (const m of movies.slice(0, 29)) {
-      const posterUrl = m.posterLocal || m.poster;
+      const posterUrl = m.poster || m.posterUrl || m.posterLocal;
       if (!posterUrl) continue;
       postersChecked += 1;
       const fullUrl = posterUrl.startsWith('http') ? posterUrl : `${apiURL}${posterUrl}`;
