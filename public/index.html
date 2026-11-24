@@ -18,14 +18,14 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800&family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/design-tokens.css?v=6.1.0" />
-  <link rel="stylesheet" href="/style.css?v=6.5.0" />
+  <link rel="stylesheet" href="/style.css?v=6.6.0" />
   <link rel="stylesheet" href="/theme-redesign.css?v=6.1.0" />
-  <link rel="stylesheet" href="/watch-together.css?v=6.5.0" />
+  <link rel="stylesheet" href="/watch-together.css?v=6.6.0" />
   <link rel="stylesheet" href="/portal.css?v=6.1.0" />
   <script src="/env-config.js?v=6.1.0"></script>
-  <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
-  <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
-  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+  <script defer src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+  <script defer src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 </head>
 <body>
   <!-- OVERLAY DE LUZES APAGADAS -->
@@ -1231,7 +1231,13 @@
     </div>
   </section>
 
-  <script src="/watch-together.js?v=6.5.0"></script>
-  <script src="/app.js?v=6.5.0"></script>
+  <footer class="tmdb-attribution-footer" aria-label="Atribuição de dados de filmes">
+    <span>🎬 Cine Pompeia — Cinema Virtual Privado</span>
+    <span>Este produto utiliza a API do <strong>TMDB</strong> para metadados e capas de filmes, mas não é endossado nem certificado pelo TMDB.</span>
+  </footer>
+
+  <script defer src="/poster-renderer.js?v=6.6.0"></script>
+  <script defer src="/watch-together.js?v=6.6.0"></script>
+  <script defer src="/app.js?v=6.6.0"></script>
 </body>
 </html>

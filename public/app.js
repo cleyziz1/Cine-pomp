@@ -1836,10 +1836,10 @@
     const frameFallback =
       item.posterFallbackUrl ||
       (fileId ? `/media_cache/${encodeURIComponent(fileId)}/poster_fallback.jpg` : '');
-    const defaultSvg = buildDefaultPompeiaPosterSvg(item.title);
-    const fallbackPoster = frameFallback || defaultSvg;
-    const posterSrc =
-      item.poster && !String(item.poster).includes('placehold.co') ? item.poster : fallbackPoster;
+    const posterHtml =
+      typeof window.renderPoster === 'function'
+        ? window.renderPoster({ ...item, posterFallbackUrl: frameFallback }, { title: item.title })
+        : `<img src="${escapeHtml(item.poster || '/assets/poster-placeholder.svg')}" alt="${escapeHtml(item.title)}" loading="lazy" decoding="async" />`;
     const hasValidRating = item.rating && !Number.isNaN(Number(item.rating)) && Number(item.rating) > 0;
     const ratingBadgeHtml = hasValidRating
       ? `<span class="stream-card-rating">⭐ ${escapeHtml(String(item.rating))}</span>`
@@ -1847,7 +1847,7 @@
     return `
       <article class="stream-card" data-id="${escapeHtml(item.id)}" data-file-id="${escapeHtml(fileId)}" tabindex="0" role="button" aria-label="${escapeHtml(item.title)} (${escapeHtml(item.year || 'HD')})">
         <div class="stream-card-poster">
-          <img src="${escapeHtml(posterSrc)}" alt="${escapeHtml(item.title)}" loading="lazy" decoding="async" onload="this.classList.add('is-loaded');if(this.parentElement)this.parentElement.classList.add('poster-ready');" onerror="if(!this.dataset.fb1&&this.src!==this.dataset.fbUrl){this.dataset.fb1='1';this.src=this.dataset.fbUrl;}else{this.onerror=null;this.src=this.dataset.svgUrl;this.classList.add('is-loaded');}" data-fb-url="${escapeHtml(fallbackPoster)}" data-svg-url="${escapeHtml(defaultSvg)}" />
+          ${posterHtml}
           <div class="card-scene-preview" role="presentation" data-scene-frame="0">
             <span class="card-preview-badge">CENA REAL</span>
           </div>
@@ -2603,17 +2603,54 @@
 
     const adminControls = isAdminUser();
     managerMoviesList.innerHTML = movies
-      .map(
-        (m) => `
+      .map((m) => {
+        const hasRealPoster = Boolean(m.poster && !String(m.poster).includes('placehold.co') && !String(m.poster).includes('poster-placeholder'));
+        const posterBadge = hasRealPoster
+          ? '<span class="admin-badge ok">Capa OK</span>'
+          : '<span class="admin-badge warn">Fallback</span>';
+        const tracks = Array.isArray(m.audioTracks) ? m.audioTracks : [];
+        const tracksSummary =
+          tracks.length > 0
+            ? tracks
+                .map((t, idx) => {
+                  const lang = t.language || 'und';
+                  const conf = t.languageConfidence || t.languageEvidence || 'unknown';
+                  const compat = t.browserSupported === false ? 'incompatível' : 'OK';
+                  return `#${idx + 1} ${lang} (${conf}, ${compat})`;
+                })
+                .join(' • ')
+            : 'Áudio: verificar no player';
+        const defaultTrackSelect =
+          adminControls && tracks.length > 0
+            ? `<select class="admin-default-track-select" data-movie-id="${escapeHtml(m.id)}" aria-label="Faixa padrão de ${escapeHtml(m.title)}">
+                ${tracks
+                  .map(
+                    (t, idx) =>
+                      `<option value="${idx}"${Number(m.defaultAudioTrack) === idx ? ' selected' : ''}>Padrão: ${escapeHtml(formatAudioTrackDisplayLabel(t, idx))}</option>`
+                  )
+                  .join('')}
+              </select>`
+            : '';
+        const thumbHtml =
+          typeof window.renderPoster === 'function'
+            ? `<div style="width:34px;flex-shrink:0;border-radius:4px;overflow:hidden;">${window.renderPoster(m, { title: m.title })}</div>`
+            : `<img src="${escapeHtml(m.poster || '/assets/poster-placeholder.svg')}" alt="" style="width:34px;height:51px;object-fit:cover;border-radius:4px;" />`;
+
+        return `
         <div class="addon-row-item">
-          <div style="display:flex; align-items:center; gap:0.65rem;">
-            <img src="${escapeHtml(m.poster)}" alt="" style="width:32px; height:46px; object-fit:cover; border-radius:4px;" onerror="this.onerror=null;this.src='https://placehold.co/80x120/151828/f5c518?text=Filme';" />
-            <div>
+          <div style="display:flex; align-items:center; gap:0.65rem; min-width:0;">
+            ${thumbHtml}
+            <div style="min-width:0;">
               <strong>${escapeHtml(m.title)} (${escapeHtml(m.year || 'HD')})</strong>
               <div style="font-size:0.72rem; color:var(--text-muted);">${escapeHtml(m.category)}</div>
+              <div class="admin-audio-meta">
+                ${posterBadge}
+                <span class="admin-badge" title="${escapeHtml(tracksSummary)}">${escapeHtml(tracksSummary.slice(0, 64))}</span>
+                ${defaultTrackSelect}
+              </div>
             </div>
           </div>
-          <div style="display:flex; gap:0.4rem;">
+          <div style="display:flex; gap:0.4rem; flex-shrink:0;">
             <button type="button" class="btn-blue-pill btn-xs play-mgr-btn" data-id="${escapeHtml(m.id)}">▶ Projetar</button>
             ${
               adminControls
@@ -2623,9 +2660,27 @@
             }
           </div>
         </div>
-      `
-      )
+      `;
+      })
       .join('');
+
+    managerMoviesList.querySelectorAll('.admin-default-track-select').forEach((sel) => {
+      sel.addEventListener('change', async () => {
+        if (!isAdminUser()) return;
+        const movieId = sel.dataset.movieId;
+        const trackIdx = Number(sel.value);
+        try {
+          const res = await fetch(`/api/admin/movies/${encodeURIComponent(movieId)}/audio-default`, {
+            method: 'PATCH',
+            headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ defaultAudioTrack: trackIdx })
+          });
+          if (!res.ok) {
+            showAudioDiagBanner('Endpoint /api/admin/movies/:id/audio-default ainda não disponível no servidor (registrado em docs/FRONTEND_REQUESTS.md).', false);
+          }
+        } catch (_) {}
+      });
+    });
 
     managerMoviesList.querySelectorAll('.play-mgr-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2970,7 +3025,10 @@
   // ==========================================
   function openMovieDetailModal(movie) {
     selectedDetailMovie = movie;
-    const bg = movie.backdrop || movie.poster || buildDefaultPompeiaPosterSvg(movie.title);
+    const bg =
+      typeof window.resolveBackdropUrl === 'function'
+        ? window.resolveBackdropUrl(movie)
+        : movie.backdrop || movie.poster || '/assets/poster-placeholder.svg';
     detailBackdrop.style.backgroundImage = `url('${bg}')`;
     detailCategoryBadge.textContent = movie.category || 'GOOGLE DRIVE HD';
     const hasValidDetailRating = movie.rating && !Number.isNaN(Number(movie.rating)) && Number(movie.rating) > 0;
@@ -3039,9 +3097,11 @@
       poster: movie.poster,
       backdrop: movie.backdrop || movie.poster,
       overview: movie.overview,
+      mediaUrl: movie.mediaUrl || null,
       streamUrl: movie.streamUrl,
       rawUrl: movie.rawUrl,
       driveFileId,
+      defaultAudioTrack: Number.isInteger(movie.defaultAudioTrack) ? movie.defaultAudioTrack : null,
       duration: movie.duration || 0,
       recommendedCustomPlayerUrl: movie.recommendedCustomPlayerUrl || movie.streamUrl,
       requiresAudioFallbackOrRemux: Boolean(movie.requiresAudioFallbackOrRemux),
@@ -3625,15 +3685,32 @@
       const ordinal = Number.isInteger(t.trackIndex) ? t.trackIndex : idx;
       const labelText = `${t.languageLabel || ''} ${t.rawTitle || ''} ${t.title || ''} ${t.label || ''}`;
       const deliveryMode = t.delivery && t.delivery.mode;
+      const confidence = String(t.languageConfidence || t.languageEvidence || '').toLowerCase();
       return {
         ordinal,
         lang: normalizeAudioLangCode(t.language || t.lang || '', labelText),
+        highConfidence: confidence === 'tag' || confidence === 'title' || confidence === 'confirmed',
         supported:
           deliveryMode === 'sidecar' ||
           deliveryMode === 'remux' ||
           (deliveryMode !== 'unavailable' && (t.browserSupported !== false || Boolean(t.sidecarAudioUrl || t.sidecarAudioHlsUrl || t.streamUrl)))
       };
     });
+
+    // 1. pt-BR com alta confiança (tag/title)
+    const ptBrConfident = normalized.find((t) => t.lang === 'pt-BR' && t.highConfidence && t.supported);
+    if (ptBrConfident) return ptBrConfident.ordinal;
+
+    // 2. defaultAudioTrack explícito do catálogo/API
+    const catalogDefault = isDiagObj && Number.isInteger(Number(diagOrTracks.defaultAudioTrack))
+      ? Number(diagOrTracks.defaultAudioTrack)
+      : Number.isInteger(Number(options.defaultAudioTrack))
+      ? Number(options.defaultAudioTrack)
+      : null;
+    if (catalogDefault !== null) {
+      const defMatch = normalized.find((t) => t.ordinal === catalogDefault && t.supported);
+      if (defMatch) return defMatch.ordinal;
+    }
 
     const targetPref = normalizeAudioLangCode(preferredLang, '');
     if (targetPref && targetPref !== 'und') {
@@ -3653,11 +3730,16 @@
 
   function formatAudioTrackDisplayLabel(track = {}, idx = 0) {
     const rawLang = String(track.language || track.lang || '').toLowerCase();
+    const confidence = String(track.languageConfidence || track.languageEvidence || '').toLowerCase();
+    const codec = (track.codec || 'AAC').toUpperCase();
+    if (rawLang === 'und' || !rawLang || confidence === 'unknown') {
+      return `🌐 Faixa ${idx + 1} (${codec}) — idioma não identificado`;
+    }
     const resolvedLang = normalizeAudioLangCode(
       rawLang,
       `${track.languageLabel || ''} ${track.rawTitle || ''} ${track.title || ''}`
     );
-    if (track.label && rawLang !== 'und' && track.languageEvidence !== 'unknown') {
+    if (track.label && resolvedLang !== 'und') {
       return track.label;
     }
     const langLabels = {
@@ -3667,10 +3749,10 @@
       en: '🇺🇸 Inglês',
       es: '🇪🇸 Espanhol',
       ja: '🇯🇵 Japonês',
-      und: `🌐 Faixa ${idx + 1} (Idioma não confirmado)`
+      und: `🌐 Faixa ${idx + 1} (${codec}) — idioma não identificado`
     };
     const baseLabel = langLabels[resolvedLang] || track.languageLabel || `🌐 ${resolvedLang.toUpperCase()}`;
-    const codec = (track.codec || 'AAC').toUpperCase();
+    if (resolvedLang === 'und') return baseLabel;
     const suffix = track.browserSupported === false ? ` • ${codec} → AAC-LC Estéreo` : ` • ${codec}`;
     return `${baseLabel}${suffix}`;
   }
@@ -3941,6 +4023,60 @@
 
   function hideAudioDiagBanner() {
     if (nativeAudioDiagBanner) nativeAudioDiagBanner.classList.add('hidden');
+  }
+
+  let activeMediaFallbackUrls = [];
+  let activeMediaFallbackIndex = 0;
+  let stalledRecoveryCount = 0;
+  let lastStallEventMs = 0;
+
+  function showPlaybackRecoveryBanner(reasonText) {
+    const hasAltTracks = Boolean(
+      currentDiagnostics &&
+        Array.isArray(currentDiagnostics.audioTracks) &&
+        currentDiagnostics.audioTracks.length > 1
+    );
+    const altTrackBtnHtml = hasAltTracks
+      ? ' <button type="button" class="btn-secondary btn-xs" data-recovery-action="next-track" style="margin-left:8px;">Tentar outra faixa</button>'
+      : '';
+    const reloadBtnHtml =
+      ' <button type="button" class="btn-secondary btn-xs" data-recovery-action="reload" style="margin-left:6px;">Recarregar</button>';
+    showAudioDiagBanner(
+      `⚠️ ${escapeHtml(reasonText)}${altTrackBtnHtml}${reloadBtnHtml}`,
+      false
+    );
+    if (nativeAudioDiagDesc) {
+      const nextTrackBtn = nativeAudioDiagDesc.querySelector('[data-recovery-action="next-track"]');
+      if (nextTrackBtn) {
+        nextTrackBtn.addEventListener('click', () => {
+          const tracks = (currentDiagnostics && currentDiagnostics.audioTracks) || [];
+          if (tracks.length > 1 && roomState && roomState.media) {
+            const nextIdx = (activeAudioTrackIndex + 1) % tracks.length;
+            const fId =
+              roomState.media.driveFileId ||
+              extractDriveFileId(roomState.media.rawUrl || roomState.media.streamUrl);
+            if (fId) {
+              activeAudioTrackIndex = nextIdx;
+              saveAudioTrackForMovie(fId, nextIdx, tracks[nextIdx]);
+              activateCompatibleCustomAudio(fId, nextIdx, true);
+              renderAudioTrackOptions(currentDiagnostics, fId);
+            }
+          }
+        });
+      }
+      const reloadBtn = nativeAudioDiagDesc.querySelector('[data-recovery-action="reload"]');
+      if (reloadBtn) {
+        reloadBtn.addEventListener('click', () => {
+          hideAudioDiagBanner();
+          stalledRecoveryCount = 0;
+          if (roomState && roomState.media) {
+            lastLoadedMediaSignature = '';
+            activeCustomStreamUrl = '';
+            updatePlayerMedia(roomState.media, roomState.playback);
+          }
+        });
+      }
+    }
   }
 
   function showAudioDiagBanner(messageHtml, showFallbackBtn = true) {
@@ -4233,15 +4369,39 @@
       currentDiagnostics = diag;
 
       const savedPref = getSavedAudioTrackForMovie(fileId);
+      const catalogDefaultTrack =
+        roomState && roomState.media && Number.isInteger(roomState.media.defaultAudioTrack)
+          ? roomState.media.defaultAudioTrack
+          : null;
       activeAudioTrackIndex = selectPreferredAudioTrackIndex(diag, {
         savedTrackIndex: savedPref ? savedPref.trackIndex : null,
         savedLanguage: savedPref ? savedPref.language : null,
-        preferredLang: getPreferredAudioLang()
+        preferredLang: getPreferredAudioLang(),
+        defaultAudioTrack: catalogDefaultTrack
       });
 
       renderAudioTrackOptions(diag, fileId);
       renderEmbeddedSubtitleOptions(diag, fileId);
       updateCustomPlayerUi();
+
+      // Verifica se todas as faixas de áudio são incompatíveis e não há fallback HLS/compat/sidecar disponível
+      const audioTrackList = Array.isArray(diag.audioTracks) ? diag.audioTracks : [];
+      const allTracksUnsupported =
+        audioTrackList.length > 0 &&
+        audioTrackList.every((t) => t && t.browserSupported === false);
+      const hasAnyCompatFallback = Boolean(
+        diag.recommendedCustomPlayerUrl ||
+          diag.hasCompatMp4 ||
+          diag.hasSidecarAudio0 ||
+          diag.requiresSidecarAudio ||
+          audioTrackList.some((t) => t && (t.streamUrl || (t.delivery && t.delivery.url)))
+      );
+      if (allTracksUnsupported && !hasAnyCompatFallback) {
+        showAudioDiagBanner(
+          '🔇 <strong>Este filme não tem áudio compatível com seu navegador.</strong> Tente outro navegador ou aguarde a transcodificação AAC.',
+          false
+        );
+      }
 
       if (!diag.requiresSidecarAudio && !diag.requiresAudioFallbackOrRemux) {
         if (!applyNativeAudioTrackSelection(activeAudioTrackIndex, diag)) {
@@ -4384,7 +4544,7 @@
     const fileId = media.driveFileId || extractDriveFileId(media.rawUrl || media.streamUrl);
     switchPlayerRenderer('native');
 
-    const url = media.streamUrl;
+    const url = media.mediaUrl || media.streamUrl || (fileId ? `/api/videos/${encodeURIComponent(fileId)}/stream` : '');
     if (!url) return;
 
     const effectivePlayback = { ...(playback || {}) };
@@ -4409,12 +4569,21 @@
       clearNativeSubtitles();
     }
 
-    // Se o catálogo ou roomState já enviou a URL ótima recomendada e a duração, usa imediatamente sem duplo carregamento!
+    // Cadeia de fallback ordenada: mediaUrl (R2/CDN) → recommendedCustomPlayerUrl → streamUrl → /api/videos/:id/stream
     const cachedDiag = fileId ? clientDiagnosticsCache.get(fileId) : null;
-    const preResolvedUrl =
-      (cachedDiag && cachedDiag.recommendedCustomPlayerUrl) ||
-      media.recommendedCustomPlayerUrl ||
-      url;
+    const rawCandidates = [
+      media.mediaUrl,
+      cachedDiag && cachedDiag.recommendedCustomPlayerUrl,
+      media.recommendedCustomPlayerUrl,
+      media.streamUrl,
+      fileId ? `/api/videos/${encodeURIComponent(fileId)}/stream` : null
+    ].filter((u) => typeof u === 'string' && u.trim().length > 0);
+    activeMediaFallbackUrls = Array.from(new Set(rawCandidates));
+    activeMediaFallbackIndex = 0;
+    stalledRecoveryCount = 0;
+    lastStallEventMs = 0;
+
+    const preResolvedUrl = activeMediaFallbackUrls[0] || url;
     const preRequiresCompat =
       (cachedDiag && cachedDiag.requiresAudioFallbackOrRemux) ||
       Boolean(media.requiresAudioFallbackOrRemux);
@@ -4989,14 +5158,29 @@
   nativeVideo.addEventListener('loadstart', () => {
     setPlayerState('loading', '⏳ Conectando ao vídeo...');
   });
+  function recordStallOrWaitingEvent() {
+    const now = Date.now();
+    if (now - lastStallEventMs > 15000) {
+      stalledRecoveryCount = 1;
+    } else {
+      stalledRecoveryCount += 1;
+    }
+    lastStallEventMs = now;
+    if (stalledRecoveryCount >= 3) {
+      showPlaybackRecoveryBanner('A reprodução está travando ou demorando para carregar.');
+    }
+  }
+
   nativeVideo.addEventListener('waiting', () => {
     if (!nativeVideo.paused && nativeVideo.readyState < 3) {
       setPlayerState('buffering', '⏳ Buffering...');
+      recordStallOrWaitingEvent();
     }
   });
   nativeVideo.addEventListener('stalled', () => {
     if (!nativeVideo.paused && nativeVideo.readyState < 2) {
       setPlayerState('buffering', '⏳ Sincronizando buffer...');
+      recordStallOrWaitingEvent();
     }
   });
   nativeVideo.addEventListener('loadedmetadata', () => {
@@ -5024,6 +5208,7 @@
     syncCompatSidecarAudio(true);
   });
   nativeVideo.addEventListener('playing', () => {
+    stalledRecoveryCount = 0;
     setPlayerState('playing');
     showPlayerControlsAndScheduleHide();
     syncCompatSidecarAudio(false);
@@ -5073,6 +5258,19 @@
   nativeVideo.addEventListener('error', () => {
     const err = nativeVideo.error;
     const code = err ? err.code : 0;
+    // Tenta próximo endpoint da cadeia de fallback (mediaUrl → recommended → streamUrl → /api/videos/:id/stream)
+    if (activeMediaFallbackIndex + 1 < activeMediaFallbackUrls.length) {
+      activeMediaFallbackIndex += 1;
+      const nextFallbackUrl = activeMediaFallbackUrls[activeMediaFallbackIndex];
+      if (nextFallbackUrl && nextFallbackUrl !== activeCustomStreamUrl) {
+        loadUrlIntoCustomPlayer(
+          nextFallbackUrl,
+          roomState ? roomState.playback : { status: 'paused', currentTime: 0, playbackRate: 1 },
+          true
+        );
+        return;
+      }
+    }
     const fileId =
       roomState &&
       roomState.media &&
@@ -5095,7 +5293,9 @@
       3: 'Erro ao decodificar o vídeo neste navegador.',
       4: 'Formato ou origem de vídeo não suportada / arquivo inacessível. Verifique se está público no Drive.'
     };
-    setPlayerState('error', messages[code] || 'Não foi possível reproduzir este vídeo no Player Personalizado.');
+    const errorMsg = messages[code] || 'Não foi possível reproduzir este vídeo no Player Personalizado.';
+    setPlayerState('error', errorMsg);
+    showPlaybackRecoveryBanner(errorMsg);
   });
 
   nativeVideo.addEventListener('timeupdate', () => {
