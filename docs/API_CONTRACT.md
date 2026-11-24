@@ -11,3 +11,5 @@ As rotas públicas e URLs de mídia existentes continuam válidas. As mudanças 
 | `GET /api/media-placeholder.svg` | Placeholder local de capa com cache. |
 
 No Node, a inicialização do servidor local exige `ADMIN_PASSWORD` e `ADMIN_TOKEN_SECRET` distintos. A plataforma de Workers injeta Secrets por evento. Se faltarem, a administração fica indisponível e a reprodução pública segue operacional.
+
+O catálogo em `GET /api/drive/catalog` e o diagnóstico existente expõem `audioTracks`, com `trackIndex`, `language`, `codec`, `browserSupported` e `languageConfidence` (`tag`, `title` ou `unknown`). O registro pode informar `defaultAudioTrack` validado contra o inventário. `audioSelection.preferredAudioTrackIndex` prioriza pt-BR por tag, pt-BR por título, escolha manual do registro e a primeira faixa compatível, nessa ordem. Sem evidência suficiente, o idioma é `und`. A escolha manual da interface durante a reprodução continua independente.
