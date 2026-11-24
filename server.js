@@ -1,3 +1,4 @@
+const { adminConfigured, driveWatchAddress, MEDIA_PLACEHOLDER, registerDriveWatch, socketOriginAllowed, validDriveWebhook } = require('./src/shared/backend-security.mjs');
 require('dotenv').config();
 const express = require('express');
 const http = require('http');
@@ -70,7 +71,8 @@ try {
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: { origin: '*' }
+  cors: { origin: (origin, done) => done(null, socketOriginAllowed(origin, process.env.ALLOWED_ORIGINS)) },
+  allowRequest: (req, done) => done(null, socketOriginAllowed(req.headers.origin, process.env.ALLOWED_ORIGINS))
 });
 
 app.disable('x-powered-by');
@@ -193,9 +195,8 @@ app.use((req, res, next) => {
 // FASE 1 — CONTROLE DE ACESSO BASEADO EM PAPÉIS (RBAC: ADMIN vs USUÁRIO COMUM)
 // ==========================================
 const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || '').trim();
-const ADMIN_TOKEN_SECRET =
-  (process.env.ADMIN_TOKEN_SECRET || '').trim() ||
-  crypto.createHash('sha256').update(`${ADMIN_PASSWORD}::cine_pompeia_rbac_v1`).digest('hex');
+const ADMIN_TOKEN_SECRET = String(process.env.ADMIN_TOKEN_SECRET || '').trim();
+const adminReady = adminConfigured(ADMIN_PASSWORD, ADMIN_TOKEN_SECRET);
 const revokedTokens = new Set();
 
 function createAdminToken() {
@@ -211,7 +212,7 @@ function createAdminToken() {
 }
 
 function verifyAdminToken(token) {
-  if (!ADMIN_PASSWORD || !token || typeof token !== 'string' || revokedTokens.has(token)) return null;
+  if (!adminReady || !token || typeof token !== 'string' || revokedTokens.has(token)) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payloadB64, sig] = parts;
@@ -265,11 +266,8 @@ const LOCAL_LOGIN_RATE_LIMIT_MAX = 8;
 const LOCAL_LOGIN_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 
 app.post('/api/auth/login', (req, res) => {
-  if (!ADMIN_PASSWORD) return res.status(503).json({ error: 'Administração indisponível.' });
-  const clientIp =
-    (req.headers['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0].trim() : '') ||
-    req.socket.remoteAddress ||
-    'unknown';
+  if (!adminReady) return res.status(503).json({ error: 'Administração indisponível.' });
+  const clientIp = req.socket.remoteAddress || 'unknown';
   const now = Date.now();
   const rec = localLoginAttemptsByIp.get(clientIp);
   if (rec && now - rec.firstAt <= LOCAL_LOGIN_RATE_LIMIT_WINDOW_MS && rec.count >= LOCAL_LOGIN_RATE_LIMIT_MAX) {
@@ -915,7 +913,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
     if (!finalPoster) {
       finalPoster = driveFileId
         ? `/media_cache/${driveFileId}/poster_fallback.jpg`
-        : `https://placehold.co/500x750/151828/f5c518?text=${encodeURIComponent(finalTitle)}`;
+        : '/api/media-placeholder.svg';
     }
     if (!finalBackdrop) {
       finalBackdrop = finalPoster;
@@ -1505,6 +1503,9 @@ app.get('/api/drive/sync-status', (req, res) => {
 
 // Receptor de Webhooks Push Notifications do Google Drive (changes.watch) — FASE 3.3
 app.post('/api/drive/webhook', (req, res) => {
+  if (!validDriveWebhook(process.env.GOOGLE_DRIVE_WEBHOOK_TOKEN, req.get('X-Goog-Channel-Token'))) {
+    return res.status(401).json({ error: 'Token do canal inválido.' });
+  }
   const resourceState = req.headers['x-goog-resource-state'] || 'change';
   const channelId = req.headers['x-goog-channel-id'] || 'unknown';
   const resourceId = req.headers['x-goog-resource-id'] || 'unknown';
@@ -1525,64 +1526,27 @@ app.post('/api/drive/webhook', (req, res) => {
 
 // Registro/renovação de canal Push Notification (changes.watch) na Google Drive API v3
 app.post('/api/drive/watch', requireAdmin, async (req, res) => {
-  const googleOAuthToken = (process.env.GOOGLE_OAUTH_ACCESS_TOKEN || '').trim();
-  const webhookAddress = String((req.body && req.body.webhookUrl) || process.env.GOOGLE_DRIVE_WEBHOOK_URL || '').trim();
-
-  if (!googleOAuthToken || !webhookAddress) {
-    return res.status(200).json({
-      success: true,
-      mode: 'polling_scheduler_active',
-      officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
-      syncIntervalMs: DRIVE_SYNC_INTERVAL_MS,
-      message:
-        'Sincronização automática periódica ativa a cada ' +
-        Math.round(DRIVE_SYNC_INTERVAL_MS / 1000) +
-        's. Para webhooks push (changes.watch), defina GOOGLE_OAUTH_ACCESS_TOKEN e GOOGLE_DRIVE_WEBHOOK_URL HTTPS.'
-    });
+  const oauth = process.env.GOOGLE_OAUTH_ACCESS_TOKEN?.trim();
+  const address = driveWatchAddress(process.env.GOOGLE_DRIVE_WEBHOOK_URL);
+  const token = process.env.GOOGLE_DRIVE_WEBHOOK_TOKEN;
+  if (!oauth || !address || !token) {
+    return res.json({ success: true, mode: 'polling_scheduler_active', officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
+      syncIntervalMs: DRIVE_SYNC_INTERVAL_MS });
   }
-
+  if (req.body?.webhookUrl && driveWatchAddress(req.body.webhookUrl) !== address) {
+    return res.status(400).json({ error: 'Use a URL de webhook configurada no servidor.' });
+  }
   try {
-    let pageToken = driveCatalog.driveChangesPageToken;
-    if (!pageToken) {
-      const startRes = await fetch(
-        'https://www.googleapis.com/drive/v3/changes/startPageToken?supportsAllDrives=true',
-        { headers: { Authorization: `Bearer ${googleOAuthToken}` } }
-      );
-      if (startRes.ok) {
-        const sData = await startRes.json();
-        pageToken = sData.startPageToken;
-        driveCatalog.driveChangesPageToken = pageToken;
-        saveDriveCatalog(driveCatalog);
-      }
-    }
-
-    const watchUrl = `https://www.googleapis.com/drive/v3/changes/watch?pageToken=${encodeURIComponent(
-      pageToken || '1'
-    )}&supportsAllDrives=true&includeItemsFromAllDrives=true`;
-    const channelBody = {
-      id: `cine-pompeia-watch-${Date.now()}`,
-      type: 'web_hook',
-      address: webhookAddress,
-      expiration: String(Date.now() + 7 * 24 * 3600 * 1000)
-    };
-
-    const watchRes = await fetch(watchUrl, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${googleOAuthToken}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(channelBody)
-    });
-    const watchData = await watchRes.json().catch(() => ({}));
-    if (!watchRes.ok) {
-      return res.status(watchRes.status).json({ error: 'Falha ao registrar changes.watch', details: watchData });
-    }
-    res.json({ success: true, mode: 'webhook_and_scheduler', channel: watchData });
+    const { channel, pageToken } = await registerDriveWatch({ oauth, address, token, pageToken: driveCatalog.driveChangesPageToken });
+    driveCatalog.driveChangesPageToken = pageToken;
+    saveDriveCatalog(driveCatalog);
+    return res.json({ success: true, mode: 'webhook_and_scheduler', channel });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return res.status(502).json({ error: err.message });
   }
 });
+
+app.get('/api/media-placeholder.svg', (_req, res) => res.set('Cache-Control', 'public, max-age=86400').type('image/svg+xml').send(MEDIA_PLACEHOLDER));
 
 // SEÇÃO 7 & 11 — Motor Permanente de Integridade Audiovisual (/api/admin/audiovisual-audit)
 function buildLocalAudiovisualAuditReport(reason = 'admin_query') {
@@ -3498,13 +3462,14 @@ app.get('/api/videos/:id/subtitles/:subIdx.vtt', async (req, res) => {
   );
 });
 
-app.post('/api/videos/:id/prepare-audio', async (req, res) => {
+app.post('/api/videos/:id/prepare-audio', requireAdmin, async (req, res) => {
   const fileId = req.params.id;
   const trackIdx = Math.max(0, parseInt((req.body && req.body.trackIndex) || 0, 10) || 0);
   if (!isValidDriveFileId(fileId)) {
     return res.status(400).json({ error: 'ID de arquivo inválido.' });
   }
 
+  if (!isFileAuthorizedInCatalog(fileId)) return res.status(403).json({ error: 'Filme fora do catálogo.' });
   const existingPrepared = getPreparedMp4Path(fileId, trackIdx);
   if (existingPrepared) {
     return res.json({
@@ -4848,6 +4813,7 @@ app.get(['/filmes', '/filmes/*', '/assistir-junto', '/assistir-junto/:roomId'], 
 });
 
 if (!process.env.VERCEL) {
+  if (!adminReady) throw new Error('Defina ADMIN_PASSWORD e ADMIN_TOKEN_SECRET distintos para iniciar o servidor.');
   server.listen(PORT, () => {
     console.log(`\n🍿 CINE-POMPEIA (Google Drive Edition) rodando em http://localhost:${PORT}`);
     logStructured('DRIVE_SYNC', 'scheduler_initialized', {

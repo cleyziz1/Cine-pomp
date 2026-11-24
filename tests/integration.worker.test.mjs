@@ -9,7 +9,8 @@ const baseRegistry = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'public
 
 function makeEnv() {
   return {
-    ADMIN_PASSWORD: 'admin-pompeia-2026',
+    ADMIN_PASSWORD: 'fixture-admin-password',
+    ADMIN_TOKEN_SECRET: 'fixture-signing-key',
     ASSETS: {
       async fetch(req) {
         const u = new URL(req.url);
@@ -131,7 +132,7 @@ test('Worker Drive sync handles ETag 304, transient 503 retry, add, dedupe, rena
       new Request('https://cine-pomp.workers.dev/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.10' },
-        body: JSON.stringify({ password: 'admin-pompeia-2026' })
+        body: JSON.stringify({ password: 'fixture-admin-password' })
       }),
       env,
       { waitUntil() {} }
