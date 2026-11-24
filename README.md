@@ -1,6 +1,6 @@
 # 🍿 CINE POMPEIA — Cinema Virtual Privado & Streaming via Google Drive
 
-Plataforma privada de cinema virtual sincronizado para até **12 amigos** (com mapa de 12 poltronas numeradas `A1–A6` e `B1–B6`), vitrine estilo **Netflix / HBO Max / Prime Video** e reprodução direta de vídeos armazenados no **Google Drive** via **Player Nativo HTML5/HLS + WebSockets (`Socket.io`)**.
+Plataforma privada de cinema virtual sincronizado com reprodução de vídeos armazenados no **Google Drive**. O servidor Node aceita até **20 amigos**, com poltronas `A1–D5` e Socket.IO. O frontend hospedado ainda usa o caminho PeerJS na sala de filmes.
 
 ## ✨ Recursos
 
@@ -9,7 +9,7 @@ Plataforma privada de cinema virtual sincronizado para até **12 amigos** (com m
   - **Adição Individual de Filmes:** Adicione links individuais do Google Drive com preenchimento automático de pôster.
   - **Proxy de Stream para Arquivos Grandes (`/api/gdrive/stream/:fileId`):** Contorna a tela de aviso de antivírus do Google Drive para arquivos de múltiplos gigabytes e oferece suporte a `Range Requests (HTTP 206)` para avançar/voltar na timeline instantaneamente.
 - **⚡ Sincronia em Tempo Real (WebSockets):**
-  - Quando o Anfitrião (`👑`) aperta **Play**, **Pause** ou altera o tempo do filme (`-10s`, `+10s`, barra de progresso), o player sincroniza automaticamente o vídeo de todos os 12 participantes na sala.
+  - Quando o Anfitrião (`👑`) aperta **Play**, **Pause** ou altera o tempo do filme (`-10s`, `+10s`, barra de progresso), o servidor envia o estado de reprodução aos participantes.
   - **🎬 Claquete 3-2-1-PLAY** com sinal sonoro e visual sincronizado.
   - **💡 Modo Luzes Apagadas**, **Chat em Tempo Real** e **Reações Flutuantes** saindo da poltrona de cada amigo.
 

@@ -79,8 +79,11 @@ async function capacityAndLatency() {
       const lastRoom = joins.filter(ack => ack?.success).at(-1)?.room;
       check(joined.length === 20 && lastRoom?.maxSeats === 20, 'Entraram ' + joined.length + '/20. Recusados: ' + rejected + '.');
       const label = lastRoom.seatLayout?.rows?.map(row => row.label);
+      const layoutSeats = lastRoom.seatLayout?.rows?.flatMap(row => row.seats.map(seat => seat.label));
+      const expectedSeats = ['A', 'B', 'C', 'D'].flatMap(row => [1, 2, 3, 4, 5].map(column => row + column));
       const seatIds = lastRoom.seats.filter(Boolean).map(seat => seat.publicId);
       check(JSON.stringify(label) === JSON.stringify(['A', 'B', 'C', 'D']) &&
+        JSON.stringify(layoutSeats) === JSON.stringify(expectedSeats) &&
         seatIds.every(Boolean) && new Set(seatIds).size === 20, 'Mapa ou lugares duplicados.');
       const extra = await open();
       try {
@@ -192,6 +195,32 @@ async function ephemeral() {
   } finally { await Promise.all([host, other].map(close)); }
 }
 
+async function lateJoin() {
+  const host = await open(), guest = await open();
+  const id = roomId();
+  try {
+    const initial = await accept(host, payload(id, 'Host'));
+    const ping = await send(host, 'clock_ping', {});
+    check(Number.isFinite(ping.serverNow), 'clock_ping não retornou o relógio do servidor.');
+    const command = new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('playback_sync ausente.')), 2500);
+      host.once('playback_sync', state => { clearTimeout(timeout); resolve(state); });
+    });
+    host.emit('playback_command', { action: 'play', currentTime: 120, playbackRate: 1 });
+    const playing = await command;
+    await pause(300);
+    const joining = await accept(guest, payload(id, 'Entrante'));
+    const sync = await send(guest, 'request_sync', {});
+    const expected = playing.currentTime + (sync.playback?.serverTimestamp - playing.serverTimestamp) / 1000;
+    const drift = Math.abs(sync.playback?.currentTime - expected);
+    check(drift < 0.5 && sync.playback.stateVersion > initial.room.playback.stateVersion &&
+      joining.room.media.driveFileId === initial.room.media.driveFileId &&
+      sync.media?.driveFileId === initial.room.media.driveFileId, JSON.stringify({ drift, ack: sync.error }));
+    return { driftSeconds: Math.round(drift * 1000) / 1000, version: sync.playback.stateVersion,
+      effectiveTime: sync.playback.currentTime };
+  } finally { await Promise.all([host, guest].map(close)); }
+}
+
 for (let round = 1; round <= rounds; round++) {
   results.push({ round, target: target.target });
   await report('TESTE-hidden', availability);
@@ -201,6 +230,7 @@ for (let round = 1; round <= rounds; round++) {
   await report('AC2', identity);
   await report('AC3', grace);
   await report('AC6-server', ephemeral);
+  await report('AC4-server', lateJoin);
   for (const socket of clients) socket.disconnect();
   clients.clear();
 }

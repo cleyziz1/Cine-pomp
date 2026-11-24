@@ -4,18 +4,18 @@ Base da frente `f64002b`. Os testes de aceitação exercitam o código do PR. `c
 
 | Critério | Localhost | Cloudflare teste | Vercel preview | Cloudflare prod | Vercel prod |
 | --- | --- | --- | --- | --- | --- |
-| AC1 · 20 poltronas | FALHOU · 12/20 em ambas as rodadas | BLOQUEADO | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
-| AC2 · recarga e aba duplicada | FALHOU · 3 participantes e poltrona de 1 para 2, sem `session_replaced` | BLOQUEADO | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
-| AC3 · carência | FALHOU · poltrona liberada imediatamente | BLOQUEADO | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
-| AC4 · entrada tardia/vídeo | NÃO TESTADO · suíte de navegador Antigravity pendente | BLOQUEADO | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
+| AC1 · 20 poltronas | PASSOU · 20/20, 21º recusado e rótulos A1–D5 em duas rodadas | BLOQUEADO | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
+| AC2 · recarga e aba duplicada | PASSOU · mesmo ID público e poltrona, 2 participantes e `session_replaced` | BLOQUEADO | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
+| AC3 · carência | PASSOU · 20.005 e 20.007 ms, 1 aviso de saída | BLOQUEADO | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
+| AC4 · entrada tardia/vídeo | NÃO TESTADO integral · backend passou com diferença de 0 ms no estado; reprodução pendente | BLOQUEADO | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
 | AC5 · sincronização com atraso | NÃO TESTADO · suíte de navegador pendente | BLOQUEADO | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
-| AC6 · avisos efêmeros | FALHOU · 5 avisos no histórico e 0 eventos `room_notice`; DOM não testado | BLOQUEADO | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
+| AC6 · avisos efêmeros | PASSOU no servidor · 0 avisos no histórico, 1 aviso de poltrona a cada janela; DOM não testado | BLOQUEADO | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
 | AC7 · reações visuais | NÃO TESTADO · há medição do transporte para 12 | BLOQUEADO | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
 | AC8 · sem PWA | FALHOU · manifest no HTML, `manifest.webmanifest` e `sw.js` em 200 | BLOQUEADO · cf-sim reproduz | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
 | AC9 · bundle | FALHOU · bundle-base ainda legível, 9 arquivos servidos sem sinais de segredo/mapa em duas rodadas | BLOQUEADO · cf-sim inspecionou 9 arquivos | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
 | AC10 · Watch Together | NÃO TESTADO integral · smoke Chrome das três rotas e regressão existente do motor; faltam dois clientes no navegador | BLOQUEADO | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
 | AC11 · mídia | NÃO TESTADO integral · 29/29 capas 200 imagem, Range 206; reprodução com áudio pendente | BLOQUEADO · cf-sim: 29/29 capas e Range 206 | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
-| AC12 · tempo real | FALHOU · 144/400 eventos, p95 6,0 e 2,4 ms, zero duplicatas para os 12 admitidos | BLOQUEADO · cf-sim: Socket.IO voltou 200 HTML sem upgrade | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
+| AC12 · tempo real | PASSOU · 400/400 eventos, p95 9,7 e 6,8 ms, zero duplicatas | BLOQUEADO · cf-sim: Socket.IO voltou 200 HTML sem upgrade | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
 | Ocultar TESTE- | PASSOU · 0 visíveis em ambas as rodadas | BLOQUEADO · cf-sim não tem sala de filmes no Worker | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
 | Saúde e cabeçalhos | FALHOU · saúde 200/v5, CSP ausente, CORS sem autorização e cache max-age=0 | BLOQUEADO · cf-sim: saúde/CORS aprovados, CSP/cache falharam | BLOQUEADO | NÃO TESTADO | NÃO TESTADO |
 
@@ -34,7 +34,7 @@ Nenhuma página de cota na amostra. Os testes mediram o transporte e não a deco
 ## Diagnóstico e correções
 
 - O navegador em Vercel tenta Socket.IO na própria origem. No Worker, esse caminho respondeu HTML sem upgrade. A SPA possui fallback PeerJS. O WebSocket nativo do Durable Object pertence a Watch Together e não prova transporte da sala de filmes.
-- O Node ainda indexa participantes por `socket.id`, usa 12 lugares, remove no disconnect e grava mensagens `system`. O contrato esperado e a cobertura foram registrados para o próximo PR do runtime. Este PR corrige a visibilidade pública de TESTE- e evita a sincronização em servidores de teste.
+- Na linha de base, o Node admitiu 12/20 clientes, mudou a poltrona na aba duplicada, liberou a vaga imediatamente e gravou cinco avisos no histórico. Após as correções locais, as duas rodadas passaram nos critérios de servidor listados na matriz. O suporte da sala de filmes no Worker ainda precisa de um adaptador e integração com a SPA.
 - A proteção de build para Preview Vercel passou a rejeitar rewrites de produção. A preparação de preview dedicado reescreve API e mídia para o Worker isolado e permite mostrar o mesmo destino no frontend.
 - `wrangler whoami` e `vercel whoami` retornaram sem autenticação. O Worker autenticado não foi publicado. A alternativa de conta Cloudflare descartável aceita 1.000 assets de até 5 MiB. A build medida tem 1.259 assets e um MP4 de 10.011.701 bytes. A simulação e o dry-run foram executados sem excluir esses arquivos do candidato.
 - O PR fica sem auto-merge enquanto a bateria estiver vermelha. Sem merge nesta rodada, não houve verificação pós-merge, publicação ou tag de produção.

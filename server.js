@@ -8,6 +8,9 @@ const zlib = require('zlib');
 const { spawn, execFile } = require('child_process');
 const { Readable } = require('stream');
 const { Server } = require('socket.io');
+const { MAX_SEATS, SEAT_LAYOUT, RECONNECT_GRACE_MS, cinemaSeatIndex, cinemaSeatLabel,
+  cinemaDisplayName, cinemaRateAllowed, cinemaPlayback, publicCinemaSeat, validCinemaIdentity,
+  isAllowedCinemaReaction } = require('./src/shared/cinema-room-engine.mjs');
 const {
   SECURITY_HEADERS,
   generateRequestId,
@@ -109,7 +112,6 @@ app.use((req, res, next) => {
 app.use(express.static(path.join(__dirname, 'public')));
 
 const PORT = process.env.PORT || 3000;
-const MAX_SEATS = 12;
 
 // Pasta Oficial do Google Drive sincronizada automaticamente (FASE 3)
 const OFFICIAL_DRIVE_FOLDER_ID = (
@@ -4134,7 +4136,7 @@ app.get('/api/videos/:id/stream', handleVideoStreamRequest);
 app.get('/api/gdrive/stream/:fileId', handleVideoStreamRequest);
 
 // ==========================================
-// GERENCIAMENTO DE SALAS DE CINEMA (12 POLTRONAS + WEBSOCKETS)
+// GERENCIAMENTO DE SALAS DE CINEMA (20 POLTRONAS + WEBSOCKETS)
 // ==========================================
 const rooms = new Map();
 
@@ -4160,416 +4162,270 @@ function getInitialMovieForRoom() {
   };
 }
 
-function createDefaultRoom(roomId, roomName, password, hostSocketId) {
+function createDefaultRoom(id, name, password, hostClientId) {
+  const now = Date.now();
   return {
-    id: roomId,
-    name: roomName || `Sessão ${roomId}`,
-    password: password || '',
-    hostSocketId,
-    freeControl: false,
-    lightsOff: false,
-    seats: Array(MAX_SEATS).fill(null),
-    participants: new Map(),
-    media: getInitialMovieForRoom(),
-    playback: {
-      status: 'paused',
-      currentTime: 0,
-      playbackRate: 1,
-      updatedAt: Date.now()
-    },
-    chatHistory: []
+    id, name: name || 'Sessão ' + id, password: password || '', hostClientId,
+    freeControl: false, lightsOff: false, seats: Array(MAX_SEATS).fill(null), participants: new Map(),
+    media: getInitialMovieForRoom(), playback: {
+      status: 'paused', currentTime: 0, playbackRate: 1, updatedAt: now, lastHeartbeatAt: now, stateVersion: 0
+    }, chatHistory: []
   };
-}
-
-function getEffectiveCurrentTime(playback) {
-  if (playback.status === 'playing') {
-    const elapsedSec = (Date.now() - playback.updatedAt) / 1000;
-    return Math.max(0, playback.currentTime + elapsedSec * (playback.playbackRate || 1));
-  }
-  return playback.currentTime;
 }
 
 function serializeRoom(room) {
+  const host = room.participants.get(room.hostClientId);
   return {
-    id: room.id,
-    name: room.name,
-    hasPassword: Boolean(room.password),
-    hostSocketId: room.hostSocketId,
-    freeControl: room.freeControl,
-    lightsOff: room.lightsOff,
-    seats: room.seats,
-    participantCount: room.participants.size,
-    maxSeats: MAX_SEATS,
-    media: room.media,
-    playback: {
-      status: room.playback.status,
-      currentTime: getEffectiveCurrentTime(room.playback),
-      playbackRate: room.playback.playbackRate,
-      serverTimestamp: Date.now()
-    },
-    chatHistory: room.chatHistory.slice(-50)
+    id: room.id, name: room.name, hasPassword: Boolean(room.password),
+    hostSocketId: host?.socketId ?? null, hostPublicId: host?.publicId ?? null,
+    freeControl: room.freeControl, lightsOff: room.lightsOff, seats: room.seats.map(publicCinemaSeat),
+    participantCount: room.participants.size, maxSeats: MAX_SEATS, seatLayout: SEAT_LAYOUT, media: room.media,
+    playback: cinemaPlayback(room.playback), chatHistory: room.chatHistory.slice(-50)
   };
 }
 
-function canControlRoom(room, socketId) {
-  return room.hostSocketId === socketId || room.freeControl;
+function cinemaNotice(room, kind, text) {
+  io.to(room.id).emit('room_notice', { id: crypto.randomUUID(), kind, text, ttlMs: 4000 });
 }
 
-function addSystemMessage(room, text) {
-  const msg = {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    type: 'system',
-    text,
-    timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-  };
-  room.chatHistory.push(msg);
-  if (room.chatHistory.length > 80) room.chatHistory.shift();
-  io.to(room.id).emit('chat_message', msg);
+function removeCinemaParticipant(room, clientId, participant) {
+  if (room.participants.get(clientId) !== participant) return;
+  clearTimeout(participant.graceTimer);
+  room.participants.delete(clientId);
+  room.seats[participant.seatIndex] = null;
+  if (!room.participants.size) { rooms.delete(room.id); return; }
+
+  cinemaNotice(room, 'leave', participant.avatar + ' ' + participant.name + ' saiu da sala.');
+  if (room.hostClientId === clientId) {
+    const [nextId, promoted] = [...room.participants].sort((a, b) => a[1].joinedAt - b[1].joinedAt)[0];
+    room.hostClientId = nextId;
+    cinemaNotice(room, 'host', '👑 ' + promoted.name + ' assumiu o controle como novo Anfitrião.');
+  }
+  io.to(room.id).emit('room_state', serializeRoom(room));
 }
 
 app.get('/api/rooms', (req, res) => {
   const list = [];
   for (const room of rooms.values()) {
     if (room.id.startsWith('TESTE-')) continue;
-    list.push({
-      id: room.id,
-      name: room.name,
-      hasPassword: Boolean(room.password),
-      participantCount: room.participants.size,
-      maxSeats: MAX_SEATS,
-      currentMovie: room.media.title,
-      poster: room.media.poster
-    });
+    list.push({ id: room.id, name: room.name, hasPassword: Boolean(room.password),
+      participantCount: room.participants.size, maxSeats: MAX_SEATS,
+      currentMovie: room.media.title, poster: room.media.poster });
   }
   res.json(list);
 });
 
 io.on('connection', (socket) => {
-  let currentRoomId = null;
+  let membership = null;
+  const reply = (callback, data) => { if (typeof callback === 'function') callback(data); };
 
-  function leaveCurrentRoom() {
-    if (!currentRoomId || !rooms.has(currentRoomId)) return;
-    const room = rooms.get(currentRoomId);
-    socket.leave(currentRoomId);
-    const participant = room.participants.get(socket.id);
-
-    if (participant) {
-      if (participant.seatIndex >= 0 && participant.seatIndex < MAX_SEATS) {
-        room.seats[participant.seatIndex] = null;
-      }
-      room.participants.delete(socket.id);
-      addSystemMessage(room, `${participant.avatar} ${participant.name} saiu da sala.`);
-    }
-
-    if (room.participants.size === 0) {
-      rooms.delete(currentRoomId);
-    } else {
-      if (room.hostSocketId === socket.id) {
-        const nextHost = room.participants.keys().next().value;
-        room.hostSocketId = nextHost;
-        const promoted = room.participants.get(nextHost);
-        if (promoted) {
-          addSystemMessage(room, `👑 ${promoted.name} assumiu o controle como novo Anfitrião.`);
-        }
-      }
-      io.to(room.id).emit('room_state', serializeRoom(room));
-    }
-    currentRoomId = null;
+  function current() {
+    if (!membership) return {};
+    const room = rooms.get(membership.roomId);
+    const participant = room?.participants.get(membership.clientId);
+    return participant?.socketId === socket.id && participant.connected ? { room, participant } : {};
   }
 
-  socket.on('join_room', (payload, callback) => {
-    const { roomId, roomName, password, userName, avatar, preferredSeat } = payload || {};
-    try {
-      const cleanRoomId = String(roomId || 'SALA-POMPEIA')
-        .trim()
-        .toUpperCase()
-        .replace(/[^A-Z0-9-_]/g, '');
-
-      let room = rooms.get(cleanRoomId);
-
-      if (!room) {
-        room = createDefaultRoom(cleanRoomId, roomName, password, socket.id);
-        rooms.set(cleanRoomId, room);
-      } else {
-        if (room.password && room.password !== (password || '')) {
-          return callback && callback({ error: 'Senha incorreta para entrar nesta sala de cinema.' });
-        }
-        if (room.participants.size >= MAX_SEATS && !room.participants.has(socket.id)) {
-          return callback && callback({
-            error: `Sessão lotada! Todas as ${MAX_SEATS} poltronas desta sala já estão ocupadas.`
-          });
-        }
-      }
-
-      if (room.participants.has(socket.id)) {
-        return callback?.({ success: true, room: serializeRoom(room), mySocketId: socket.id });
-      }
-
-      let seatIndex = -1;
-      if (
-        Number.isInteger(preferredSeat) &&
-        preferredSeat >= 0 &&
-        preferredSeat < MAX_SEATS &&
-        !room.seats[preferredSeat]
-      ) {
-        seatIndex = preferredSeat;
-      } else {
-        seatIndex = room.seats.findIndex((s) => s === null);
-      }
-
-      if (seatIndex === -1) {
-        return callback && callback({ error: 'Não há poltronas disponíveis na sala.' });
-      }
-
-      leaveCurrentRoom();
-      const participant = {
-        socketId: socket.id,
-        name: String(userName || 'Convidado').trim().slice(0, 22) || 'Convidado',
-        avatar: avatar || '🍿',
-        seatIndex,
-        joinedAt: Date.now()
-      };
-
-      room.seats[seatIndex] = participant;
-      room.participants.set(socket.id, participant);
-      currentRoomId = cleanRoomId;
-      socket.join(cleanRoomId);
-
-      if (!room.participants.has(room.hostSocketId)) {
-        room.hostSocketId = socket.id;
-      }
-
-      const seatLabel = seatIndex < 6 ? `A${seatIndex + 1}` : `B${seatIndex - 5}`;
-      addSystemMessage(room, `${participant.avatar} ${participant.name} sentou na poltrona ${seatLabel}.`);
-
-      const state = serializeRoom(room);
-      io.to(cleanRoomId).emit('room_state', state);
-
-      if (callback) callback({ success: true, room: state, mySocketId: socket.id });
-    } catch (err) {
-      if (callback) callback({ error: err.message });
+  function leaveCurrentRoom(explicit) {
+    const { room, participant } = current();
+    const previous = membership;
+    membership = null;
+    if (!room) return;
+    socket.leave(room.id);
+    if (explicit || !participant.persistent) {
+      removeCinemaParticipant(room, previous.clientId, participant);
+      return;
     }
+    participant.connected = false;
+    participant.graceTimer = setTimeout(() => {
+      if (!participant.connected) removeCinemaParticipant(room, previous.clientId, participant);
+    }, RECONNECT_GRACE_MS);
+    participant.graceTimer.unref();
+    io.to(room.id).emit('room_state', serializeRoom(room));
+  }
+
+  const isHost = room => room.hostClientId === membership.clientId;
+  const canControl = room => isHost(room) || room.freeControl;
+  const ack = (room, participant, resumed) => ({
+    success: true, room: serializeRoom(room), mySocketId: socket.id, myPublicId: participant.publicId,
+    resumed, serverNow: Date.now()
+  });
+
+  socket.on('join_room', (payload, callback) => {
+    const { roomId, roomName, password, userName, avatar, preferredSeat, clientId } = payload || {};
+    if (clientId != null && !validCinemaIdentity(clientId)) return reply(callback, { error: 'Identidade inválida.' });
+    const identity = clientId ? clientId.toLowerCase() : 'legacy:' + socket.id;
+    const id = String(roomId || 'SALA-POMPEIA').trim().toUpperCase().replace(/[^A-Z0-9-_]/g, '').slice(0, 80);
+    if (!id) return reply(callback, { error: 'Identificador de sala inválido.' });
+    if (membership?.roomId === id && membership.clientId !== identity) {
+      return reply(callback, { error: 'A identidade da sessão não pode mudar na mesma conexão.' });
+    }
+    let room = rooms.get(id);
+    if (room?.password && room.password !== (password || '')) {
+      return reply(callback, { error: 'Senha incorreta para entrar nesta sala de cinema.' });
+    }
+    let participant = room?.participants.get(identity);
+    if (!participant && room?.participants.size >= MAX_SEATS) {
+      return reply(callback, { error: 'Sessão lotada! Todas as ' + MAX_SEATS + ' poltronas estão ocupadas.' });
+    }
+    if (participant?.socketId === socket.id && current().participant === participant) return reply(callback, ack(room, participant, true));
+
+    leaveCurrentRoom(true);
+    if (!room) {
+      room = createDefaultRoom(id, String(roomName || '').trim().slice(0, 80), password, identity);
+      rooms.set(id, room);
+    }
+    const resumed = Boolean(participant);
+    if (participant) {
+      const oldId = participant.socketId;
+      clearTimeout(participant.graceTimer);
+      participant.graceTimer = null;
+      participant.connected = true;
+      participant.socketId = socket.id;
+      const old = oldId === socket.id ? null : io.sockets.sockets.get(oldId);
+      if (old) { old.emit('session_replaced', { roomId: id }); old.disconnect(true); }
+    } else {
+      const preferred = cinemaSeatIndex(preferredSeat);
+      const seatIndex = preferred >= 0 && !room.seats[preferred] ? preferred : room.seats.findIndex(seat => seat === null);
+      participant = { publicId: crypto.randomUUID(), socketId: socket.id, connected: true, persistent: Boolean(clientId),
+        name: cinemaDisplayName(userName, room.participants.values()), avatar: typeof avatar === 'string' ? avatar.slice(0, 16) : '🍿',
+        seatIndex, joinedAt: Date.now(), graceTimer: null, eventTimes: Object.create(null) };
+      room.participants.set(identity, participant);
+      room.seats[seatIndex] = participant;
+    }
+    membership = { roomId: id, clientId: identity };
+    socket.join(id);
+    if (!resumed) cinemaNotice(room, 'join', participant.avatar + ' ' + participant.name + ' sentou na poltrona ' + cinemaSeatLabel(participant.seatIndex) + '.');
+    io.to(id).emit('room_state', serializeRoom(room));
+    reply(callback, ack(room, participant, resumed));
   });
 
   socket.on('select_seat', (payload, callback) => {
-    const seatIndex = payload?.seatIndex;
-    if (!currentRoomId || !rooms.has(currentRoomId)) return;
-    const room = rooms.get(currentRoomId);
-    const participant = room.participants.get(socket.id);
-    if (!participant) return;
+    const { room, participant } = current();
+    if (!room) return;
+    const idx = cinemaSeatIndex(payload?.seatIndex);
+    if (idx < 0) return reply(callback, { error: 'Poltrona inválida.' });
+    if (idx === participant.seatIndex) return reply(callback, { success: true, seatIndex: idx });
+    if (room.seats[idx]) return reply(callback, { error: 'Esta poltrona já está ocupada por outro amigo!' });
+    if (!cinemaRateAllowed(participant, 'seat', 1500)) return reply(callback, { error: 'Aguarde antes de trocar novamente.' });
 
-    const idx = Number(seatIndex);
-    if ((typeof seatIndex !== 'number' && typeof seatIndex !== 'string') ||
-        String(seatIndex).trim() === '' || !Number.isInteger(idx) || idx < 0 || idx >= MAX_SEATS) {
-      return callback?.({ error: 'Poltrona inválida.' });
-    }
-
-    if (room.seats[idx] && room.seats[idx].socketId !== socket.id) {
-      return callback && callback({ error: 'Esta poltrona já está ocupada por outro amigo!' });
-    }
-
-    if (participant.seatIndex >= 0 && participant.seatIndex < MAX_SEATS) {
-      room.seats[participant.seatIndex] = null;
-    }
-
+    room.seats[participant.seatIndex] = null;
     participant.seatIndex = idx;
     room.seats[idx] = participant;
-
-    const seatLabel = idx < 6 ? `A${idx + 1}` : `B${idx - 5}`;
-    addSystemMessage(room, `${participant.avatar} ${participant.name} mudou para a poltrona ${seatLabel}.`);
+    if (cinemaRateAllowed(participant, 'seatNotice', 3000)) {
+      cinemaNotice(room, 'seat', participant.avatar + ' ' + participant.name + ' mudou para a poltrona ' + cinemaSeatLabel(idx) + '.');
+    }
     io.to(room.id).emit('room_state', serializeRoom(room));
-    if (callback) callback({ success: true, seatIndex: idx });
+    reply(callback, { success: true, seatIndex: idx });
   });
 
-  socket.on('change_media', (newMedia) => {
-    if (!currentRoomId || !rooms.has(currentRoomId)) return;
-    const room = rooms.get(currentRoomId);
-    if (!canControlRoom(room, socket.id)) return;
-
-    const participant = room.participants.get(socket.id);
-    if (newMedia.rawUrl && !newMedia.streamUrl) {
-      newMedia.streamUrl = buildStreamUrl(newMedia.rawUrl);
-    }
-
-    room.media = enrichMovieWithPlaybackInfo({
-      ...room.media,
-      ...newMedia
-    });
-
-    room.playback = {
-      status: 'paused',
-      currentTime: 0,
-      playbackRate: 1,
-      updatedAt: Date.now()
-    };
-
-    if (participant && newMedia.title) {
-      addSystemMessage(
-        room,
-        `🎬 ${participant.name} colocou no telão (Google Drive): "${room.media.title}"`
-      );
-    }
-
-    io.to(room.id).emit('media_changed', {
-      media: room.media,
-      playback: serializeRoom(room).playback
-    });
+  socket.on('change_media', (payload, callback) => {
+    const { room, participant } = current();
+    if (!room || !canControl(room)) return;
+    const fileId = payload?.driveFileId || room.media.driveFileId;
+    if (!isFileAuthorizedInCatalog(fileId)) return reply(callback, { error: 'Filme não autorizado.' });
+    const movie = driveCatalog.movies.find(entry => entry.driveFileId === fileId);
+    room.media = enrichMovieWithPlaybackInfo(movie);
+    if (['native', 'custom', 'embed', 'hls'].includes(payload?.playerType)) room.media.playerType = payload.playerType;
+    const now = Date.now();
+    room.playback = { status: 'paused', currentTime: 0, playbackRate: 1, updatedAt: now, lastHeartbeatAt: now,
+      stateVersion: room.playback.stateVersion + 1 };
+    cinemaNotice(room, 'media', '🎬 ' + participant.name + ' colocou no telão: "' + room.media.title + '".');
+    io.to(room.id).emit('media_changed', { media: room.media, playback: cinemaPlayback(room.playback) });
     io.to(room.id).emit('room_state', serializeRoom(room));
+    reply(callback, { success: true });
   });
 
-  socket.on('playback_command', ({ action, currentTime, playbackRate }) => {
-    if (!currentRoomId || !rooms.has(currentRoomId)) return;
-    const room = rooms.get(currentRoomId);
-    if (!canControlRoom(room, socket.id)) return;
-
-    const participant = room.participants.get(socket.id);
-    const numericTime =
-      typeof currentTime === 'number' && !Number.isNaN(currentTime)
-        ? Math.max(0, currentTime)
-        : getEffectiveCurrentTime(room.playback);
-
-    if (action === 'play') {
-      room.playback.status = 'playing';
-      room.playback.currentTime = numericTime;
-      room.playback.updatedAt = Date.now();
-    } else if (action === 'pause') {
-      room.playback.status = 'paused';
-      room.playback.currentTime = numericTime;
-      room.playback.updatedAt = Date.now();
-    } else if (action === 'seek') {
-      room.playback.currentTime = numericTime;
-      room.playback.updatedAt = Date.now();
-    }
-
-    if (typeof playbackRate === 'number' && playbackRate > 0) {
-      room.playback.playbackRate = playbackRate;
-    }
-
-    io.to(room.id).emit('playback_sync', {
-      action,
-      status: room.playback.status,
-      currentTime: room.playback.currentTime,
-      playbackRate: room.playback.playbackRate,
-      actorName: participant ? participant.name : 'Anfitrião',
-      serverTimestamp: Date.now()
-    });
+  socket.on('clock_ping', (_payload, callback) => {
+    if (typeof _payload === 'function') return _payload({ serverNow: Date.now() });
+    reply(callback, { serverNow: Date.now() });
   });
 
-  socket.on('host_time_heartbeat', ({ currentTime, status }) => {
-    if (!currentRoomId || !rooms.has(currentRoomId)) return;
-    const room = rooms.get(currentRoomId);
-    if (room.hostSocketId !== socket.id) return;
-
-    if (typeof currentTime === 'number' && !Number.isNaN(currentTime)) {
-      room.playback.currentTime = currentTime;
-      room.playback.status = status === 'playing' ? 'playing' : 'paused';
-      room.playback.updatedAt = Date.now();
-
-      socket.to(room.id).emit('playback_heartbeat', {
-        status: room.playback.status,
-        currentTime: room.playback.currentTime,
-        playbackRate: room.playback.playbackRate,
-        serverTimestamp: Date.now()
-      });
-    }
+  socket.on('request_sync', (_payload, callback) => {
+    const { room } = current();
+    if (!room) return;
+    const callbackForSync = typeof _payload === 'function' ? _payload : callback;
+    reply(callbackForSync, { playback: cinemaPlayback(room.playback), media: room.media });
   });
 
-  socket.on('trigger_clapperboard', ({ targetTime = 0 }) => {
-    if (!currentRoomId || !rooms.has(currentRoomId)) return;
-    const room = rooms.get(currentRoomId);
-    if (!canControlRoom(room, socket.id)) return;
-
-    const participant = room.participants.get(socket.id);
-    room.playback.status = 'playing';
-    room.playback.currentTime = Number(targetTime) || 0;
-    room.playback.updatedAt = Date.now() + 3500;
-
-    addSystemMessage(
-      room,
-      `🎬 Claquete acionada por ${participant ? participant.name : 'Anfitrião'}! Início sincronizado em 3, 2, 1...`
-    );
-
-    io.to(room.id).emit('clapperboard_countdown', {
-      targetTime: room.playback.currentTime,
-      actorName: participant ? participant.name : 'Anfitrião'
-    });
+  socket.on('playback_command', (payload) => {
+    const { room, participant } = current();
+    const { action, currentTime, playbackRate } = payload || {};
+    if (!room || !canControl(room) || !['play', 'pause', 'seek', 'rate'].includes(action)) return;
+    const now = Date.now();
+    const effectiveTime = cinemaPlayback(room.playback, now).currentTime;
+    Object.assign(room.playback, { currentTime: Number.isFinite(currentTime) ? Math.max(0, currentTime) : effectiveTime,
+      updatedAt: now, stateVersion: room.playback.stateVersion + 1 });
+    if (action === 'play' || action === 'pause') room.playback.status = action === 'play' ? 'playing' : 'paused';
+    if (Number.isFinite(playbackRate) && playbackRate >= 0.25 && playbackRate <= 4) room.playback.playbackRate = playbackRate;
+    io.to(room.id).emit('playback_sync', { action, actorName: participant.name, ...cinemaPlayback(room.playback, now) });
   });
 
-  socket.on('toggle_room_setting', ({ setting }) => {
-    if (!currentRoomId || !rooms.has(currentRoomId)) return;
-    const room = rooms.get(currentRoomId);
-    if (room.hostSocketId !== socket.id) return;
+  socket.on('host_time_heartbeat', (payload) => {
+    const { room } = current();
+    const { currentTime, status, isBuffering } = payload || {};
+    if (!room || !isHost(room) || !Number.isFinite(currentTime)) return;
+    const now = Date.now();
+    room.playback.lastHeartbeatAt = now;
+    if (!isBuffering) Object.assign(room.playback, { currentTime: Math.max(0, currentTime),
+      status: status === 'playing' ? 'playing' : 'paused', updatedAt: now });
+    socket.to(room.id).emit('playback_heartbeat', { ...cinemaPlayback(room.playback, now), isBuffering: Boolean(isBuffering) });
+  });
 
-    if (setting === 'lights') {
+  socket.on('trigger_clapperboard', (payload) => {
+    const { room, participant } = current();
+    if (!room || !canControl(room)) return;
+    const targetTime = Math.max(0, Number(payload?.targetTime) || 0);
+    Object.assign(room.playback, { status: 'playing', currentTime: targetTime, updatedAt: Date.now() + 3500,
+      stateVersion: room.playback.stateVersion + 1 });
+    io.to(room.id).emit('clapperboard_countdown', { targetTime, actorName: participant.name, ...cinemaPlayback(room.playback) });
+  });
+
+  socket.on('toggle_room_setting', (payload) => {
+    const { room } = current();
+    if (!room || !isHost(room)) return;
+    if (payload?.setting === 'lights') {
       room.lightsOff = !room.lightsOff;
-      addSystemMessage(
-        room,
-        room.lightsOff ? '💡 As luzes da sala foram apagadas. Bom filme!' : '💡 As luzes da sala foram acesas.'
-      );
-    } else if (setting === 'freeControl') {
+      cinemaNotice(room, 'lights', room.lightsOff ? '💡 As luzes da sala foram apagadas.' : '💡 As luzes da sala foram acesas.');
+    } else if (payload?.setting === 'freeControl') {
       room.freeControl = !room.freeControl;
-      addSystemMessage(
-        room,
-        room.freeControl
-          ? '🎮 Controle livre ativado: qualquer amigo na sala pode pausar ou dar play.'
-          : '👑 Controle exclusivo do Anfitrião ativado.'
-      );
-    }
-
+      cinemaNotice(room, 'host', room.freeControl ? '🎮 Controle livre ativado.' : '👑 Controle exclusivo do anfitrião.');
+    } else return;
     io.to(room.id).emit('room_state', serializeRoom(room));
   });
 
-  socket.on('transfer_host', ({ targetSocketId }) => {
-    if (!currentRoomId || !rooms.has(currentRoomId)) return;
-    const room = rooms.get(currentRoomId);
-    if (room.hostSocketId !== socket.id) return;
-    if (!room.participants.has(targetSocketId)) return;
-
-    room.hostSocketId = targetSocketId;
-    const newHost = room.participants.get(targetSocketId);
-    addSystemMessage(room, `👑 ${newHost.name} agora é o Anfitrião da sessão!`);
+  socket.on('transfer_host', (payload) => {
+    const { room } = current();
+    if (!room || !isHost(room)) return;
+    const next = [...room.participants].find(([, seat]) => seat.connected && seat.socketId === payload?.targetSocketId);
+    if (!next) return;
+    room.hostClientId = next[0];
+    cinemaNotice(room, 'host', '👑 ' + next[1].name + ' agora é o Anfitrião da sessão!');
     io.to(room.id).emit('room_state', serializeRoom(room));
   });
 
-  socket.on('send_chat', ({ text }) => {
-    if (!currentRoomId || !rooms.has(currentRoomId)) return;
-    const room = rooms.get(currentRoomId);
-    const participant = room.participants.get(socket.id);
-    if (!participant || !text || !String(text).trim()) return;
-
-    const seatLabel = participant.seatIndex < 6 ? `A${participant.seatIndex + 1}` : `B${participant.seatIndex - 5}`;
-    const msg = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      type: 'user',
-      socketId: socket.id,
-      userName: participant.name,
-      avatar: participant.avatar,
-      seatLabel,
-      text: String(text).trim().slice(0, 400),
-      timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-    };
-
-    room.chatHistory.push(msg);
+  socket.on('send_chat', (payload) => {
+    const { room, participant } = current();
+    const text = typeof payload?.text === 'string' ? payload.text.trim().slice(0, 300) : '';
+    if (!room || !text || !cinemaRateAllowed(participant, 'chat', 500)) return;
+    const message = { id: crypto.randomUUID(), type: 'user', socketId: socket.id, userName: participant.name,
+      avatar: participant.avatar, seatLabel: cinemaSeatLabel(participant.seatIndex), text,
+      timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) };
+    room.chatHistory.push(message);
     if (room.chatHistory.length > 80) room.chatHistory.shift();
-    io.to(room.id).emit('chat_message', msg);
+    io.to(room.id).emit('chat_message', message);
   });
 
   socket.on('send_reaction', (payload) => {
+    const { room, participant } = current();
     const emoji = payload?.emoji;
-    if (!currentRoomId || !rooms.has(currentRoomId)) return;
-    const room = rooms.get(currentRoomId);
-    const participant = room.participants.get(socket.id);
-    if (!participant) return;
-
-    io.to(room.id).emit('seat_reaction', {
-      socketId: socket.id,
-      userName: participant.name,
-      seatIndex: participant.seatIndex,
-      emoji: typeof emoji === 'string' && emoji.trim() ? emoji.slice(0, 32) : '🍿'
-    });
+    if (!room || !isAllowedCinemaReaction(emoji) || !cinemaRateAllowed(participant, 'reaction', 1000, 5)) return;
+    io.to(room.id).emit('seat_reaction', { socketId: socket.id, publicId: participant.publicId,
+      userName: participant.name, seatIndex: participant.seatIndex, emoji });
   });
 
-  socket.on('disconnect', leaveCurrentRoom);
+  socket.on('leave_room', () => leaveCurrentRoom(true));
+  socket.on('disconnect', () => leaveCurrentRoom(false));
 });
 
 // ============================================================================

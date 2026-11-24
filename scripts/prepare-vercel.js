@@ -24,7 +24,6 @@ const requiredFiles = [
   'watch-together.css',
   'portal.css',
   'favicon.svg',
-  'manifest.webmanifest',
   'assets/pompeia-logo.svg',
   'assets/portal-filmes.webp',
   'assets/portal-outros.webp'

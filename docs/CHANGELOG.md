@@ -33,3 +33,7 @@
   - **Requisições externas de placeholder (`placehold.co`)**: eliminadas (`0`, substituídas por `/assets/poster-placeholder.svg` de `1.59 KB`).
   - **Peso total dos assets core da SPA**: `564.04 KB` → `583.00 KB` (+18.96 KB para `poster-renderer.js`, placeholder SVG, recuperação de áudio, telemetria de atraso e controles admin).
 - **Pendências do Codex**: campos opcionais `posterLocal`, `mediaUrl`, `defaultAudioTrack`, `languageConfidence` e rota `PATCH /api/admin/movies/:id/audio-default` registrados em `docs/FRONTEND_REQUESTS.md`.
+
+## 2026-11-24 · Aceitação de ambientes e servidor do cinema
+
+O Node identificava clientes pelo socket, liberava vagas ao desconectar e gravava avisos no chat. O servidor passou a separar a identidade e a conexão, reservar a vaga por 20 segundos, aceitar 20 lugares e emitir avisos efêmeros. A listagem pública oculta salas TESTE-. A bateria agora mede o transporte, verifica o empacotamento e exige um Worker isolado para o preview. O transporte do cinema hospedado e o aceite em navegador/remoto seguem pendentes. Consulte a matriz em TEST_REPORT_ENV.md.
