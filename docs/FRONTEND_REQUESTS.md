@@ -37,4 +37,13 @@
 - Confirmar no catálogo se cada capa vem do TMDB (`posterSource: 'tmdb' | 'drive' | 'custom'`) para reforçar a atribuição exigida no rodapé/sobre.
 
 ## 4. Telemetria de Sincronia da Sala
-- Incluir `serverNowMs` em todos os snapshots `/api/watch-together/rooms/:roomId` e eventos WS/Socket.IO (já presente no motor atual) para cálculo preciso de atraso de sincronia (`ms`) na UI `<SyncStatusBar>`.
+- Incluir `serverNowMs` em todos os snapshots `/api/watch-together/rooms/:roomId` e eventos WS/Socket.IO (já presente no motor atual) para cálculo preciso de atraso de sincronia (`ms`) na UI `#wtSyncStatusText`.
+
+## 5. Campos de Catálogo e Admin para SPA JS Puro (`public/` — 2026-11-24)
+- **`posterLocal`** (string | null) nos itens de `/api/drive/catalog`: caminho local ou CDN/R2 para a capa baixada/armazenada pelo backend. O helper `window.renderPoster()` já consome `poster → posterLocal → posterFallbackUrl → /assets/poster-placeholder.svg` com 1 tentativa por etapa.
+- **`mediaUrl`** (string | null) nos itens de `/api/drive/catalog`: URL direta de streaming (ex.: R2/CDN) quando disponível; o player tenta automaticamente `mediaUrl → recommendedCustomPlayerUrl → streamUrl → /api/videos/:id/stream`.
+- **`defaultAudioTrack`** (number | null) nos itens de `/api/drive/catalog` e **`PATCH /api/admin/movies/:id/audio-default`**:
+  - Request: `{ defaultAudioTrack: number }`
+  - Response `200`: `{ ok: true, id: string, defaultAudioTrack: number }`
+  - Permite ao painel admin definir a faixa de áudio padrão por filme (já com seletor na UI e tratamento gracioso caso a rota retorne 404/501).
+- **`languageConfidence`** (`'tag' | 'title' | 'confirmed' | 'inferred' | 'unknown'`) nos itens de `audioTracks` em `/api/videos/:id/diagnostics`: usado pelo seletor automático para priorizar `pt-BR` confirmado antes de `defaultAudioTrack` e exibir `"Faixa N (CODEC) — idioma não identificado"` quando `language === 'und'`.

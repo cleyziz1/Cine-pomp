@@ -1264,6 +1264,9 @@
     let uiTickTimer = null;
     let reconnectTimer = null;
     let serverClockOffsetMs = 0;
+    let lastEstimatedSyncDelayMs = null;
+    let lastSyncBadgeMode = 'reconnecting';
+    let lastSyncBadgeBaseText = 'Conectando...';
     let lastAppliedVersion = 0;
     let remoteSyncGuardUntil = 0;
     let lastYouTubeProgress = null;
@@ -1476,16 +1479,35 @@
         playerTimeSec: adapter ? Number(adapter.getCurrentTime().toFixed(2)) : 0,
         playerState: adapter ? adapter.getPlaybackState() : 'none',
         serverClockOffsetMs: Math.round(serverClockOffsetMs),
+        estimatedSyncDelayMs: lastEstimatedSyncDelayMs,
         transport: wtSocket && wtSocket.connected ? 'socketio' : wtWebSocket && wtWebSocket.readyState === 1 ? 'websocket' : 'http_poll'
       };
     }
 
     function setSyncBadge(mode, text) {
       if (!syncStatusPill || !syncStatusText) return;
+      lastSyncBadgeMode = mode;
+      lastSyncBadgeBaseText = text;
       syncStatusPill.classList.remove('reconnecting', 'error');
       if (mode === 'reconnecting') syncStatusPill.classList.add('reconnecting');
       if (mode === 'error') syncStatusPill.classList.add('error');
-      syncStatusText.textContent = text;
+      const delaySuffix =
+        mode === 'connected' && Number.isFinite(lastEstimatedSyncDelayMs)
+          ? ` • ~${Math.max(0, Math.round(lastEstimatedSyncDelayMs))} ms`
+          : '';
+      syncStatusText.textContent = `${text}${delaySuffix}`;
+    }
+
+    function recordSyncDelaySample(delayMs) {
+      if (!Number.isFinite(delayMs) || delayMs < 0) return;
+      const clamped = Math.min(9999, Math.round(delayMs));
+      lastEstimatedSyncDelayMs =
+        lastEstimatedSyncDelayMs === null
+          ? clamped
+          : Math.round(lastEstimatedSyncDelayMs * 0.65 + clamped * 0.35);
+      if (lastSyncBadgeMode === 'connected') {
+        setSyncBadge('connected', lastSyncBadgeBaseText);
+      }
     }
 
     function showEntryError(msg) {
@@ -2992,6 +3014,7 @@
           return;
         }
         const rtt = Date.now() - reqSentAt;
+        recordSyncDelaySample(rtt / 2);
         if (data.serverNowMs) {
           const sample = Number(data.serverNowMs) + rtt / 2 - Date.now();
           serverClockOffsetMs = serverClockOffsetMs === 0 ? sample : serverClockOffsetMs * 0.7 + sample * 0.3;
@@ -3038,6 +3061,7 @@
           wtSocket.emit('wt_ping', { clientSentMs: sentAt }, (pong) => {
             if (pong && pong.serverNowMs) {
               const rtt = Date.now() - sentAt;
+              recordSyncDelaySample(rtt / 2);
               serverClockOffsetMs = Number(pong.serverNowMs) + rtt / 2 - Date.now();
             }
           });
@@ -3123,6 +3147,7 @@
             if (!msg) return;
             if (msg.type === 'wt_pong' && msg.serverNowMs) {
               const rtt = Math.max(0, Date.now() - (msg.clientSentMs || Date.now()));
+              recordSyncDelaySample(rtt / 2);
               serverClockOffsetMs = Number(msg.serverNowMs) + rtt / 2 - Date.now();
             } else if (msg.type === 'wt_joined' && msg.ok) {
               myParticipantId = msg.participantId;
@@ -3159,6 +3184,7 @@
       myParticipantId = participantId || '';
       myParticipantToken = participantToken || '';
       lastAppliedVersion = 0;
+      lastEstimatedSyncDelayMs = null;
       roomState = null;
       sessionState = 'INITIALIZING';
       roomClosedPermanently = false;
