@@ -19,3 +19,17 @@
 ## 2026-11-23 — Bloco 3: Correção da Build Cloudflare após PR #22 (`5b635e1`)
 - **Causa raiz comprovada pelos logs do build `e367f9c8-992e-4e51-a12a-9e6434286860`**: `npm clean-install --progress=false` falhou com `code 1` em `node_modules/ffmpeg-static/install.js` (`Error: Failed to download ffmpeg b6.1.1.`, `statusCode: 500` em `https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/linux-x64.LICENSE`).
 - **Correção**: movidos `ffmpeg-static` e `ffprobe-static` para `optionalDependencies` em `package.json` e `package-lock.json`, protegendo Cloudflare Workers Builds e Vercel contra indisponibilidade externa de binários nativos que o Worker não utiliza.
+
+## 2026-11-24 — Bloco 4: Melhorias na SPA JS Puro (`public/`) — Capas, Áudio, Performance, Watch Together e Admin
+- **O que mudou**:
+  - **Auditoria (`docs/FRONTEND_AUDIT.md`)**: mapeados tamanhos dos arquivos em `public/`, 3 scripts bloqueantes no `<head>` (`hls.js`, `socket.io`, `peerjs`) e fallbacks quebrados para `placehold.co`.
+  - **Capas resilientes (`public/poster-renderer.js`, `public/assets/poster-placeholder.svg`, `public/app.js`, `public/style.css`, `public/index.html`)**: helper `window.renderPoster()` com cadeia única `poster (TMDB srcset w185/w342/w500) → posterLocal → posterFallbackUrl → /assets/poster-placeholder.svg`, `loading="lazy"`, `decoding="async"`, `width="342" height="513"`, skeleton 2:3 (0 CLS) e rodapé oficial de atribuição TMDB.
+  - **Áudio e recuperação no player (`public/app.js`)**: priorização `pt-BR` com `languageConfidence` → `defaultAudioTrack` do catálogo → `pt-BR`/`pt` → primeira faixa compatível; rótulo `"Faixa N (CODEC) — idioma não identificado"` para `und`; aviso explícito quando todas as faixas são incompatíveis sem fallback; cadeia de stream `mediaUrl → recommendedCustomPlayerUrl → streamUrl → /api/videos/:id/stream`; detecção de `stalled`/`waiting` repetidos e erro de decodificação com botões `"Tentar outra faixa"` e `"Recarregar"`.
+  - **Performance & CSS (`public/index.html`, `public/style.css`, `public/poster-renderer.js`)**: `defer` nos 6 scripts (3 → 0 scripts bloqueantes no `<head>`), `content-visibility: auto; contain-intrinsic-size: 0 320px` nas fileiras, `@media (prefers-reduced-motion: reduce)` e `window.runViewTransition()`.
+  - **Watch Together UI (`public/watch-together.js`)**: exibição do atraso estimado de sincronia (`~X ms`) em `#wtSyncStatusText` junto ao status conectado/reconectando (zero alteração de protocolo ou endpoints).
+  - **Painel Admin (`public/app.js`, `public/style.css`)**: visualização de status de capa (`Capa OK`/`Fallback`), resumo de faixas de áudio e seletor de faixa padrão via `PATCH /api/admin/movies/:id/audio-default` (com fallback gracioso).
+- **Antes / Depois (`public/` core SPA)**:
+  - **Scripts bloqueantes no `<head>`**: `3` → `0` (`hls.js`, `socket.io`, `peerjs` agora com `defer`).
+  - **Requisições externas de placeholder (`placehold.co`)**: eliminadas (`0`, substituídas por `/assets/poster-placeholder.svg` de `1.59 KB`).
+  - **Peso total dos assets core da SPA**: `564.04 KB` → `583.00 KB` (+18.96 KB para `poster-renderer.js`, placeholder SVG, recuperação de áudio, telemetria de atraso e controles admin).
+- **Pendências do Codex**: campos opcionais `posterLocal`, `mediaUrl`, `defaultAudioTrack`, `languageConfidence` e rota `PATCH /api/admin/movies/:id/audio-default` registrados em `docs/FRONTEND_REQUESTS.md`.
