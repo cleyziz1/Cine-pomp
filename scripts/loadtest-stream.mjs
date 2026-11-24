@@ -69,7 +69,7 @@ async function run() {
         ({ reader: index + 1, start, ok: false, error: error.name }));
   }));
   const firstBytes = results.flatMap(result => result.firstByteMs == null ? [] : [result.firstByteMs]);
-  console.log(JSON.stringify({ target: config.target, simulated: config.simulated, path: film.path, readers,
+  console.log(JSON.stringify({ target: config.target, simulated: config.simulated, branchPreview: config.branchPreview, path: film.path, readers,
     catalogSize: film.size, actualSize, succeeded: results.filter(result => result.ok).length, firstByteP95Ms: percentile(firstBytes, .95),
     bytes: results.reduce((total, result) => total + (result.bytes || 0), 0), results }, null, 2));
   if (results.some(result => !result.ok)) process.exitCode = 1;

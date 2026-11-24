@@ -31,7 +31,8 @@ jobs:
       - run: npm run build:vercel
       - run: node scripts/scan-cine-static.mjs
       - run: npm test
-      - run: npx playwright install --with-deps chrome
+      - name: Ensure Chrome is installed
+        run: command -v google-chrome || npx playwright install --with-deps chrome
       - name: Start local server
         id: cinema
         shell: bash

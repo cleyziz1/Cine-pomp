@@ -94,7 +94,7 @@ async function upgrade(url, head, frame) {
 }
 
 async function round(number) {
-  reports.push({ round: number, target: config.target, simulated: config.simulated });
+  reports.push({ round: number, target: config.target, simulated: config.simulated, branchPreview: config.branchPreview });
   let html = '', previewSafe = !vercel || config.target === 'vercel-prod';
   let catalog;
   await check('front', async () => {

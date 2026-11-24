@@ -76,7 +76,7 @@ async function capacityAndLatency() {
     joined = sockets.filter((socket, index) => joins[index]?.success);
     rejected = joins.length - joined.length;
     await report('AC1', async () => {
-      const lastRoom = joins.filter(ack => ack?.success).at(-1)?.room;
+      const lastRoom = joins.find(ack => ack?.success && ack.room?.participantCount === 20)?.room;
       check(joined.length === 20 && lastRoom?.maxSeats === 20, 'Entraram ' + joined.length + '/20. Recusados: ' + rejected + '.');
       const label = lastRoom.seatLayout?.rows?.map(row => row.label);
       const layoutSeats = lastRoom.seatLayout?.rows?.flatMap(row => row.seats.map(seat => seat.label));

@@ -21,6 +21,7 @@ export function origin(input) {
 const localAddress = value => ['localhost', '127.0.0.1', '[::1]'].includes(new URL(value).hostname);
 const testWorker = value => value.startsWith('https://') && new URL(value).hostname.endsWith('.workers.dev') &&
   temporaryName.test(new URL(value).hostname.split('.')[0]);
+const branchWorker = value => /^https:\/\/codex-[a-z0-9-]+-cine-pomp\.cz-santosf\.workers\.dev$/.test(value);
 
 export function environment(options, env = process.env) {
   const target = options.target || env.E2E_TARGET;
@@ -29,13 +30,16 @@ export function environment(options, env = process.env) {
   const base = origin(options.base || env.E2E_BASE_URL || fallback[target] || 'about:blank');
   const api = origin(options.api || env.E2E_API_URL || (target === 'vercel-prod' ? productionWorker : base));
   const simulated = target === 'cf-test' && env.E2E_SIMULATE === '1';
+  const branchPreview = target === 'cf-test' && options['branch-preview'] === true;
   if (target === 'local' && ![base, api].every(localAddress)) throw new Error('O alvo local exige loopback.');
-  if (target === 'cf-test' && ![base, api].every(simulated ? localAddress : testWorker)) throw new Error('cf-test exige Worker temporário do Codex.');
+  if (target === 'cf-test' && ![base, api].every(simulated ? localAddress : branchPreview ? branchWorker : testWorker)) {
+    throw new Error('cf-test exige Worker de teste isolado do Codex.');
+  }
   if (target === 'vercel-preview' && (base === productionWeb || !base.startsWith('https://') ||
       !new URL(base).hostname.endsWith('.vercel.app') || !testWorker(api))) throw new Error('Preview exige URL Vercel e backend temporário exclusivos.');
   if (target === 'cf-prod' && (base !== productionWorker || api !== productionWorker)) throw new Error('Use a origem oficial do Worker.');
   if (target === 'vercel-prod' && (base !== productionWeb || api !== productionWorker)) throw new Error('Use as origens oficiais da Vercel e Worker.');
-  return { target, base, api, simulated, production: target.endsWith('-prod'), vercel: target.startsWith('vercel-') };
+  return { target, base, api, simulated, branchPreview, production: target.endsWith('-prod'), vercel: target.startsWith('vercel-') };
 }
 
 export function client(config, env = process.env) {

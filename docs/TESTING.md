@@ -34,6 +34,8 @@ node scripts/deploy-test-worker.mjs --delete --name=cine-pomp-t-codex-pr29
 
 Apague apenas o nome temporário usado na própria rodada. Se Wrangler não estiver autenticado, rode `node scripts/deploy-test-worker.mjs --dev --port=8789` e configure `E2E_SIMULATE=1` com `E2E_BASE_URL=http://127.0.0.1:8789`. A simulação usa um namespace local e aparece separadamente no relatório.
 
+Quando Workers Builds publicar um preview exclusivo da branch Codex, confirme o SHA e o alias pelos logs da Cloudflare. Execute os mesmos scripts com `--target=cf-test --branch-preview --base=<alias-do-preview>`. O modo aceita somente aliases de branches Codex nesta conta e identifica a origem no relatório. O preview da integração Git é administrado pela Cloudflare.
+
 ## Preview da Vercel
 
 Primeiro gere uma cópia do SHA commitado com `node scripts/prepare-vercel-preview.mjs --api=https://cine-pomp-t-codex-pr29.<conta>.workers.dev`. O script grava os dois rewrites em uma cópia temporária, que pode ser enviada por `vercel deploy --cwd <directory> --build-env CLOUDFLARE_BACKEND_URL=<backend>` sem promoção. A proteção Vercel pode usar `VERCEL_AUTOMATION_BYPASS_SECRET` apenas na origem do preview. O verificador compara o `X-Cine-Test-Worker` recebido pelos rewrites com a resposta direta. Previews Git sem a configuração isolada falham no build em vez de cair no Worker de produção.
