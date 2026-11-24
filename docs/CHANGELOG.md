@@ -23,3 +23,7 @@
 ## 2026-11-24 · Segurança do backend
 
 Segredo de assinatura separado da senha, IP de rate limit confiável por runtime, allowlist Socket.IO, preparação de áudio restrita ao catálogo, token no webhook do Drive e CSP com destinos explícitos. O Node exige configuração na inicialização. O Worker fecha a administração e mantém as rotas públicas enquanto faltarem secrets. Veja AUDIT.md e OWNER_ACTIONS.md.
+
+## 2026-11-24 · Idioma, preparo, capas e CI
+
+A seleção de áudio respeita tags, evidência do título, índice manual e compatibilidade. O Worker rejeita Range incongruente. O preparo de mídia gera MP4 e manifesto local. O upload retomável, a rota com binding MEDIA opcional, capas locais versionadas e a CI de contrato isolada estão disponíveis neste candidato. A inspeção atual não mostrou truncamento da Vercel. A ativação R2 e o consumo da interface ainda dependem do ambiente e da integração.

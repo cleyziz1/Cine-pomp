@@ -38,3 +38,7 @@
 
 ## 4. Telemetria de Sincronia da Sala
 - Incluir `serverNowMs` em todos os snapshots `/api/watch-together/rooms/:roomId` e eventos WS/Socket.IO (já presente no motor atual) para cálculo preciso de atraso de sincronia (`ms`) na UI `<SyncStatusBar>`.
+
+## 2026-11-24 · Contrato de áudio e capas
+
+Preferir mediaUrl quando presente e manter o streaming do Drive como fallback. Usar audioSelection.preferredAudioTrackIndex e preservar escolhas manuais da sessão. Tratar und como idioma desconhecido. Para capas, usar poster, posterLocal e placeholderPoster. Exibir tmdbAttribution em Sobre/Créditos. Remover o fallback placehold.co da UI, que agora tem placeholder local e CSP restrita.
