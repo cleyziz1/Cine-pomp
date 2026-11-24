@@ -13,3 +13,9 @@ As rotas públicas e URLs de mídia existentes continuam válidas. As mudanças 
 No Node, a inicialização do servidor local exige `ADMIN_PASSWORD` e `ADMIN_TOKEN_SECRET` distintos. A plataforma de Workers injeta Secrets por evento. Se faltarem, a administração fica indisponível e a reprodução pública segue operacional.
 
 O catálogo em `GET /api/drive/catalog` e o diagnóstico existente expõem `audioTracks`, com `trackIndex`, `language`, `codec`, `browserSupported` e `languageConfidence` (`tag`, `title` ou `unknown`). O registro pode informar `defaultAudioTrack` validado contra o inventário. `audioSelection.preferredAudioTrackIndex` prioriza pt-BR por tag, pt-BR por título, escolha manual do registro e a primeira faixa compatível, nessa ordem. Sem evidência suficiente, o idioma é `und`. A escolha manual da interface durante a reprodução continua independente.
+
+## Mídia preparada e capas
+
+- `mediaUrl` é opcional. Quando há um objeto MP4 autorizado no binding `MEDIA`, aponta para `/api/media/:driveFileId`. A rota aceita GET e HEAD, retorna 206 para um intervalo válido e 416 com `Content-Range: bytes */<tamanho>` quando inválido. O servidor local e o Worker sem objeto preservam o streaming do Drive.
+- `posterLocal` é opcional e aponta para um asset versionado em `/posters/<id>/`. O valor existente `poster` tem precedência quando válido. A interface pode tentar em seguida `posterLocal` e por fim `/api/media-placeholder.svg`. `posterLocalVariants` pode trazer `w342`, `w500` e `backdrop`. Os caminhos versionados recebem cache imutável.
+- `tmdbAttribution` contém `text` e `logoPage` para exibir em Sobre ou Créditos quando houver uso de dados ou imagens do TMDB.
