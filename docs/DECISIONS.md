@@ -8,3 +8,6 @@
 
 - 2026-11-24 — Manter o streaming do Drive até obter buckets R2 reais. O binding MEDIA é opt-in e o empacotamento preserva os derivados legados com referências ativas.
 - 2026-11-24 — Usar verificação de contrato local e somente leitura no Actions para evitar salas de teste em produção e flutuações de provedores externos.
+
+- 2026-11-24 | Manter produção 100% na SPA JS puro em `public/` e centralizar renderização de capas em `public/poster-renderer.js` com placeholder SVG local (`/assets/poster-placeholder.svg`) | Elimina dependência de `placehold.co`, garante 0 CLS (`aspect-ratio: 2/3` + `width/height`), cadeia de fallback determinística (1 tentativa por nível) e zero quebra de compatibilidade com Vercel/Cloudflare.
+- 2026-11-24 | Aplicar `defer` em todos os scripts de `public/index.html` (`hls.js`, `socket.io`, `peerjs`, `poster-renderer.js`, `watch-together.js`, `app.js`) + `content-visibility: auto` nas fileiras do catálogo | Remove 100% dos scripts bloqueantes de renderização no `<head>` mantendo a ordem exata de execução sem introduzir bundler ou framework.

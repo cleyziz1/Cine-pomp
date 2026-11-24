@@ -27,3 +27,17 @@ Segredo de assinatura separado da senha, IP de rate limit confiável por runtime
 ## 2026-11-24 · Idioma, preparo, capas e CI
 
 A seleção de áudio respeita tags, evidência do título, índice manual e compatibilidade. O Worker rejeita Range incongruente. O preparo de mídia gera MP4 e manifesto local. O upload retomável, a rota com binding MEDIA opcional, capas locais versionadas e a CI de contrato isolada estão disponíveis neste candidato. A inspeção atual não mostrou truncamento da Vercel. A ativação R2 e o consumo da interface ainda dependem do ambiente e da integração.
+
+## 2026-11-24 — Bloco 4: Melhorias na SPA JS Puro (`public/`) — Capas, Áudio, Performance, Watch Together e Admin
+- **O que mudou**:
+  - **Auditoria (`docs/FRONTEND_AUDIT.md`)**: mapeados tamanhos dos arquivos em `public/`, 3 scripts bloqueantes no `<head>` (`hls.js`, `socket.io`, `peerjs`) e fallbacks quebrados para `placehold.co`.
+  - **Capas resilientes (`public/poster-renderer.js`, `public/assets/poster-placeholder.svg`, `public/app.js`, `public/style.css`, `public/index.html`)**: helper `window.renderPoster()` com cadeia única `poster (TMDB srcset w185/w342/w500) → posterLocal → posterFallbackUrl → /assets/poster-placeholder.svg`, `loading="lazy"`, `decoding="async"`, `width="342" height="513"`, skeleton 2:3 (0 CLS) e rodapé oficial de atribuição TMDB.
+  - **Áudio e recuperação no player (`public/app.js`)**: priorização `pt-BR` com `languageConfidence` → `defaultAudioTrack` do catálogo → `pt-BR`/`pt` → primeira faixa compatível; rótulo `"Faixa N (CODEC) — idioma não identificado"` para `und`; aviso explícito quando todas as faixas são incompatíveis sem fallback; cadeia de stream `mediaUrl → recommendedCustomPlayerUrl → streamUrl → /api/videos/:id/stream`; detecção de `stalled`/`waiting` repetidos e erro de decodificação com botões `"Tentar outra faixa"` e `"Recarregar"`.
+  - **Performance & CSS (`public/index.html`, `public/style.css`, `public/poster-renderer.js`)**: `defer` nos 6 scripts (3 → 0 scripts bloqueantes no `<head>`), `content-visibility: auto; contain-intrinsic-size: 0 320px` nas fileiras, `@media (prefers-reduced-motion: reduce)` e `window.runViewTransition()`.
+  - **Watch Together UI (`public/watch-together.js`)**: exibição do atraso estimado de sincronia (`~X ms`) em `#wtSyncStatusText` junto ao status conectado/reconectando (zero alteração de protocolo ou endpoints).
+  - **Painel Admin (`public/app.js`, `public/style.css`)**: visualização de status de capa (`Capa OK`/`Fallback`), resumo de faixas de áudio e seletor de faixa padrão via `PATCH /api/admin/movies/:id/audio-default` (com fallback gracioso).
+- **Antes / Depois (`public/` core SPA)**:
+  - **Scripts bloqueantes no `<head>`**: `3` → `0` (`hls.js`, `socket.io`, `peerjs` agora com `defer`).
+  - **Requisições externas de placeholder (`placehold.co`)**: eliminadas (`0`, substituídas por `/assets/poster-placeholder.svg` de `1.59 KB`).
+  - **Peso total dos assets core da SPA**: `564.04 KB` → `583.00 KB` (+18.96 KB para `poster-renderer.js`, placeholder SVG, recuperação de áudio, telemetria de atraso e controles admin).
+- **Pendências do Codex**: campos opcionais `posterLocal`, `mediaUrl`, `defaultAudioTrack`, `languageConfidence` e rota `PATCH /api/admin/movies/:id/audio-default` registrados em `docs/FRONTEND_REQUESTS.md`.
