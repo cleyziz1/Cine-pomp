@@ -11,7 +11,7 @@ Este arquivo é a fonte comum das instruções do repositório. Antes de editar,
 - Consultar o histórico Git e as alterações mais recentes antes de começar.
 - Registrar decisões técnicas e mudanças de contratos entre módulos.
 - Criar pull requests para revisão cruzada.
-- Integrar só com validação do SHA, revisão exigida e as regras do GitHub satisfeitas.
+- Integrar por PR com SHA validado, CI verde, revisão cruzada e regras do GitHub satisfeitas. Nunca fazer push direto na main.
 - Confira diretório, `git status --short --branch`, `git worktree list`, origin e histórico antes de editar. Consulte `git fetch --no-tags origin main` e PRs abertos; confirme a base remota sem pull/rebase sobre mudanças locais.
 - Use branch por tarefa, preferencialmente `codex/<tarefa>` ou `antigravity/<tarefa>`; branches existentes `docs/`, `fix/` e `feat/` podem ser mantidas se seu responsável estiver identificado. Saia de HEAD destacado para uma branch de tarefa. Não desenvolva diretamente em main/staging.
 - Declare agente responsável, objetivo, worktree, branch, arquivos, dependências e validações no chat/issue. Coordene sobreposição antes de implementar, especialmente em `server.js`, `src/worker.js`, `public/app.js` e neste arquivo.
@@ -70,7 +70,7 @@ Este arquivo é a fonte comum das instruções do repositório. Antes de editar,
 5. Abrir PR.
 6. Solicitar revisão do outro agente.
 7. Corrigir observações.
-8. Integrar após aprovação.
+8. Integrar via auto-merge quando a revisão cruzada e as verificações passarem. Sem retorno em 20 minutos, registrar na issue e seguir apenas com todas as verificações verdes.
 
 O fluxo detalhado e os critérios de merge estão em `docs/MULTIAGENT_COLLABORATION.md`. Antes de push/PR, conferir gatilhos conhecidos e publicar em branch de tarefa, sem promover produção. Falta de acesso ao painel de preview não bloqueia CI independente, commits ou PRs autorizados. Registrar a limitação; draft não suprime integrações externas. Se a tarefa proibir também previews, resolver esse requisito específico antes da publicação. Não desabilitar CI ou usar skip-ci para ocultar falhas.
 

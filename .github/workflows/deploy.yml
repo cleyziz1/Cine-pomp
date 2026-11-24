@@ -1,0 +1,43 @@
+name: Worker release via Actions
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cine-pomp-production-worker
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # Workers Builds continua responsável até seleção explícita de uma única origem de deploy.
+    if: vars.CLOUDFLARE_DEPLOY_VIA_ACTIONS == '1'
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Validate deploy prerequisites
+        shell: bash
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::CLOUDFLARE_API_TOKEN e CLOUDFLARE_ACCOUNT_ID são obrigatórios."
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm run build:vercel
+      - run: npm exec -- wrangler deploy --env=''
+      - name: Verify production Worker
+        run: npm run test:env -- --target=cf-prod
+      - name: Verify Vercel production
+        if: ${{ !cancelled() }}
+        run: npm run test:env -- --target=vercel-prod

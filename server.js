@@ -4230,6 +4230,7 @@ function addSystemMessage(room, text) {
 app.get('/api/rooms', (req, res) => {
   const list = [];
   for (const room of rooms.values()) {
+    if (room.id.startsWith('TESTE-')) continue;
     list.push({
       id: room.id,
       name: room.name,
@@ -4850,6 +4851,7 @@ app.get(['/filmes', '/filmes/*', '/assistir-junto', '/assistir-junto/:roomId'], 
 if (!process.env.VERCEL) {
   server.listen(PORT, () => {
     console.log(`\n🍿 CINE-POMPEIA (Google Drive Edition) rodando em http://localhost:${PORT}`);
+    if (process.env.CINE_DISABLE_BACKGROUND_SYNC === '1') return;
     logStructured('DRIVE_SYNC', 'scheduler_initialized', {
       officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
       intervalMs: DRIVE_SYNC_INTERVAL_MS

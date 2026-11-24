@@ -11,7 +11,11 @@
     "build:vercel": "npm run build:frontend && node scripts/prepare-vercel.js",
     "verify:multienv": "node scripts/verify-multienv.mjs",
     "verify:deploy": "node scripts/verify-deploy-sync.mjs",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:env": "node scripts/verify-environments.mjs",
+    "test:cinema": "node scripts/test-cinema-environment.mjs",
+    "test:browser": "playwright test tests/browser-infrastructure.spec.mjs",
+    "test:stream": "node scripts/loadtest-stream.mjs"
   },
   "dependencies": {
     "dotenv": "^16.4.7",
@@ -28,7 +32,11 @@
     "ffprobe-static": "^3.1.0"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.1",
     "@vitejs/plugin-react": "^4.5.2",
-    "vite": "^6.3.5"
+    "socket.io-client": "4.8.1",
+    "vite": "^6.3.5",
+    "wrangler": "4.166.0",
+    "ws": "8.18.3"
   }
 }

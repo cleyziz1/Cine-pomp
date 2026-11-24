@@ -44,6 +44,18 @@ const backendUrl = (
   process.env.CLOUDFLARE_BACKEND_URL || 'https://cine-pomp.cz-santosf.workers.dev'
 ).replace(/\/+$/, '');
 
+if (vercelEnv === 'preview' && (process.env.VERCEL === '1' || process.env.CINE_ENFORCE_PREVIEW === '1')) {
+  const backend = new URL(backendUrl);
+  const rewrites = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8')).rewrites;
+  const isolated = /^cine-pomp-t-codex(?:-[a-z0-9]{1,22})?\.[a-z0-9-]+\.workers\.dev$/.test(backend.hostname) ||
+    /^cine-pomp-t-antigravity(?:-[a-z0-9]{1,22})?\.[a-z0-9-]+\.workers\.dev$/.test(backend.hostname);
+  if (!isolated || backend.origin !== backendUrl || backend.protocol !== 'https:' ||
+      !['/api/:path*', '/media_cache/:path*'].every(source =>
+        rewrites.some(rule => rule.source === source && rule.destination === backend.origin + source))) {
+    throw new Error('O preview exige os dois rewrites para o Worker temporário. Use scripts/prepare-vercel-preview.mjs.');
+  }
+}
+
 const releaseSha = /^[a-f0-9]{40}$/.test(process.env.VERCEL_GIT_COMMIT_SHA || '')
   ? process.env.VERCEL_GIT_COMMIT_SHA : null;
 

@@ -1,0 +1,69 @@
+name: CI
+on:
+  push:
+    branches: [main, staging]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify localhost
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      PORT: 3100
+      CINE_DISABLE_BACKGROUND_SYNC: '1'
+      E2E_TARGET: local
+      E2E_BASE_URL: http://127.0.0.1:3100
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build:vercel
+      - run: node scripts/scan-cine-static.mjs
+      - run: npm test
+      - run: npx playwright install --with-deps chrome
+      - name: Start local server
+        id: cinema
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cine-results"
+          npm start > "$RUNNER_TEMP/cine-results/server.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/cine-results/server.pid"
+          curl --fail --silent --retry 12 --retry-connrefused --retry-delay 1 "$E2E_BASE_URL/api/health" > /dev/null
+      - name: Local room acceptance
+        shell: bash
+        run: |
+          set -o pipefail
+          node scripts/test-cinema-environment.mjs --target=local | tee "$RUNNER_TEMP/cine-results/cinema.json"
+      - name: Chrome and Antigravity E2E
+        if: ${{ !cancelled() && steps.cinema.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run test:browser
+          if [ -f playwright.config.ts ] || [ -f playwright.config.mjs ] || [ -f playwright.config.js ]; then
+            npx playwright test
+          elif find tests/e2e e2e -type f \( -name '*.spec.*' -o -name '*.test.*' \) -print -quit 2>/dev/null | grep -q .; then
+            npx playwright test tests/e2e e2e
+          else
+            echo "::warning::Suíte do Antigravity ainda ausente. O smoke de infraestrutura não cobre o aceite do navegador."
+          fi
+      - name: Upload local evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cine-local-evidence
+          path: |
+            ${{ runner.temp }}/cine-results
+            test-results
