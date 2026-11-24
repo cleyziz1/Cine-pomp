@@ -1,3 +1,4 @@
+const { catalogAudio, detectCatalogLanguage } = require('./src/shared/catalog-audio.mjs');
 const { adminConfigured, driveWatchAddress, MEDIA_PLACEHOLDER, registerDriveWatch, socketOriginAllowed, validDriveWebhook } = require('./src/shared/backend-security.mjs');
 require('dotenv').config();
 const express = require('express');
@@ -753,6 +754,7 @@ function enrichMovieWithPlaybackInfo(movie) {
 
   return {
     ...movie,
+    ...catalogAudio(movie, audioTracks),
     poster: cleanPoster,
     posterFallbackUrl,
     duration: duration > 0 ? duration : movie.duration || 0,
@@ -872,7 +874,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       backdrop = '',
       overview = '',
       featured = false,
-      autoFetchCover = true
+      autoFetchCover = true, defaultAudioTrack
     } = req.body;
 
     if (!title || !rawUrl) {
@@ -961,6 +963,14 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
     const existingIdx = driveCatalog.movies.findIndex(
       (m) => m.id === movieObj.id || (driveFileId && m.driveFileId === driveFileId)
     );
+    if (defaultAudioTrack !== undefined) {
+      const stored = existingIdx >= 0 ? driveCatalog.movies[existingIdx] : {};
+      const known = catalogAudio(stored, mediaRegistry.files?.[driveFileId]?.audioTracks).audioTracks;
+      if (defaultAudioTrack !== null && (!Number.isInteger(defaultAudioTrack) || !known.some(track => track.trackIndex === defaultAudioTrack))) {
+        return res.status(400).json({ error: 'Faixa padrão fora do inventário.' });
+      }
+      movieObj.defaultAudioTrack = defaultAudioTrack;
+    }
     if (existingIdx >= 0) {
       driveCatalog.movies[existingIdx] = {
         ...driveCatalog.movies[existingIdx],
@@ -2431,7 +2441,7 @@ function hydrateCachesFromMediaRegistry() {
         audioTrackCount: audioTracks.length || 1,
         isDualAudio: audioTracks.length > 1,
         languages: audioTracks.map((t) => ({ code: t.language, label: t.languageLabel })),
-        audioTracks,
+        ...catalogAudio(driveCatalog.movies.find(movie => movie.driveFileId === fileId), audioTracks),
         subtitleTracks: Array.isArray(entry.subtitleTracks) ? entry.subtitleTracks : [],
         fastStartMoov: true,
         ffmpegAvailable: true,
@@ -2532,23 +2542,6 @@ async function ensureHeadTailCache(fileId, totalSize) {
 
   headTailFetchLocks.set(fileId, promise);
   return promise;
-}
-
-function normalizeLanguageTag(rawLang, titleHint = '', idx = 0) {
-  const s = `${rawLang || ''} ${titleHint || ''}`.toLowerCase();
-  if (/\b(por|pt|pt-br|portugues|português|dublado|br)\b/.test(s)) {
-    return { code: 'pt-BR', label: 'Português (Brasil)', flag: '🇧🇷' };
-  }
-  if (/\b(eng|en|english|ingles|inglês|original)\b/.test(s)) {
-    return { code: 'en', label: 'Inglês (Original)', flag: '🇺🇸' };
-  }
-  if (/\b(spa|es|espanol|espanhol)\b/.test(s)) {
-    return { code: 'es', label: 'Espanhol', flag: '🇪🇸' };
-  }
-  if (/\b(jpn|ja|japones|japonês)\b/.test(s)) {
-    return { code: 'ja', label: 'Japonês', flag: '🇯🇵' };
-  }
-  return { code: rawLang || `track_${idx + 1}`, label: titleHint || `Faixa de Áudio ${idx + 1}`, flag: '🎧' };
 }
 
 function formatCodecDisplayName(codecName) {
@@ -2726,7 +2719,7 @@ async function probeMediaCodecs(fileId) {
 
       const rawLang = (as.tags && as.tags.language) || '';
       const rawTitle = (as.tags && as.tags.title) || '';
-      const normLang = normalizeLanguageTag(rawLang, rawTitle || (idx === 0 ? 'pt-BR' : 'en'), idx);
+      const normLang = detectCatalogLanguage(rawLang, rawTitle);
       if (!detectedLanguages.some((l) => l.code === normLang.code)) {
         detectedLanguages.push({ code: normLang.code, label: normLang.label });
       }
@@ -2744,7 +2737,10 @@ async function probeMediaCodecs(fileId) {
         channels: Number(as.channels) || 2,
         channelLayout: as.channel_layout || (Number(as.channels) === 6 ? '5.1' : 'stereo'),
         sampleRate: Number(as.sample_rate) || 48000,
+        rawLanguage: rawLang,
+        rawTitle,
         language: normLang.code,
+        languageConfidence: normLang.confidence,
         languageLabel: normLang.label,
         title: rawTitle || `${normLang.label} (${codecDisp})`,
         label: `${normLang.flag} ${normLang.label} • ${
@@ -2765,7 +2761,7 @@ async function probeMediaCodecs(fileId) {
       if (['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text'].includes(sCodec)) {
         const rawLang = (ss.tags && ss.tags.language) || '';
         const rawTitle = (ss.tags && ss.tags.title) || '';
-        const normLang = normalizeLanguageTag(rawLang, rawTitle, idx);
+        const normLang = detectCatalogLanguage(rawLang, rawTitle);
         subtitleTracks.push({
           subIndex: idx,
           streamIndex: ss.index,
@@ -2859,16 +2855,8 @@ async function probeMediaCodecs(fileId) {
       else if (container === 'avi') audioCodecs.push('MP3/AC-3 (AVI)');
     }
 
-    const isDualByName = /\b(dual|dublado|multi)\b/i.test(fileName);
-    if (ascii.includes('por') || /\b(pt-?br|dublado|dual|portugues)\b/i.test(fileName)) {
-      detectedLanguages.push({ code: 'pt-BR', label: 'Português (Brasil)' });
-    }
-    if (ascii.includes('eng') || isDualByName) {
-      detectedLanguages.push({ code: 'en', label: 'Inglês (Original)' });
-    }
-    if (detectedLanguages.length === 0) {
-      detectedLanguages.push({ code: 'pt-BR', label: 'Português (Brasil)' });
-    }
+    const inferred = detectCatalogLanguage('', fileName);
+    detectedLanguages.push({ code: inferred.code, label: inferred.label, confidence: inferred.confidence });
 
     detectedLanguages.forEach((lang, idx) => {
       const primaryCodec = audioCodecs[0] || 'AAC';
@@ -2882,6 +2870,7 @@ async function probeMediaCodecs(fileId) {
         channelLayout: primaryCodec.includes('5.1') ? '5.1' : 'stereo',
         sampleRate: 48000,
         language: lang.code,
+        languageConfidence: lang.confidence,
         languageLabel: lang.label,
         title: `${lang.label} (${primaryCodec})`,
         label: `${lang.code === 'pt-BR' ? '🇧🇷' : '🇺🇸'} ${lang.label} • ${primaryCodec}`,
@@ -2941,6 +2930,17 @@ async function probeMediaCodecs(fileId) {
   };
   saveMediaRegistry();
 
+  if (ffprobeData?.streams && audioTracks.length) {
+    const movie = driveCatalog.movies.find(entry => entry.driveFileId === fileId);
+    const inventory = audioTracks.map(({ trackIndex, streamIndex, language, languageLabel, languageConfidence, codec, browserSupported }) =>
+      ({ trackIndex, streamIndex, language, languageLabel, languageConfidence, codec, browserSupported }));
+    if (movie && JSON.stringify(movie.audioTracks) !== JSON.stringify(inventory)) {
+      movie.audioTracks = inventory;
+      saveDriveCatalog(driveCatalog);
+    }
+  }
+
+
   // Determina a URL direta de reprodução para o player personalizado (sem nunca abrir o iframe do Google Drive!)
   let recommendedCustomPlayerUrl = `/api/videos/${fileId}/stream`;
   if (hasCompatMp4) {
@@ -2964,7 +2964,7 @@ async function probeMediaCodecs(fileId) {
     audioTrackCount: audioTracks.length || 1,
     isDualAudio: audioTracks.length > 1 || detectedLanguages.length > 1,
     languages: detectedLanguages,
-    audioTracks,
+    ...catalogAudio(driveCatalog.movies.find(movie => movie.driveFileId === fileId), audioTracks),
     subtitleTracks,
     fastStartMoov,
     ffmpegAvailable: hasFfmpeg,

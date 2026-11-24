@@ -1,3 +1,4 @@
+import { catalogAudio, detectCatalogLanguage } from './shared/catalog-audio.mjs';
 import { adminConfigured, driveWatchAddress, MEDIA_PLACEHOLDER, registerDriveWatch, validDriveWebhook } from './shared/backend-security.mjs';
 // ============================================================================
 // CINE POMPEIA — CLOUDFLARE WORKER API, RBAC, SYNC, THUMBNAILS & STREAMING PROXY
@@ -736,6 +737,8 @@ async function probeMediaCodecsWorker(fileId, env, requestUrl) {
   if (codecProbeCache.has(fileId)) return codecProbeCache.get(fileId);
 
   const reg = await getMediaRegistry(env, requestUrl);
+  const catalog = await getCatalog(env, requestUrl).catch(() => null);
+  const movie = catalog?.movies?.find(entry => entry.driveFileId === fileId);
   const regEntry = reg && reg.files && reg.files[fileId];
   if (regEntry) {
     const hasSidecar = Boolean(regEntry.hasSidecarAudio0);
@@ -757,8 +760,7 @@ async function probeMediaCodecsWorker(fileId, env, requestUrl) {
       audioCodecs: regEntry.audioCodecs || ['AAC'],
       audioTrackCount: Array.isArray(regEntry.audioTracks) ? regEntry.audioTracks.length : 1,
       isDualAudio: Array.isArray(regEntry.audioTracks) && regEntry.audioTracks.length > 1,
-      languages: regEntry.languages || [{ code: 'pt-BR', label: 'Português (Brasil)' }],
-      audioTracks: regEntry.audioTracks || [],
+      ...catalogAudio(movie, regEntry.audioTracks),
       subtitleTracks: regEntry.subtitleTracks || [],
       browserVideoSupported: regEntry.container !== 'avi',
       browserAudioSupported: primaryCompat || isEbmlDual || hasSidecar || hasCompatMp4,
@@ -853,9 +855,15 @@ async function probeMediaCodecsWorker(fileId, env, requestUrl) {
     audioCodecs,
     audioTrackCount: isEbmlDual ? 2 : 1,
     isDualAudio: isEbmlDual,
-    languages: [{ code: 'pt-BR', label: 'Português (Brasil)' }],
+    ...catalogAudio(movie, [(() => {
+      const language = detectCatalogLanguage('', fileName);
+      const aac = aacPos !== -1 || ascii.includes('mp4a');
+      return { language: language.code, languageLabel: language.label, languageConfidence: language.confidence,
+        codec: aac ? 'aac' : eac3Pos !== -1 ? 'eac3' : ac3Pos !== -1 ? 'ac3' : 'unknown',
+        browserSupported: aac && container !== 'avi' };
+    })()]),
     browserVideoSupported: container !== 'avi',
-    browserAudioSupported: true,
+    browserAudioSupported: container !== 'avi' && (aacPos !== -1 || ascii.includes('mp4a')),
     isEbmlRemappableDual: isEbmlDual,
     requiresAudioFallbackOrRemux: false,
     recommendedCustomPlayerUrl: `/api/videos/${fileId}/stream`,
@@ -1124,6 +1132,7 @@ function enrichMovieForWorkerCatalog(movie, reg) {
 
   const enriched = {
     ...movie,
+    ...catalogAudio(movie, regEntry?.audioTracks),
     title: !movie.customEdited && curated ? curated.title : movie.title,
     year: !movie.customEdited && curated ? curated.year : movie.year,
     rating: !movie.customEdited && curated ? curated.rating : movie.rating || '8.0',
