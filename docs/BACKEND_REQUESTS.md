@@ -8,7 +8,7 @@
 - Para permitir excluir `public/manifest.webmanifest` do disco e responder **HTTP 404** em `/manifest.webmanifest` e `/manifest.json` sem quebrar build/testes:
   1. Remover `'manifest.webmanifest'` de `requiredFiles` em `scripts/prepare-vercel.js:27`.
   2. Remover/atualizar `assert.equal(fs.existsSync(path.join(ROOT, 'public', 'manifest.webmanifest')), true)` em `tests/regression.streaming-5.0.test.mjs:574`.
-  3. Garantir `404` explícito para `/manifest.webmanifest` e `/manifest.json` em `server.js` e `src/worker.js`.
+  3. Garantir `404` explícito para `/sw.js`, `/manifest.webmanifest`, `/manifest.json` e rotas ausentes em `/media_cache/*` e `/posters/*` em `server.js` e principalmente em `src/worker.js` (pois `wrangler.jsonc` usa `"not_found_handling": "single-page-application"`, fazendo `GET /sw.js` e `/media_cache/1CRYwyIIbYagl2OoLmnDXCpF3o-HwNPRG/poster_fallback.jpg` retornarem `200 text/html` no Worker preview em vez de `404`).
 
 ## 2. Contrato de Tempo Real da Sala de Filmes (`server.js` + `src/worker.js`)
 - O front-end em `public/app.js` já implementa com detecção de feature e degradação graciosa:
