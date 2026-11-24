@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { preparedMediaUrl, readPreparedMedia } from '../src/shared/prepared-media.mjs';
+import { mergePublishedDerivatives, preparedMediaUrl, readPreparedMedia } from '../src/shared/prepared-media.mjs';
 import { fetchDriveMedia, matchesDriveRange } from '../src/shared/drive-media.mjs';
 import { catalogArtwork } from '../src/shared/catalog-artwork.mjs';
 
@@ -42,4 +42,19 @@ test('posters preserve TMDB attribution and fall back to a local asset', () => {
   assert.equal(catalogArtwork({ poster: 'https://placehold.co/400', posterLocal: local }).poster, local);
   assert.equal(catalogArtwork({}).poster, '/assets/movie-placeholder.svg');
   assert.ok(catalogArtwork({ poster: 'https://image.tmdb.org/t/p/w342/example.jpg' }).tmdbAttribution.text.includes('TMDB'));
+});
+
+test('published derivatives hydrate persisted movies and preserve manual edits', () => {
+  const id = 'source_drivemovie_12345';
+  const persisted = { driveFileId: id, tmdbId: 14, title: 'Edited', defaultAudioTrack: 0 };
+  const published = { driveFileId: id, tmdbId: '14', posterLocal: '/posters/example/w342-hash.jpg',
+    audioTracks: [{ trackIndex: 0, codec: 'aac' }], defaultAudioTrack: 1, mediaObjectKey: 'prepared/' + id + '.mp4' };
+  const result = mergePublishedDerivatives(persisted, published);
+  assert.equal(result.title, 'Edited');
+  assert.equal(result.defaultAudioTrack, 0);
+  assert.equal(result.posterLocal, published.posterLocal);
+  assert.equal(preparedMediaUrl(result), '/api/media/' + id);
+  assert.equal(result.audioTracks[0].codec, 'aac');
+  assert.equal(mergePublishedDerivatives({ ...persisted, tmdbId: 15 }, published).posterLocal, undefined);
+  assert.equal(mergePublishedDerivatives(persisted, { ...published, driveFileId: 'another' }), persisted);
 });

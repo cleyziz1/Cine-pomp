@@ -9,6 +9,25 @@ export function preparedMediaUrl(movie) {
   return key && movie.mediaObjectKey === key ? '/api/media/' + movie.driveFileId : undefined;
 }
 
+export function mergePublishedDerivatives(persisted, published) {
+  if (!persisted.driveFileId || persisted.driveFileId !== published.driveFileId) return persisted;
+  const movie = { ...persisted };
+  if (published.posterLocal && (!persisted.tmdbId || String(persisted.tmdbId) === String(published.tmdbId))) {
+    movie.posterLocal = published.posterLocal;
+    movie.posterLocalVariants = published.posterLocalVariants;
+  }
+  const publishedMedia = preparedMediaUrl(published);
+  if (publishedMedia) {
+    movie.mediaObjectKey = published.mediaObjectKey;
+    movie.mediaUrl = publishedMedia;
+  }
+  if (published.audioTracks?.length && (publishedMedia || !movie.audioTracks?.length)) {
+    movie.audioTracks = published.audioTracks;
+  }
+  movie.defaultAudioTrack = persisted.defaultAudioTrack === undefined ? published.defaultAudioTrack : persisted.defaultAudioTrack;
+  return movie;
+}
+
 export async function readPreparedMedia(bucket, key, request) {
   const metadata = await bucket.head(key);
   if (!metadata || !metadata.size) return null;

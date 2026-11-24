@@ -19,3 +19,5 @@ O catálogo em `GET /api/drive/catalog` e o diagnóstico existente expõem `audi
 - `mediaUrl` é opcional. Quando há um objeto MP4 autorizado no binding `MEDIA`, aponta para `/api/media/:driveFileId`. A rota aceita GET e HEAD, retorna 206 para um intervalo válido e 416 com `Content-Range: bytes */<tamanho>` quando inválido. O servidor local e o Worker sem objeto preservam o streaming do Drive.
 - `posterLocal` é opcional e aponta para um asset versionado em `/posters/<id>/`. O valor existente `poster` tem precedência quando válido. A interface pode tentar em seguida `posterLocal` e por fim `/api/media-placeholder.svg`. `posterLocalVariants` pode trazer `w342`, `w500` e `backdrop`. Os caminhos versionados recebem cache imutável.
 - `tmdbAttribution` contém `text` e `logoPage` para exibir em Sobre ou Créditos quando houver uso de dados ou imagens do TMDB.
+
+O Worker combina os derivados estáticos e os registros persistidos pelo identificador do arquivo. Edições de título, capa remota e índice manual são preservadas. Capas locais associadas a outra identificação TMDB não substituem a edição persistida. O ETag do catálogo muda quando a mídia ou a arte muda.

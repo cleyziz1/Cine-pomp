@@ -1,6 +1,6 @@
 import { fetchDriveMedia, matchesDriveRange } from './shared/drive-media.mjs';
 import { catalogArtwork } from './shared/catalog-artwork.mjs';
-import { preparedMediaUrl, preparedObjectKey, readPreparedMedia } from './shared/prepared-media.mjs';
+import { mergePublishedDerivatives, preparedMediaUrl, preparedObjectKey, readPreparedMedia } from './shared/prepared-media.mjs';
 import { catalogAudio, detectCatalogLanguage } from './shared/catalog-audio.mjs';
 import { adminConfigured, driveWatchAddress, MEDIA_PLACEHOLDER, registerDriveWatch, validDriveWebhook } from './shared/backend-security.mjs';
 // ============================================================================
@@ -468,7 +468,9 @@ async function getCatalog(env, requestUrl, options = {}) {
         if (!existing) {
           mergedMap.set(sm.id, sm);
         } else if (!existing.manualOverride && !existing.posterLocked && !existing.tmdbId && sm.tmdbId) {
-          mergedMap.set(sm.id, { ...existing, ...sm });
+          mergedMap.set(sm.id, mergePublishedDerivatives({ ...existing, ...sm, defaultAudioTrack: existing.defaultAudioTrack }, sm));
+        } else {
+          mergedMap.set(sm.id, mergePublishedDerivatives(existing, sm));
         }
       }
     }
@@ -1096,7 +1098,7 @@ async function handleStream(request, env, fileId) {
   });
 }
 
-function enrichMovieForWorkerCatalog(movie, reg) {
+function enrichMovieForWorkerCatalog(movie, reg, mediaEnabled = false) {
   if (!movie || !movie.driveFileId) return movie;
   const fileId = movie.driveFileId;
   const regEntry = reg && reg.files && reg.files[fileId];
@@ -1105,7 +1107,7 @@ function enrichMovieForWorkerCatalog(movie, reg) {
   const enriched = {
     ...movie,
     ...catalogAudio(movie, regEntry?.audioTracks),
-    mediaUrl: preparedMediaUrl(movie),
+    mediaUrl: mediaEnabled ? preparedMediaUrl(movie) : undefined,
     title: !movie.customEdited && curated ? curated.title : movie.title,
     year: !movie.customEdited && curated ? curated.year : movie.year,
     rating: !movie.customEdited && curated ? curated.rating : movie.rating || '8.0',
@@ -2117,7 +2119,7 @@ export default {
 
       let visibleMovies = (cat.movies || [])
         .filter((m) => !m.unavailable && !m.trashed)
-        .map((m) => enrichMovieForWorkerCatalog(m, reg));
+        .map((m) => enrichMovieForWorkerCatalog(m, reg, !!env?.MEDIA));
 
       if (category && category !== 'all') {
         visibleMovies = visibleMovies.filter((m) => (m.category || '').toLowerCase() === category.toLowerCase());
@@ -2131,11 +2133,9 @@ export default {
         );
       }
 
-      const etagSeed = `${visibleMovies.length}:${cat.lastReconciledAt || 'seed'}:${visibleMovies
-        .slice(0, 8)
-        .map((m) => m.driveFileId || m.id)
-        .join(',')}`;
-      const etag = `W/"${etagSeed}"`;
+      const etagSeed = JSON.stringify([cat.lastReconciledAt, cat.folders, visibleMovies]);
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(etagSeed));
+      const etag = `W/"${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')}"`;
       if (!forceRefresh && request.headers.get('if-none-match') === etag) {
         return new Response(null, {
           status: 304,
