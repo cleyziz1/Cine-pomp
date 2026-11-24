@@ -19,3 +19,7 @@
 ## 2026-11-23 — Bloco 3: Correção da Build Cloudflare após PR #22 (`5b635e1`)
 - **Causa raiz comprovada pelos logs do build `e367f9c8-992e-4e51-a12a-9e6434286860`**: `npm clean-install --progress=false` falhou com `code 1` em `node_modules/ffmpeg-static/install.js` (`Error: Failed to download ffmpeg b6.1.1.`, `statusCode: 500` em `https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/linux-x64.LICENSE`).
 - **Correção**: movidos `ffmpeg-static` e `ffprobe-static` para `optionalDependencies` em `package.json` e `package-lock.json`, protegendo Cloudflare Workers Builds e Vercel contra indisponibilidade externa de binários nativos que o Worker não utiliza.
+
+## 2026-11-24 · Segurança do backend
+
+Segredo de assinatura separado da senha, IP de rate limit confiável por runtime, allowlist Socket.IO, preparação de áudio restrita ao catálogo, token no webhook do Drive e CSP com destinos explícitos. O Node exige configuração na inicialização. O Worker fecha a administração e mantém as rotas públicas enquanto faltarem secrets. Veja AUDIT.md e OWNER_ACTIONS.md.

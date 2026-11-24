@@ -1,3 +1,4 @@
+import { adminConfigured, driveWatchAddress, MEDIA_PLACEHOLDER, registerDriveWatch, validDriveWebhook } from './shared/backend-security.mjs';
 // ============================================================================
 // CINE POMPEIA — CLOUDFLARE WORKER API, RBAC, SYNC, THUMBNAILS & STREAMING PROXY
 // Executa na borda da Cloudflare para atender /api/* no deploy *.workers.dev
@@ -258,11 +259,7 @@ function jsonResponse(data, status = 200, extraHeaders = {}) {
 }
 
 function getClientIp(request) {
-  return (
-    request.headers.get('cf-connecting-ip') ||
-    (request.headers.get('x-forwarded-for') || '').split(',')[0].trim() ||
-    'unknown'
-  );
+  return request.headers.get('cf-connecting-ip') || 'unknown';
 }
 
 function checkLoginRateLimit(ip) {
@@ -297,7 +294,7 @@ function getAdminPassword(env) {
 }
 
 function getAdminSecret(env) {
-  return (env && env.ADMIN_TOKEN_SECRET ? String(env.ADMIN_TOKEN_SECRET) : `${getAdminPassword(env)}::cine_pompeia_rbac_v1`).trim();
+  return String(env?.ADMIN_TOKEN_SECRET || '').trim();
 }
 
 function toBase64Url(uint8) {
@@ -342,12 +339,12 @@ function extractBearerToken(request) {
 
 async function verifyAdminRequest(request, env) {
   const token = extractBearerToken(request);
-  if (!getAdminPassword(env) || !token || revokedTokens.has(token)) return false;
+  if (!adminConfigured(getAdminPassword(env), getAdminSecret(env)) || !token || revokedTokens.has(token)) return false;
   const parts = token.split('.');
   if (parts.length !== 2) return false;
   const [payloadB64, sig] = parts;
   const expectedSig = await signHmac(payloadB64, getAdminSecret(env));
-  if (sig !== expectedSig) return false;
+  if (!constantTimeEqual(sig, expectedSig)) return false;
   try {
     const jsonStr = atob(payloadB64.replace(/-/g, '+').replace(/_/g, '/'));
     const payload = JSON.parse(jsonStr);
@@ -1844,7 +1841,7 @@ export default {
 
     // 0. Autenticação e RBAC (/api/auth/*) com rate limiting + comparação em tempo constante
     if (path === '/api/auth/login' && request.method === 'POST') {
-      if (!getAdminPassword(env)) return jsonResponse({ error: 'Administração indisponível.' }, 503);
+      if (!adminConfigured(getAdminPassword(env), getAdminSecret(env))) return jsonResponse({ error: 'Administração indisponível.' }, 503);
       const clientIp = getClientIp(request);
       const rl = checkLoginRateLimit(clientIp);
       if (!rl.allowed) {
@@ -1878,6 +1875,42 @@ export default {
       const token = extractBearerToken(request);
       if (token) revokedTokens.add(token);
       return jsonResponse({ success: true, role: 'user' });
+    }
+
+    if (path === '/api/media-placeholder.svg' && request.method === 'GET') {
+      return new Response(MEDIA_PLACEHOLDER, { headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' } });
+    }
+    if (path === '/api/drive/webhook' && request.method === 'POST') {
+      if (!validDriveWebhook(env?.GOOGLE_DRIVE_WEBHOOK_TOKEN, request.headers.get('X-Goog-Channel-Token'))) {
+        return jsonResponse({ error: 'Token do canal inválido.' }, 401);
+      }
+      const resourceState = request.headers.get('X-Goog-Resource-State') || 'change';
+      if (resourceState !== 'sync') {
+        const sync = reconcileDriveFolderWorker(env, request.url, { trigger: 'webhook' }).catch(() => {});
+        if (ctx?.waitUntil) ctx.waitUntil(sync);
+        else await sync;
+      }
+      return jsonResponse({ received: true, resourceState });
+    }
+    if (path === '/api/drive/watch' && request.method === 'POST') {
+      if (!(await verifyAdminRequest(request, env))) return jsonResponse({ error: 'Acesso administrativo obrigatório.' }, 403);
+      const oauth = env?.GOOGLE_OAUTH_ACCESS_TOKEN?.trim();
+      const address = driveWatchAddress(env?.GOOGLE_DRIVE_WEBHOOK_URL);
+      const token = env?.GOOGLE_DRIVE_WEBHOOK_TOKEN;
+      if (!oauth || !address || !token) return jsonResponse({ success: true, mode: 'polling_scheduler_active' });
+      const body = await request.json().catch(() => ({}));
+      if (body?.webhookUrl && driveWatchAddress(body.webhookUrl) !== address) {
+        return jsonResponse({ error: 'Use a URL de webhook configurada no servidor.' }, 400);
+      }
+      try {
+        const catalog = await getCatalog(env, request.url);
+        const { channel, pageToken } = await registerDriveWatch({ oauth, address, token, pageToken: catalog.driveChangesPageToken });
+        catalog.driveChangesPageToken = pageToken;
+        await persistCatalogToDO(env, catalog);
+        return jsonResponse({ success: true, mode: 'webhook_and_scheduler', channel });
+      } catch (err) {
+        return jsonResponse({ error: err.message }, 502);
+      }
     }
 
     // 1. Streaming de vídeo (/api/videos/:id/stream ou /api/gdrive/stream/:fileId)
@@ -2022,14 +2055,20 @@ export default {
     // 2d. Preparação de áudio e legendas embutidas (/prepare-audio e /subtitles/:idx.vtt)
     const prepAudioMatch = path.match(/^\/api\/videos\/([a-zA-Z0-9_-]+)\/prepare-audio$/);
     if (prepAudioMatch && request.method === 'POST') {
+      if (!(await verifyAdminRequest(request, env))) return jsonResponse({ error: 'Acesso administrativo obrigatório.' }, 403);
       const fileId = prepAudioMatch[1];
+      if (!isValidDriveFileId(fileId)) return jsonResponse({ error: 'ID de arquivo inválido.' }, 400);
+      const catalog = await getCatalog(env, request.url);
+      if (!catalog.movies?.some(movie => movie.driveFileId === fileId && !movie.unavailable && !movie.trashed)) {
+        return jsonResponse({ error: 'Filme fora do catálogo.' }, 403);
+      }
       const diag = await probeMediaCodecsWorker(fileId, env, request.url);
       return jsonResponse({
         success: true,
-        status: 'ready',
-        sidecarAudioUrl: diag.sidecarAudioUrl || `/media_cache/${fileId}/audio_0.m4a`,
+        status: diag.sidecarAudioUrl || diag.compatMp4Url ? 'ready' : 'unavailable_ffmpeg',
+        sidecarAudioUrl: diag.sidecarAudioUrl || null,
         streamUrl: diag.recommendedCustomPlayerUrl || `/api/videos/${fileId}/stream`,
-        message: 'Áudio AAC-LC Estéreo ativo no Player Personalizado.'
+        message: diag.sidecarAudioUrl || diag.compatMp4Url ? 'Derivado disponível.' : 'Prepare o áudio localmente.'
       });
     }
 

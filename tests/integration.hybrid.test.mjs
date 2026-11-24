@@ -12,7 +12,8 @@ const baseRegistry = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'public
 function makeEnv(extra = {}) {
   return {
     ENVIRONMENT: 'staging',
-    ADMIN_PASSWORD: 'admin-pompeia-2026',
+    ADMIN_PASSWORD: 'fixture-admin-password',
+    ADMIN_TOKEN_SECRET: 'fixture-signing-key',
     ALLOWED_ORIGINS: 'https://cine.meudominio.com',
     ASSETS: {
       async fetch(req) {

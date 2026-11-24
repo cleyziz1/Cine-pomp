@@ -75,7 +75,8 @@ test('AudiovisualAuditQueue enforces idempotency, concurrency, retry backoff, an
 
 test('Worker /api/admin/audiovisual-audit and /run endpoints enforce RBAC and return live audit + queue snapshot', async () => {
   const env = {
-    ADMIN_PASSWORD: 'admin-pompeia-2026',
+    ADMIN_PASSWORD: 'fixture-admin-password',
+    ADMIN_TOKEN_SECRET: 'fixture-signing-key',
     ASSETS: {
       async fetch(req) {
         const u = new URL(req.url);
@@ -101,7 +102,7 @@ test('Worker /api/admin/audiovisual-audit and /run endpoints enforce RBAC and re
     new Request('https://cine-pomp.workers.dev/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.88' },
-      body: JSON.stringify({ password: 'admin-pompeia-2026' })
+      body: JSON.stringify({ password: 'fixture-admin-password' })
     }),
     env,
     { waitUntil() {} }
