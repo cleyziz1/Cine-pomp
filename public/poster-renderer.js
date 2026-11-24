@@ -1,9 +1,4 @@
-/**
- * Renderizador unificado de capas e backdrops do Cine Pompeia (JS puro).
- * Cadeia de fallback determinística (1 tentativa por etapa):
- *   poster (TMDB) -> posterLocal -> posterFallbackUrl -> /assets/poster-placeholder.svg
- * Garante aspect-ratio fixo (0 CLS), skeleton/blur-up, lazy loading e srcset responsivo TMDB.
- */
+
 (function initPosterRenderer() {
   'use strict';
 

@@ -1,7 +1,3 @@
-/* ============================================================================
-   CINE POMPEIA — REDESIGN PREMIUM ("OBSIDIAN CINEMA")
-   Camada visual moderna, leve, cinematográfica, acessível e responsiva
-   ============================================================================ */
 
 html {
   color-scheme: dark;
@@ -23,7 +19,6 @@ h1, h2, h3, h4 {
   letter-spacing: -0.02em;
 }
 
-/* Foco acessível em teclado / controle remoto */
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
@@ -34,9 +29,6 @@ a:focus-visible,
   outline-offset: 2px;
 }
 
-/* ==========================================
-   HEADER COMPACTO & GLASSMORPHIC (FASE 5)
-   ========================================== */
 .cinema-topbar {
   padding: 0.65rem clamp(1rem, 3vw, 2.25rem);
   background: var(--surface-glass);
@@ -131,7 +123,6 @@ a:focus-visible,
   gap: 0.45rem;
 }
 
-/* Botões refinados e coerentes */
 .btn-primary,
 .btn-gold,
 .btn-hero-play,
@@ -175,9 +166,6 @@ a:focus-visible,
   transform: translateY(-1px);
 }
 
-/* ==========================================
-   PILLS DE CATEGORIAS MINIMALISTAS (FASE 3)
-   ========================================== */
 .platform-hub-bar {
   display: flex;
   align-items: center;
@@ -221,9 +209,6 @@ a:focus-visible,
   box-shadow: var(--shadow-sm);
 }
 
-/* ==========================================
-   HERO BANNER CINEMATOGRÁFICO (FASE 3)
-   ========================================== */
 .hero-banner {
   position: relative;
   min-height: clamp(420px, 56vh, 580px);
@@ -319,9 +304,6 @@ a:focus-visible,
   cursor: pointer;
 }
 
-/* ==========================================
-   CARROSSÉIS E CARDS MODERNOS 2:3 (FASE 4)
-   ========================================== */
 .streaming-rows-container {
   padding: 1.75rem clamp(1rem, 3vw, 2.25rem) 3.5rem;
   display: flex;
@@ -362,7 +344,6 @@ a:focus-visible,
   transform: scale(1.04);
 }
 
-/* Skeleton loading suave (FASE 4) */
 @keyframes cineShimmer {
   0% { background-position: -200% 0; }
   100% { background-position: 200% 0; }
@@ -384,9 +365,6 @@ a:focus-visible,
   border: 1px solid var(--border-subtle);
 }
 
-/* ==========================================
-   LOBBY, MODAIS E PAINEL ADMIN (FASE 6 & 10)
-   ========================================== */
 .modal-backdrop {
   background: rgba(5, 5, 8, 0.8);
   backdrop-filter: blur(12px);
@@ -434,14 +412,10 @@ a:focus-visible,
   outline: none;
 }
 
-/* ==========================================
-   SALA DE CINEMA & PLAYER 3.0 EXCLUSIVO (STREAMING 3.0)
-   ========================================== */
 .top10-rank-number {
   display: none !important;
 }
 
-/* Cards Cinematográficos 3.0 com Prévia Real de Cenas no Hover */
 .stream-card {
   background: var(--surface-2);
   border: 1px solid var(--border-subtle);
@@ -658,7 +632,6 @@ a:focus-visible,
   transform: translateY(-50%) scale(1.08);
 }
 
-/* Player 3.0 — Interface Exclusiva, Barra de Buffering e Auto-Hide Suave */
 .player-subtoolbar {
   background: var(--surface-1);
   border: 1px solid var(--border-subtle);
@@ -677,9 +650,14 @@ a:focus-visible,
 
 .screen-stage {
   border-radius: var(--radius-lg);
-  overflow: hidden;
+  overflow: visible;
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-lg);
+}
+
+.cine-native-container {
+  border-radius: var(--radius-lg);
+  overflow: hidden;
 }
 
 .screen-wrapper.controls-hidden {
@@ -927,9 +905,6 @@ a:focus-visible,
   }
 }
 
-/* ==========================================
-   RESPONSIVIDADE COMPLETA (FASE 9)
-   ========================================== */
 @media (max-width: 900px) {
   .cinema-topbar {
     padding: 0.6rem 1rem;
@@ -953,9 +928,6 @@ a:focus-visible,
   }
 }
 
-/* ==========================================
-   PREFERS-REDUCED-MOTION (FASE 8)
-   ========================================== */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
