@@ -1397,7 +1397,7 @@
         return;
       }
       if (rtConfig.isLocal) {
-        activeRoomCredentials = cleanCreds;
+        activeRoomCredentials = { ...cleanCreds, pendingCinemaNavigation: Boolean(navigateToCinema) };
         socket.connect();
         return;
       }
@@ -4773,19 +4773,24 @@
     return abortToken === activeLoadSeq;
   }
 
+  let waitingForUserAutoplayGesture = false;
+
   function hideJoinSessionAutoplayOverlay() {
+    waitingForUserAutoplayGesture = false;
     if (joinSessionAutoplayOverlay) {
       joinSessionAutoplayOverlay.classList.add('hidden');
     }
   }
 
   function showJoinSessionAutoplayOverlay() {
+    waitingForUserAutoplayGesture = true;
     if (joinSessionAutoplayOverlay) {
       joinSessionAutoplayOverlay.classList.remove('hidden');
     }
   }
 
   function attemptSynchronizedVideoPlay() {
+    if (waitingForUserAutoplayGesture) return;
     hideJoinSessionAutoplayOverlay();
     const p = nativeVideo.play();
     if (p && typeof p.catch === 'function') {
@@ -6065,7 +6070,9 @@
     isGuestBuffering = false;
     isHostBuffering = false;
     stalledRecoveryCount = 0;
-    hideJoinSessionAutoplayOverlay();
+    if (!waitingForUserAutoplayGesture && !nativeVideo.muted) {
+      hideJoinSessionAutoplayOverlay();
+    }
     setPlayerState('playing');
     showPlayerControlsAndScheduleHide();
     syncCompatSidecarAudio(false);
@@ -6541,7 +6548,11 @@
           },
           (ack) => {
             if (ack && ack.success) {
-              handleJoinRoomAck(ack, activeRoomCredentials, joinT0, false);
+              const shouldNav = Boolean(
+                activeRoomCredentials.pendingCinemaNavigation ||
+                  (!roomState && new URLSearchParams(window.location.search).get('room'))
+              );
+              handleJoinRoomAck(ack, activeRoomCredentials, joinT0, shouldNav);
             }
           }
         );
