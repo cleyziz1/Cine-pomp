@@ -1,13 +1,23 @@
 (() => {
-  // Remove qualquer Service Worker antigo que bloqueava streams do Google Drive por CORS no navegador
-  if ('serviceWorker' in navigator) {
+  if ('serviceWorker' in navigator && navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === 'function') {
     navigator.serviceWorker
       .getRegistrations()
-      .then((regs) => {
-        regs.forEach((r) => r.unregister().catch(() => {}));
+      .then((rs) => {
+        rs.forEach((r) => r.unregister().catch(() => {}));
       })
       .catch(() => {});
   }
+  if (typeof caches !== 'undefined' && caches && typeof caches.keys === 'function') {
+    caches
+      .keys()
+      .then((ks) => {
+        ks.forEach((k) => caches.delete(k).catch(() => {}));
+      })
+      .catch(() => {});
+  }
+  window.addEventListener('beforeinstallprompt', (ev) => {
+    ev.preventDefault();
+  });
 
   // Inicializa Socket.io com fallback seguro para ambientes Serverless (Vercel / GitHub Pages / Netlify)
   let socket = null;

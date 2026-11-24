@@ -5,15 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pompeia — Streaming &amp; Sessões Sincronizadas</title>
   <meta name="description" content="Pompeia — Catálogo cinematográfico e sessões sincronizadas para assistir junto." />
-  <meta name="application-name" content="Pompeia" />
-  <meta name="apple-mobile-web-app-title" content="Pompeia" />
   <meta name="theme-color" content="#09090d" />
   <meta property="og:site_name" content="Pompeia" />
   <meta property="og:title" content="Pompeia — Streaming &amp; Sessões Sincronizadas" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="shortcut icon" href="/favicon.svg" />
-  <link rel="apple-touch-icon" href="/assets/pompeia-logo.svg" />
-  <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800&family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
@@ -160,8 +156,7 @@
             </div>
 
             <div id="autoSyncStatusBadge" style="margin-bottom:0.65rem; padding:0.5rem 0.75rem; border-radius:8px; background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.35); color:#6ee7b7; font-size:0.76rem; display:flex; align-items:center; justify-content:space-between; gap:0.5rem; flex-wrap:wrap;">
-              <span>⚡ <strong>Sincronização Automática Ativa</strong> com a pasta oficial do Google Drive</span>
-              <code style="font-size:0.7rem; background:rgba(0,0,0,0.35); padding:2px 6px; border-radius:4px; color:#a7f3d0;">185iFV7I5x107sxJDTVbSxA9F0pY3GtTr</code>
+              <span>⚡ <strong>Sincronização Automática Ativa</strong> com a pasta configurada no servidor</span>
             </div>
 
             <form id="syncFolderForm" class="option-controls">
@@ -169,8 +164,8 @@
                 type="url"
                 id="driveFolderUrlInput"
                 class="detail-input"
-                value="https://drive.google.com/drive/folders/185iFV7I5x107sxJDTVbSxA9F0pY3GtTr?usp=drive_link"
-                placeholder="https://drive.google.com/drive/folders/185iFV7I5x107sxJDTVbSxA9F0pY3GtTr?usp=drive_link"
+                value=""
+                placeholder="https://drive.google.com/drive/folders/..."
                 required
               />
               <select id="driveFolderCategorySelect" class="toolbar-select">
