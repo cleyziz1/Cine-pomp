@@ -13,6 +13,16 @@ const catalog = JSON.parse(await readFile(paths[0], 'utf8'));
 const other = apply ? JSON.parse(await readFile(paths[1], 'utf8')) : null;
 let fallbackFFmpeg;
 try { fallbackFFmpeg = require('ffmpeg-static'); } catch { /* Optional executable. */ }
+const ffmpeg = process.env.FFMPEG_BIN || fallbackFFmpeg || 'ffmpeg';
+
+function compactJpeg(data) {
+  const result = spawnSync(ffmpeg, [
+    '-v', 'error', '-nostdin', '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', 'pipe:0',
+    '-frames:v', '1', '-c:v', 'mjpeg', '-q:v', '15', '-threads', '1', '-f', 'image2pipe', 'pipe:1'
+  ], { input: data });
+  return result.status === 0 && result.stdout.length > 0 && result.stdout.length < data.length
+    ? result.stdout : data;
+}
 
 function tmdbVariant(raw, width) {
   if (typeof raw !== 'string') return null;
@@ -54,13 +64,13 @@ for (const movie of catalog.movies) {
   for (const [label, width, original] of [['w342', 'w342', movie.poster], ['w500', 'w500', movie.poster], ['backdrop', 'w780', movie.backdrop]]) {
     const url = tmdbVariant(original, width);
     const image = url ? await still(url) : null;
-    if (image) variants[label] = await publish(movie, label, image);
+    if (image) variants[label] = await publish(movie, label, compactJpeg(image));
   }
   if (!variants.w342 && !variants.w500 && typeof inputs[movie.driveFileId] === 'string') {
     const input = resolve(inputs[movie.driveFileId]);
     const temporary = join(process.env.TEMP || process.env.TMPDIR || '.', 'cine-poster-' + crypto.randomUUID() + '.jpg');
     try {
-      const result = spawnSync(process.env.FFMPEG_BIN || fallbackFFmpeg || 'ffmpeg',
+      const result = spawnSync(ffmpeg,
         ['-v', 'error', '-nostdin', '-n', '-protocol_whitelist', 'file,pipe', '-ss', '1', '-i', input,
           '-frames:v', '1', '-vf', 'scale=500:-1', temporary], { stdio: 'ignore' });
       if (result.status !== 0) throw new Error('FFmpeg não gerou o frame local.');
