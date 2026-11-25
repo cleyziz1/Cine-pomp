@@ -28,14 +28,40 @@ test('validatePreviewMath verifies distinct temporal quadrant tiles across 0%, 1
   assert.ok(res.distinctTilesUsed >= 4);
 });
 
-test('runCatalogAudiovisualAudit audits all 29 movies and classifies Approved, Attention, and Fix Available', () => {
+test('registry inventory never substitutes for verified playback', () => {
   const report = runCatalogAudiovisualAudit(baseCatalog.movies, baseRegistry.files, {});
   assert.equal(report.summary.totalRegistered, 29);
   assert.equal(report.summary.totalAudited, 29);
-  assert.equal(report.summary.approved, 19);
+  assert.equal(report.summary.approved, 0);
+  assert.equal(report.summary.pending, 19);
   assert.equal(report.summary.attention, 5);
   assert.equal(report.summary.fixAvailable, 5);
   assert.equal(report.summary.criticalError, 0);
+});
+
+test('short valid clips, missing evidence and confirmed critical results remain distinct', () => {
+  const movie = { driveFileId: 'synthetic', title: 'Clipe autorizado', duration: 12 };
+  const registry = { size: 2048, container: 'mp4', durationSec: 12, videoCodecs: ['h264'], audioCodecs: ['aac'] };
+  const absent = auditSingleMovieRecord(movie, null);
+  assert.equal(absent.overallStatus, 'Aguardando análise');
+  assert.equal(absent.seekAudioFailure, false);
+  assert.equal(absent.seekAudioCheckpoints[0].audioOk, null);
+  assert.equal(absent.audioTrackCount, 0);
+  const versionHash = computeFileVersionHash(movie.driveFileId, registry, movie);
+  const evidence = {
+    versionHash, checkedAt: '2026-11-25T12:00:00Z', source: { status: 'verified' }, video: { decoded: true },
+    range: { status: 206, contentRangeVerified: true }, preview: { sprite: true, vtt: true },
+    seek: [10, 25, 33, 50, 75, 90].map(pct => ({ pct, audioOk: true }))
+  };
+  const thumbs = { available: true, cols: 2, rows: 2 };
+  assert.equal(auditSingleMovieRecord(movie, { ...registry, auditEvidence: evidence }, thumbs).overallStatus, 'Aprovado');
+  assert.equal(auditSingleMovieRecord(movie, { ...registry, size: 4096, auditEvidence: evidence }, thumbs).overallStatus, 'Aguardando análise');
+  assert.equal(auditSingleMovieRecord(movie, { ...registry, auditEvidence: {
+    ...evidence, source: { status: 'failed', code: 'corrupt_confirmed' }
+  } }).overallStatus, 'Erro crítico');
+  assert.equal(auditSingleMovieRecord(movie, { ...registry, auditEvidence: {
+    ...evidence, source: { status: 'temporary_error' }
+  } }).overallStatus, 'Falha temporária');
 });
 
 test('AudiovisualAuditQueue enforces idempotency, concurrency, retry backoff, and Dead-Letter Queue (DLQ)', async () => {
@@ -120,7 +146,8 @@ test('Worker /api/admin/audiovisual-audit and /run endpoints enforce RBAC and re
   assert.equal(rAudit.status, 200);
   const data = await rAudit.json();
   assert.equal(data.summary.totalRegistered, 29);
-  assert.equal(data.summary.approved, 19);
+  assert.equal(data.summary.approved, 0);
+  assert.equal(data.summary.pending, 19);
   assert.ok(data.queue);
   assert.equal(data.schedule.fastCheckCron, '*/15 * * * *');
 });

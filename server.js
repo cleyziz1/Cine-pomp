@@ -10,6 +10,8 @@ const { Readable } = require('stream');
 const { Server } = require('socket.io');
 const { CatalogError, catalogOnlyDrive, catalogRevision, normalizeTombstones, hiddenDriveIds,
   listTombstones, addDriveMovie, removeDriveMovie, restoreDriveMovie } = require('./src/shared/catalog-tombstones.mjs');
+const { CINE_POSTER, initialCoverMetadata, queueCatalogCover, resolveCatalogMetadata,
+  applyDueCatalogCoverJobs } = require('./src/shared/catalog-cover-jobs.mjs');
 const {
   SECURITY_HEADERS,
   generateRequestId,
@@ -495,7 +497,7 @@ function saveDriveCatalog(catalog) {
   if (PUBLIC_CATALOG_FILE) {
     try {
       // A cópia pública precisa da lápide, mas o snapshot fica no armazenamento administrativo.
-      const { driveChangesPageToken: _token, ...publicCatalog } = next;
+      const { driveChangesPageToken: _token, driveChangesCursors: _cursors, auditRun: _audit, ...publicCatalog } = next;
       atomicCatalogWrite(PUBLIC_CATALOG_FILE, JSON.stringify({ ...publicCatalog, tombstones: listTombstones(next) }, null, 2));
     } catch (_) {}
   }
@@ -585,158 +587,13 @@ function parseMovieFilename(filename) {
 
   return {
     title: clean || filename,
-    year: year || new Date().getFullYear().toString()
+    year: year || ''
   };
 }
 
-function computeTitleSimilarity(a, b) {
-  const norm = (s) =>
-    String(s || '')
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-z0-9\s]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-  const na = norm(a);
-  const nb = norm(b);
-  if (!na || !nb) return 0;
-  if (na === nb) return 1.0;
-  if (na.includes(nb) || nb.includes(na)) return 0.88;
-  const wordsA = new Set(na.split(' ').filter((w) => w.length > 1));
-  const wordsB = new Set(nb.split(' ').filter((w) => w.length > 1));
-  if (wordsA.size === 0 || wordsB.size === 0) return 0;
-  let overlap = 0;
-  for (const w of wordsA) {
-    if (wordsB.has(w)) overlap += 1;
-  }
-  return overlap / Math.max(wordsA.size, wordsB.size);
-}
-
-// Busca automática de capa/sinopse pelo título (Motor Inteligente TMDB PT-BR + Apple iTunes Brasil API + Fallback Frame FFmpeg)
 async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = '') {
-  if (!title && !fileName) return null;
-  const tmdbKey = getLocalTmdbAuth();
-
-  if (resolveTmdbAuth(tmdbKey).hasAuth) {
-    const tempMovie = { title: title || '', year: year || '', fileName: fileName || '', driveFileId };
-    const ident = await identifyMovieWithTmdb(tempMovie, { tmdbKey });
-    if (ident.status === IDENTIFICATION_STATUS.AUTO_MATCHED && ident.match) {
-      const m = ident.match;
-      return {
-        tmdbId: m.tmdbId,
-        mediaType: m.mediaType,
-        title: m.title,
-        identifiedTitle: m.title,
-        originalTitle: m.originalTitle,
-        year: m.year,
-        releaseDate: m.releaseDate,
-        runtimeMinutes: m.runtimeMinutes,
-        genres: m.genres,
-        originalLanguage: m.originalLanguage,
-        rating: m.rating || '8.5',
-        category: m.category || 'Lançamentos & Destaques',
-        poster: m.poster,
-        backdrop: m.backdrop,
-        overview: m.overview || '',
-        metadataSource: 'tmdb_api',
-        posterSource: m.posterLang === 'pt-BR' ? 'tmdb_pt_br' : `tmdb_${m.posterLang || 'api'}`,
-        matchScore: m.confidence,
-        matchConfidence: m.confidence,
-        identificationStatus: IDENTIFICATION_STATUS.AUTO_MATCHED,
-        needsReview: false,
-        matchCandidates: ident.candidates || []
-      };
-    }
-    if (ident.status === IDENTIFICATION_STATUS.AMBIGUOUS || ident.status === IDENTIFICATION_STATUS.PENDING) {
-      return {
-        title: title || (ident.parsedQuery && ident.parsedQuery.primaryTitle) || 'Filme',
-        year: year || (ident.parsedQuery && ident.parsedQuery.year) || '',
-        rating: '8.0',
-        category: 'Filmes do Google Drive',
-        poster: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
-        backdrop: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
-        overview: `Filme disponível no catálogo POMPEIA (${title}).`,
-        metadataSource: 'pending_review',
-        posterSource: driveFileId ? 'ffmpeg_frame_fallback' : 'pending_placeholder',
-        matchScore: ident.confidence || 0,
-        matchConfidence: ident.confidence || 0,
-        identificationStatus: ident.status,
-        needsReview: true,
-        matchCandidates: ident.candidates || []
-      };
-    }
-  }
-
-  // Fallback 2: Apple iTunes Movies API Brasil (PT-BR, sem necessidade de API Key)
-  try {
-    const itunesUrl = new URL('https://itunes.apple.com/search');
-    itunesUrl.searchParams.set('term', year ? `${title} ${year}` : title);
-    itunesUrl.searchParams.set('country', 'BR');
-    itunesUrl.searchParams.set('media', 'movie');
-    itunesUrl.searchParams.set('entity', 'movie');
-    itunesUrl.searchParams.set('limit', '5');
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-    const res = await fetch(itunesUrl.toString(), { signal: controller.signal });
-    clearTimeout(timer);
-    if (res.ok) {
-      const data = await res.json();
-      const results = Array.isArray(data.results) ? data.results : [];
-      let best = null;
-      let bestScore = 0;
-      for (const item of results) {
-        const itemTitle = item.trackName || '';
-        const itemYear = item.releaseDate ? String(item.releaseDate).slice(0, 4) : '';
-        let score = computeTitleSimilarity(title, itemTitle);
-        if (year && itemYear && Math.abs(Number(year) - Number(itemYear)) <= 1) {
-          score = Math.min(1.0, score + 0.15);
-        }
-        if (score > bestScore) {
-          bestScore = score;
-          best = item;
-        }
-      }
-      if (best && best.artworkUrl100 && bestScore >= 0.45) {
-        const hiResPoster = best.artworkUrl100.replace(/100x100bb/i, '600x900bb');
-        const hiResBackdrop = best.artworkUrl100.replace(/100x100bb/i, '1200x675bb');
-        return {
-          title: best.trackName || title,
-          year: best.releaseDate ? String(best.releaseDate).slice(0, 4) : year || '2024',
-          rating: '8.0',
-          category: best.primaryGenreName || 'Lançamentos & Destaques',
-          poster: hiResPoster,
-          backdrop: hiResBackdrop,
-          overview: best.longDescription || best.shortDescription || '',
-          posterSource: 'itunes_br',
-          matchScore: Number(bestScore.toFixed(2)),
-          needsReview: bestScore < 0.65
-        };
-      }
-    }
-  } catch (_) {}
-
-  // Fallback 3: Frame representativo extraído do próprio vídeo via FFmpeg
-  if (driveFileId) {
-    return {
-      title,
-      year: year || '2024',
-      rating: '8.0',
-      category: 'Filmes do Google Drive',
-      poster: `/media_cache/${driveFileId}/poster_fallback.jpg`,
-      backdrop: `/media_cache/${driveFileId}/poster_fallback.jpg`,
-      overview: `Filme disponível no catálogo CINE POMPEIA (${title}).`,
-      posterSource: 'ffmpeg_frame_fallback',
-      matchScore: 0.6,
-      needsReview: true
-    };
-  }
-  return null;
+  return resolveCatalogMetadata({ title, year, driveFileId, fileName }, getLocalTmdbAuth());
 }
-
-// ==========================================
-// ROTAS DO CATÁLOGO DE STREAMING DO GOOGLE DRIVE
-// ==========================================
 
 function enrichMovieWithPlaybackInfo(movie) {
   if (!movie || !movie.driveFileId) return movie;
@@ -924,7 +781,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
 
     let finalTitle = String(title).trim();
     let finalYear = String(year || '').trim();
-    let finalRating = String(rating || '8.5').trim();
+    let finalRating = String(rating || '').trim();
     let finalCategory = String(category || 'Lançamentos & Destaques').trim();
     let finalPoster = String(poster || '').trim();
     let finalBackdrop = String(backdrop || '').trim();
@@ -937,7 +794,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       if (!finalYear && parsedFromRawTitle.year) finalYear = parsedFromRawTitle.year;
     }
     if (autoFetchCover && (!finalPoster || !finalBackdrop || !finalOverview)) {
-      autoMeta = await fetchMetadataByTitle(parsedFromRawTitle.title, finalYear || parsedFromRawTitle.year, driveFileId, req.body.title);
+      autoMeta = initialCoverMetadata(finalTitle, finalYear || parsedFromRawTitle.year);
       if (autoMeta) {
         if (!finalPoster && autoMeta.poster) finalPoster = autoMeta.poster;
         if (!finalBackdrop && autoMeta.backdrop) finalBackdrop = autoMeta.backdrop;
@@ -951,9 +808,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
 
     const manualPosterProvided = Boolean(String(poster || '').trim());
     if (!finalPoster) {
-      finalPoster = driveFileId
-        ? `/media_cache/${driveFileId}/poster_fallback.jpg`
-        : `https://placehold.co/500x750/151828/f5c518?text=${encodeURIComponent(finalTitle)}`;
+      finalPoster = CINE_POSTER;
     }
     if (!finalBackdrop) {
       finalBackdrop = finalPoster;
@@ -967,7 +822,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       title: finalTitle,
       originalTitle: (autoMeta && autoMeta.originalTitle) || '',
       identifiedTitle: (autoMeta && autoMeta.identifiedTitle) || '',
-      year: finalYear || new Date().getFullYear().toString(),
+      year: finalYear,
       releaseDate: (autoMeta && autoMeta.releaseDate) || '',
       runtimeMinutes: (autoMeta && autoMeta.runtimeMinutes) || null,
       genres: Array.isArray(autoMeta && autoMeta.genres) ? autoMeta.genres : [],
@@ -998,7 +853,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       addedAt: Date.now()
     };
 
-    const added = addDriveMovie(driveCatalog, movieObj);
+    const added = addDriveMovie(driveCatalog, autoFetchCover ? queueCatalogCover(movieObj) : movieObj);
     saveDriveCatalog(added.catalog);
     driveCatalog = added.catalog;
     io.emit('catalog_synced', { movies: driveCatalog.movies });
@@ -1100,6 +955,7 @@ async function fetchDriveFolderFiles(folderId) {
       const allApiFiles = [];
       let nextPageToken = null;
       let pageSafety = 0;
+      let complete = false;
 
       do {
         pageSafety += 1;
@@ -1107,7 +963,7 @@ async function fetchDriveFolderFiles(folderId) {
         apiUrl.searchParams.set('q', `'${folderId}' in parents and trashed = false`);
         apiUrl.searchParams.set(
           'fields',
-          'nextPageToken,files(id,name,mimeType,size,modifiedTime,createdTime,trashed,parents,videoMediaMetadata)'
+          'incompleteSearch,nextPageToken,files(id,name,mimeType,size,modifiedTime,createdTime,trashed,parents,videoMediaMetadata)'
         );
         apiUrl.searchParams.set('pageSize', '200');
         apiUrl.searchParams.set('supportsAllDrives', 'true');
@@ -1127,10 +983,17 @@ async function fetchDriveFolderFiles(folderId) {
             error: 'Erro temporário na Google Drive API v3.'
           };
         }
-        if (!apiRes.ok) break;
+        if (!apiRes.ok) {
+          if (pageSafety > 1) return { ok: false, temporaryError: true, status: 503, error: 'Listagem paginada incompleta.' };
+          break;
+        }
 
         const data = await apiRes.json();
-        for (const f of data.files || []) {
+        if (!Array.isArray(data?.files) || data.incompleteSearch === true ||
+            (data.nextPageToken !== undefined && typeof data.nextPageToken !== 'string')) {
+          return { ok: false, temporaryError: true, status: 503, error: 'Resposta incompleta da listagem do Drive.' };
+        }
+        for (const f of data.files) {
           const isVideoMime = f.mimeType && f.mimeType.startsWith('video/');
           const isVideoExt = /\.(mp4|mkv|webm|avi|mov|m4v)$/i.test(f.name || '');
           const isExcludedExt = /\.(jpg|jpeg|png|gif|srt|vtt|txt|nfo|pdf|zip|rar)$/i.test(f.name || '');
@@ -1149,11 +1012,12 @@ async function fetchDriveFolderFiles(folderId) {
           }
         }
         nextPageToken = data.nextPageToken || null;
+        complete = !nextPageToken;
       } while (nextPageToken && pageSafety < 15);
 
-      if (allApiFiles.length > 0) {
-        return { ok: true, status: 200, source: 'drive_api_v3', files: allApiFiles };
-      }
+      if (!complete && nextPageToken) return { ok: false, temporaryError: true, status: 503, error: 'Limite de páginas atingido.' };
+      if (complete) return { ok: true, status: 200, source: 'drive_api_v3', files: allApiFiles,
+        authoritative: Boolean(googleOAuthToken), confirmedEmpty: allApiFiles.length === 0 };
     } catch (_) {}
   }
 
@@ -1242,6 +1106,8 @@ async function syncDriveFolderById(folderId, options = {}) {
   }
 
   const discoveredFiles = folderResult.files || [];
+  if (folderResult.confirmedEmpty) return { ok: true, addedCount: 0, removedCount: 0, discoveredCount: 0,
+    confirmedEmpty: true, removedMovies: [], movies: driveCatalog.movies.map(enrichMovieWithPlaybackInfo) };
   if (discoveredFiles.length === 0) {
     return {
       ok: false,
@@ -1257,7 +1123,7 @@ async function syncDriveFolderById(folderId, options = {}) {
 
   // 1. Reconciliação de exclusões: remove filmes da pasta que foram excluídos, enviados para lixeira ou movidos
   const removedMoviesList = [];
-  if (removeMissingFromFolder) {
+  if (removeMissingFromFolder && folderResult.authoritative) {
     const isSingleSyncedFolder =
       !driveCatalog.folders ||
       driveCatalog.folders.length === 0 ||
@@ -1321,11 +1187,11 @@ async function syncDriveFolderById(folderId, options = {}) {
   );
 
   const createdMovies = await Promise.all(
-    newFiles.map(async (file, idx) => {
+    newFiles.map((file, idx) => {
       const parsed = parseMovieFilename(file.fileName);
-      const meta = await fetchMetadataByTitle(parsed.title, parsed.year, file.fileId, file.fileName);
+      const meta = initialCoverMetadata(parsed.title, parsed.year);
 
-      return {
+      return queueCatalogCover({
         id: `drive_${file.fileId}`,
         title: (meta && meta.title) || parsed.title,
         originalTitle: (meta && meta.originalTitle) || '',
@@ -1337,7 +1203,7 @@ async function syncDriveFolderById(folderId, options = {}) {
         originalLanguage: (meta && meta.originalLanguage) || '',
         tmdbId: (meta && meta.tmdbId) || null,
         mediaType: (meta && meta.mediaType) || 'movie',
-        rating: (meta && meta.rating) || '8.0',
+        rating: '',
         category:
           defaultCategory !== 'Auto'
             ? defaultCategory
@@ -1356,7 +1222,7 @@ async function syncDriveFolderById(folderId, options = {}) {
           (meta && meta.backdrop) ||
           (meta && meta.poster) ||
           `/media_cache/${file.fileId}/poster_fallback.jpg`,
-        posterFallbackUrl: `/media_cache/${file.fileId}/poster_fallback.jpg`,
+        posterFallbackUrl: CINE_POSTER,
         metadataSource: (meta && meta.metadataSource) || 'pending_review',
         posterSource: (meta && meta.posterSource) || 'ffmpeg_frame_fallback',
         matchScore: (meta && meta.matchScore) || 0,
@@ -1372,15 +1238,15 @@ async function syncDriveFolderById(folderId, options = {}) {
           `Arquivo sincronizado da pasta oficial do Google Drive (${file.fileName}).`,
         stages: {
           imported: true,
-          metadata: Boolean(meta),
-          poster: true,
+          metadata: false,
+          poster: false,
           codecs: false,
           audio_compat: false,
           thumbnails: false,
           ready: false
         },
         addedAt: Date.now() - idx
-      };
+      }, file);
     })
   );
 
@@ -1492,6 +1358,15 @@ async function runAutomaticDriveFolderSync(trigger = 'scheduler') {
       durationMs: result.durationMs || 0,
       error: result.error || null
     };
+    const changes = await applyDueCatalogCoverJobs(driveCatalog.movies, { tmdbKey: getLocalTmdbAuth() });
+    if (changes.size) {
+      driveCatalog.movies = driveCatalog.movies.map(movie => {
+        const entry = changes.get(movie.id);
+        return entry?.original === movie ? entry.movie : movie;
+      });
+      saveDriveCatalog(driveCatalog);
+    }
+    buildLocalAudiovisualAuditReport('scheduler');
     return result;
   } catch (err) {
     platformMetrics.lastAutoSync.status = 'error';
@@ -1646,11 +1521,20 @@ function buildLocalAudiovisualAuditReport(reason = 'admin_query') {
     }
     const rEntry = regFiles[fid];
     const vHash = computeFileVersionHash(fid, rEntry || {}, mv);
-    localAuditQueue.enqueue(fid, vHash, reason, async () => auditSingleMovieRecord(mv, rEntry, thumbMetaByFileId[fid] || null));
+    if (reason !== 'admin_query') {
+      localAuditQueue.enqueue(fid, vHash, reason, async () => auditSingleMovieRecord(mv, rEntry, thumbMetaByFileId[fid] || null));
+    }
   }
   const report = runCatalogAudiovisualAudit(movies, regFiles, thumbMetaByFileId);
+  const versions = report.items.map(item => [item.versionHash, item.evidenceAt, item.overallStatus]);
+  if (reason !== 'admin_query' && (reason === 'manual_force' ||
+      JSON.stringify(versions) !== JSON.stringify(driveCatalog.auditRun?.versions))) {
+    driveCatalog.auditRun = { versions, summary: report.summary, items: report.items };
+    saveDriveCatalog(driveCatalog);
+  }
   return {
     ...report,
+    summary: { ...report.summary, lastAuditAt: driveCatalog.auditRun?.summary.lastAuditAt || null },
     queue: localAuditQueue.getSnapshot(),
     schedule: {
       fastCheckCron: '*/15 * * * *',
@@ -1660,9 +1544,8 @@ function buildLocalAudiovisualAuditReport(reason = 'admin_query') {
   };
 }
 
-app.get('/api/admin/audiovisual-audit', requireAdmin, (req, res) => {
-  const force = req.query.force === '1';
-  res.json(buildLocalAudiovisualAuditReport(force ? 'manual_force' : 'admin_query'));
+app.get('/api/admin/audiovisual-audit', requireAdmin, (_req, res) => {
+  res.json(buildLocalAudiovisualAuditReport('admin_query'));
 });
 
 app.post('/api/admin/audiovisual-audit/run', requireAdmin, (_req, res) => {
@@ -1961,47 +1844,43 @@ app.get('/api/admin/diagnostics', requireAdmin, (req, res) => {
 // FASE 4 — RECONCILIAÇÃO DE EXCLUSÕES E SINCRONIZAÇÃO INCREMENTAL GOOGLE DRIVE
 // ============================================================================
 async function checkDriveChangesApi() {
-  const googleApiKey = (process.env.GOOGLE_DRIVE_API_KEY || '').trim();
   const googleOAuthToken = (process.env.GOOGLE_OAUTH_ACCESS_TOKEN || '').trim();
-  if (!googleOAuthToken && !googleApiKey) {
-    return { supported: false, changes: [] };
-  }
-
-  const headers = {};
-  if (googleOAuthToken) headers.Authorization = `Bearer ${googleOAuthToken}`;
-
+  if (!googleOAuthToken) return { supported: false, changes: [] };
+  const headers = { Authorization: `Bearer ${googleOAuthToken}` };
+  const currentCursor = driveCatalog.driveChangesCursors?.[OFFICIAL_DRIVE_FOLDER_ID] || null;
   try {
-    let pageToken = driveCatalog.driveChangesPageToken;
+    let pageToken = currentCursor;
     if (!pageToken) {
       const startUrl = new URL('https://www.googleapis.com/drive/v3/changes/startPageToken');
       startUrl.searchParams.set('supportsAllDrives', 'true');
-      if (googleApiKey && !googleOAuthToken) startUrl.searchParams.set('key', googleApiKey);
       const startRes = await fetch(startUrl.toString(), { headers });
       if (startRes.ok) {
         const startData = await startRes.json();
-        driveCatalog.driveChangesPageToken = startData.startPageToken || null;
-        saveDriveCatalog(driveCatalog);
+        return { supported: true, currentCursor, nextCursor: startData.startPageToken || null, changes: [] };
       }
-      return { supported: true, initializedToken: driveCatalog.driveChangesPageToken, changes: [] };
+      return { supported: true, temporaryError: true, changes: [] };
     }
 
     const changesUrl = new URL('https://www.googleapis.com/drive/v3/changes');
-    changesUrl.searchParams.set('pageToken', pageToken);
     changesUrl.searchParams.set('includeRemoved', 'true');
     changesUrl.searchParams.set('supportsAllDrives', 'true');
     changesUrl.searchParams.set('includeItemsFromAllDrives', 'true');
     changesUrl.searchParams.set('fields', 'newStartPageToken,nextPageToken,changes(fileId,removed,file(id,name,trashed,parents))');
-    if (googleApiKey && !googleOAuthToken) changesUrl.searchParams.set('key', googleApiKey);
-
-    const res = await fetch(changesUrl.toString(), { headers });
-    if (!res.ok) {
-      return { supported: true, temporaryError: res.status >= 500 || res.status === 429, changes: [] };
+    const changes = [];
+    for (let page = 0; page < 15; page++) {
+      changesUrl.searchParams.set('pageToken', pageToken);
+      const res = await fetch(changesUrl.toString(), { headers });
+      if (!res.ok) return { supported: true, temporaryError: true, changes: [] };
+      const data = await res.json();
+      if (!Array.isArray(data?.changes)) return { supported: true, temporaryError: true, changes: [] };
+      changes.push(...data.changes);
+      if (!data.nextPageToken) return typeof data.newStartPageToken === 'string' && data.newStartPageToken
+        ? { supported: true, currentCursor, nextCursor: data.newStartPageToken, changes }
+        : { supported: true, temporaryError: true, changes: [] };
+      if (typeof data.nextPageToken !== 'string' || data.nextPageToken === pageToken) break;
+      pageToken = data.nextPageToken;
     }
-    const data = await res.json();
-    if (data.newStartPageToken) {
-      driveCatalog.driveChangesPageToken = data.newStartPageToken;
-    }
-    return { supported: true, changes: data.changes || [] };
+    return { supported: true, temporaryError: true, changes: [] };
   } catch (err) {
     return { supported: true, temporaryError: true, error: err.message, changes: [] };
   }
@@ -2046,11 +1925,14 @@ async function reconcileDriveCatalog(options = {}) {
 
   // 1. Verifica Google Drive Changes API v3 (se credenciais OAuth/API Key estiverem ativas)
   const changesInfo = await checkDriveChangesApi();
+  if (changesInfo.temporaryError) temporaryErrors += 1;
   const removedByChangesSet = new Set();
   if (changesInfo.changes && changesInfo.changes.length > 0) {
     for (const ch of changesInfo.changes) {
-      if (ch.removed || (ch.file && ch.file.trashed)) {
+      if (ch.file?.trashed === true) {
         removedByChangesSet.add(ch.fileId);
+      } else {
+        removedByChangesSet.delete(ch.fileId);
       }
     }
   }
@@ -2064,7 +1946,7 @@ async function reconcileDriveCatalog(options = {}) {
       temporaryErrors += 1;
       continue;
     }
-    if (fRes.ok && Array.isArray(fRes.files) && fRes.files.length > 0) {
+    if (fRes.ok && fRes.authoritative && fRes.files.length > 0) {
       folderFilesMap.set(folder.folderId, new Set(fRes.files.map((x) => x.fileId)));
     }
   }
@@ -2080,7 +1962,7 @@ async function reconcileDriveCatalog(options = {}) {
     checkedCount += 1;
 
     // 3a. Confirmado como removido/lixeira pela Changes API
-    if (removedByChangesSet.has(movie.driveFileId)) {
+    if (movie.folderId === OFFICIAL_DRIVE_FOLDER_ID && removedByChangesSet.has(movie.driveFileId)) {
       removedEntries.push({
         id: movie.id,
         driveFileId: movie.driveFileId,
@@ -2101,24 +1983,12 @@ async function reconcileDriveCatalog(options = {}) {
     if (checkIndividualFiles || missingFromSyncedFolder) {
       const meta = await getDriveFileMetadata(movie.driveFileId, { bypassCache: true });
 
-      if (meta.errorStatus === 404 || meta.trashed === true) {
+      if (meta.trashed === true) {
         removedEntries.push({
           id: movie.id,
           driveFileId: movie.driveFileId,
           title: movie.title,
-          reason: meta.trashed ? 'file_in_trash' : 'file_deleted_404',
-          removedAt: new Date().toISOString()
-        });
-        cleanupRemovedMovieMediaCache(movie.driveFileId);
-        continue;
-      }
-
-      if (meta.errorStatus === 403 && missingFromSyncedFolder) {
-        removedEntries.push({
-          id: movie.id,
-          driveFileId: movie.driveFileId,
-          title: movie.title,
-          reason: 'permission_revoked_and_removed_from_folder',
+          reason: 'file_in_trash',
           removedAt: new Date().toISOString()
         });
         cleanupRemovedMovieMediaCache(movie.driveFileId);
@@ -2150,6 +2020,9 @@ async function reconcileDriveCatalog(options = {}) {
 
   const survivors = new Set(survivingMovies);
   const reviewed = new Set(reviewedMovies);
+  if (changesInfo.nextCursor && (driveCatalog.driveChangesCursors?.[OFFICIAL_DRIVE_FOLDER_ID] || null) === changesInfo.currentCursor) {
+    driveCatalog.driveChangesCursors = { ...driveCatalog.driveChangesCursors, [OFFICIAL_DRIVE_FOLDER_ID]: changesInfo.nextCursor };
+  }
   driveCatalog.movies = driveCatalog.movies.filter(movie => !reviewed.has(movie) || survivors.has(movie));
   driveCatalog.lastReconciledAt = new Date().toISOString();
   if (removedEntries.length > 0) {

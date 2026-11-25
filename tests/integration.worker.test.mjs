@@ -207,7 +207,7 @@ test('Worker Drive sync handles ETag 304, transient 503 retry, add, dedupe, rena
       env,
       { waitUntil() {} }
     );
-    assert.equal((await rDel.json()).removedCount, 1);
+    assert.equal((await rDel.json()).removedCount, 0, 'Uma lista HTML incompleta não autoriza remoção.');
 
     // Audit logs in sync-status
     const rSt = await worker.fetch(new Request('https://cine-pomp.workers.dev/api/drive/sync-status'), env, {

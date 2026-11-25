@@ -86,6 +86,7 @@ test('Worker keeps tombstones across seed reads, manual sync, restart and concur
   const admin = adminApi(fetchApi, (await auth.json()).token);
   const first = await fetchApi('/api/drive/catalog?refresh=1');
   assert.equal(first.status, 200);
+  assert.equal((await fetchApi('/api/drive/sync-status')).status, 200);
   assert.equal(networkCalls, 0);
   const deleted = await admin('/api/drive/movies/' + video.id, 'DELETE');
   assert.equal(deleted.status, 200);
@@ -116,6 +117,47 @@ test('Worker keeps tombstones across seed reads, manual sync, restart and concur
   });
   assert.equal(add.status, 200);
   assert.deepEqual((await (await admin('/api/drive/removed')).json()).removedMovies, []);
+  const snapshot = (await (await internal('GET')).json()).state;
+  assert.equal((await internal('PUT', { ...snapshot, movies: [] })).status, 200);
+  object = new WatchTogetherRoomDO(state, {});
+  assert.deepEqual((await (await fetchApi('/drive_catalog.json')).json()).movies, [], 'Uma semente não recompõe o estado já persistido.');
+});
+
+test('Worker rejects incomplete Drive pagination and preserves catalog and cursor', async t => {
+  const storage = fakeStorage();
+  const state = { storage, blockConcurrencyWhile(callback) { return callback(); } };
+  const catalog = new WatchTogetherRoomDO(state, {});
+  const env = {
+    ENVIRONMENT: 'test', ADMIN_PASSWORD: password, ADMIN_TOKEN_SECRET: signingKey, GOOGLE_OAUTH_ACCESS_TOKEN: 'fixture',
+    WATCH_TOGETHER_ROOMS: { idFromName: value => value, get: () => ({
+      fetch: (url, init) => catalog.fetch(new Request(url, init))
+    }) },
+    ASSETS: { fetch: async () => Response.json(fixture()) }
+  };
+  let failPage = true;
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.pathname.endsWith('/startPageToken')) return Response.json({ startPageToken: 'durable-fixture-cursor' });
+    if (url.pathname.endsWith('/files') && url.searchParams.has('pageToken')) {
+      return failPage ? new Response(null, { status: 503 }) : Response.json({ files: [] });
+    }
+    if (url.pathname.endsWith('/files')) return Response.json({ files: [], nextPageToken: 'page-two' });
+    throw Error('A fixture não permite chamadas externas.');
+  });
+  const call = (path, init) => worker.fetch(new Request('https://isolated.invalid' + path, init), env, { waitUntil() {} });
+  const login = await call('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.54' },
+    body: JSON.stringify({ password }) });
+  const admin = adminApi(call, (await login.json()).token);
+  const options = { folderUrl: 'https://drive.google.com/drive/folders/' + folder };
+  assert.equal((await admin('/api/drive/sync-folder', 'POST', options)).status, 503);
+  assert.equal(await storage.get('catalog_state'), undefined);
+  assert.equal((await (await call('/drive_catalog.json')).json()).movies.length, 1);
+  failPage = false;
+  const completed = await admin('/api/drive/sync-folder', 'POST', options);
+  assert.equal((await completed.json()).confirmedEmpty, true);
+  const saved = await storage.get('catalog_state');
+  assert.equal(saved.driveChangesCursors[folder], 'durable-fixture-cursor');
+  assert.equal(saved.movies.length, 1);
 });
 
 test('Node saves and restores by ID with an isolated catalog file', async t => {

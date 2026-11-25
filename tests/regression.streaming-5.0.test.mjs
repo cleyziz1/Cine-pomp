@@ -613,7 +613,7 @@ test('Pompeia2gether 6.0: Pompeia visual identity, favicon/logo assets, experien
     audited.seekAudioCheckpoints.map((c) => c.pct),
     [10, 25, 33, 50, 75, 90]
   );
-  assert.ok(audited.seekAudioCheckpoints.every((c) => c.audioOk === true));
+  assert.ok(audited.seekAudioCheckpoints.every((c) => c.audioOk === null));
 
   const auditedPartial = auditSingleMovieRecord(
     { driveFileId: '1XOa5GObpQn2urVO8EeTl2o7omZCTpwXN', title: 'Parcial', duration: 6000 },
@@ -626,7 +626,7 @@ test('Pompeia2gether 6.0: Pompeia visual identity, favicon/logo assets, experien
     }
   );
   assert.equal(auditedPartial.seekAudioOk, false);
-  assert.ok(auditedPartial.seekAudioCheckpoints.every((c) => c.audioOk === false));
+  assert.ok(auditedPartial.seekAudioCheckpoints.every((c) => c.audioOk === null));
 });
 
 // ============================================================================

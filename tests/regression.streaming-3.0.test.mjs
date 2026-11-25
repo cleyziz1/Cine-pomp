@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { runCatalogAudiovisualAudit } from '../src/shared/audiovisual-audit.mjs';
+import { computeFileVersionHash, runCatalogAudiovisualAudit } from '../src/shared/audiovisual-audit.mjs';
 
 const root = process.cwd();
 const appJs = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
@@ -39,26 +39,22 @@ test('Streaming 3.0 Player includes buffering bar, progress fill, and post-seek 
 });
 
 test('Streaming 3.0 Audiovisual Audit explicitly classifies "Falha de áudio após seek"', () => {
-  const report = runCatalogAudiovisualAudit(baseCatalog.movies, baseRegistry.files, {});
+  const movie = baseCatalog.movies[0];
+  const registry = { ...baseRegistry.files[movie.driveFileId] };
+  registry.auditEvidence = { versionHash: computeFileVersionHash(movie.driveFileId, registry, movie),
+    seek: [{ pct: 33, audioOk: false }] };
+  const report = runCatalogAudiovisualAudit(baseCatalog.movies, { ...baseRegistry.files, [movie.driveFileId]: registry }, {});
   assert.equal(typeof report.summary.seekAudioFailures, 'number');
-  assert.equal(report.summary.seekAudioFailures, 5);
+  assert.equal(report.summary.seekAudioFailures, 1);
 
   const seekFailures = report.items.filter((i) => i.seekAudioFailure);
-  assert.equal(seekFailures.length, 5);
+  assert.equal(seekFailures.length, 1);
   for (const item of seekFailures) {
-    assert.equal(item.seekAudioStatus, 'Falha de áudio após seek');
+    assert.equal(item.seekAudioStatus, 'Falha de áudio observada após seek');
     assert.ok(item.classifications.includes('Falha de áudio após seek'));
   }
 
-  // Filmes com HLS 100% completo devem estar OK após seek
-  const civilWar = report.items.find((i) => i.fileId === '1XOa5GObpQn2urVO8EeTl2o7omZCTpwXN');
-  assert.ok(civilWar);
-  assert.equal(civilWar.seekAudioFailure, false);
-  assert.ok(civilWar.seekAudioStatus.includes('HLS AAC-LC 100%'));
-
-  // Dual-Audio MKV com fallback AAC EN 100% deve estar OK após seek
-  const moana = report.items.find((i) => i.fileId === '1e3h6g223C6u4kF5o8a5V-8P1201g3q1m');
-  if (moana) {
-    assert.equal(moana.seekAudioFailure, false);
-  }
+  const unmeasured = report.items.find((i) => i.fileId !== movie.driveFileId);
+  assert.equal(unmeasured.seekAudioFailure, false);
+  assert.ok(unmeasured.seekAudioCheckpoints.every((point) => point.audioOk === null));
 });
