@@ -379,6 +379,10 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
       .first()
       .evaluate((el, prev) => el === prev, healthyCardHandle);
     expect(sameHealthyNode, 'Card intacto não deve ser recriado/piscar durante exclusão otimista').toBe(true);
+    await expect(
+      page.locator('.stream-card[data-id="drive_1AudioTruncated005"]').first(),
+      'Card cuja exclusão falhou deve ser restaurado cirurgicamente no catálogo'
+    ).toBeAttached();
 
     const retryBtn = page.locator('#adminBulkResultsPanel .retry-bulk-item-btn[data-movie-id="drive_1AudioTruncated005"]');
     await expect(retryBtn).toBeVisible();

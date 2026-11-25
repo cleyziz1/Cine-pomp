@@ -4092,11 +4092,16 @@
     if (!isRetry) bulkResultsRecords.clear();
 
     const originalPositions = new Map();
+    const removedDomPlacements = new Map();
     for (const mv of moviesToDelete) {
       const idx = allDriveMovies.findIndex((x) => x.id === mv.id);
       originalPositions.set(mv.id, idx >= 0 ? idx : 0);
       selectedManagerMovieIds.delete(mv.id);
       allDriveMovies = allDriveMovies.filter((x) => x.id !== mv.id);
+      const existingNodes = Array.from(
+        document.querySelectorAll(`.stream-card[data-id="${CSS.escape(mv.id)}"]`)
+      ).map((node) => ({ node, parent: node.parentNode, nextSibling: node.nextSibling }));
+      removedDomPlacements.set(mv.id, existingNodes);
       removeMovieCardsFromCatalogDomInPlace(mv.id);
       if (managerMoviesList) {
         const rowEl = managerMoviesList.querySelector(`.addon-row-item[data-movie-id="${CSS.escape(mv.id)}"]`);
@@ -4234,12 +4239,15 @@
         if (!allDriveMovies.some((x) => x.id === mv.id)) {
           allDriveMovies.splice(Math.min(restoreIdx, allDriveMovies.length), 0, mv);
         }
+        const placements = removedDomPlacements.get(mv.id) || [];
+        for (const p of placements) {
+          if (p.parent && p.parent.isConnected) {
+            const refNode = p.nextSibling && p.nextSibling.parentNode === p.parent ? p.nextSibling : null;
+            p.parent.insertBefore(p.node, refNode);
+          }
+        }
+        syncHeroBannerWithActiveCatalog();
         saveLocalMoviesBackup(allDriveMovies);
-        renderCatalogFromMoviesList(
-          allDriveMovies,
-          currentCategory,
-          globalSearchInput ? globalSearchInput.value.trim() : ''
-        );
         renderManagerMoviesList(allDriveMovies);
         bulkResultsRecords.set(mv.id, {
           id: mv.id,
