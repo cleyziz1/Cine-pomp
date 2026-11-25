@@ -1,11 +1,9 @@
 import React, { Suspense, lazy, useState } from 'react';
 import { MotionConfig, AnimatePresence } from 'framer-motion';
-import { Film, Tv, Home, Upload } from 'lucide-react';
+import { Film, Tv, Home } from 'lucide-react';
 
 const PortalPage = lazy(() => import('./pages/PortalPage.jsx'));
 const CatalogPage = lazy(() => import('./pages/CatalogPage.jsx'));
-const WatchTogetherPage = lazy(() => import('./pages/WatchTogetherPage.jsx'));
-const ChunkedUploadModal = lazy(() => import('./components/ChunkedUploadModal.jsx'));
 
 function PageSkeleton() {
   return (
@@ -17,14 +15,8 @@ function PageSkeleton() {
 }
 
 export default function App() {
-  const [route, setRoute] = useState('portal'); // portal | catalog | watch
-  const [selectedMovie, setSelectedMovie] = useState(null);
-  const [uploadOpen, setUploadOpen] = useState(false);
-
-  const handleSelectMovie = (movie) => {
-    setSelectedMovie(movie);
-    setRoute('watch');
-  };
+  const [route, setRoute] = useState(() => window.location.pathname.startsWith('/v2/assistir-junto') ? 'watch' : 'portal');
+  const handleSelectMovie = () => window.location.assign('/filmes');
 
   return (
     <MotionConfig reducedMotion="user">
@@ -45,9 +37,7 @@ export default function App() {
             <button type="button" className={`btn${route === 'watch' ? ' btn-active' : ''}`} onClick={() => setRoute('watch')}>
               <Tv size={15} /> Assistir Junto
             </button>
-            <button type="button" className="btn btn-primary" onClick={() => setUploadOpen(true)}>
-              <Upload size={15} /> Enviar Filme
-            </button>
+            <button type="button" className="btn" disabled title="Envio em desenvolvimento nesta interface">Envio indisponível</button>
           </nav>
         </header>
 
@@ -55,13 +45,17 @@ export default function App() {
           <Suspense fallback={<PageSkeleton />}>
             <AnimatePresence mode="wait">
               {route === 'portal' && (
-                <PortalPage key="portal" onNavigate={setRoute} onOpenUpload={() => setUploadOpen(true)} />
+                <PortalPage key="portal" onNavigate={setRoute} />
               )}
               {route === 'catalog' && (
-                <CatalogPage key="catalog" onSelectMovie={handleSelectMovie} onOpenUpload={() => setUploadOpen(true)} />
+                <CatalogPage key="catalog" onSelectMovie={handleSelectMovie} />
               )}
               {route === 'watch' && (
-                <WatchTogetherPage key="watch" selectedMovie={selectedMovie} />
+                <section key="watch" className="panel-card">
+                  <h1>Assistir Junto</h1>
+                  <p>Salas e filas compartilhadas estão disponíveis na interface principal.</p>
+                  <a className="btn btn-primary" href="/assistir-junto">Abrir Assistir Junto</a>
+                </section>
               )}
             </AnimatePresence>
           </Suspense>
@@ -74,18 +68,6 @@ export default function App() {
           </span>
         </footer>
 
-        <AnimatePresence>
-          {uploadOpen && (
-            <Suspense fallback={null}>
-              <ChunkedUploadModal
-                onClose={() => setUploadOpen(false)}
-                onUploaded={() => {
-                  setTimeout(() => setUploadOpen(false), 1200);
-                }}
-              />
-            </Suspense>
-          )}
-        </AnimatePresence>
       </div>
     </MotionConfig>
   );

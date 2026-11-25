@@ -656,8 +656,34 @@ body {
   position: absolute;
   inset: 0;
   background:
-    linear-gradient(90deg, rgba(7, 7, 12, 0.96) 0%, rgba(7, 7, 12, 0.65) 50%, rgba(7, 7, 12, 0.15) 100%),
+    linear-gradient(92deg, #100b10 0%, rgba(47, 18, 31, 0.91) 28%, rgba(14, 12, 15, 0.66) 59%, rgba(14, 12, 15, 0.10) 100%),
     linear-gradient(180deg, rgba(7, 7, 12, 0.2) 0%, rgba(7, 7, 12, 0.6) 75%, var(--bg-dark) 100%);
+}
+
+.hero-buttons > a { text-decoration: none; }
+
+.hero-buttons > :focus-visible,
+.stream-card:focus-visible,
+.platform-pill:focus-visible {
+  outline: 2px solid #f3c47a;
+  outline-offset: 4px;
+}
+
+.cine-poster-title {
+  position: absolute;
+  inset: auto 12% 16%;
+  color: #f7d99b;
+  font: 600 clamp(.8rem, 1.4vw, 1.05rem)/1.25 var(--font-brand, Georgia, serif);
+  text-align: center;
+  text-wrap: balance;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-banner *, .stream-card, .stream-card * {
+    transition: none !important;
+    animation: none !important;
+  }
 }
 
 .hero-content {

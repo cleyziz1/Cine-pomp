@@ -40,9 +40,14 @@ for (const f of requiredFiles) {
 const vercelEnv = process.env.VERCEL_ENV || process.env.NODE_ENV || 'development';
 // Alinha backendOrigin com o destino real configurado no rewrite de vercel.json,
 // permitindo sobrescrever explicitamente via CLOUDFLARE_BACKEND_URL quando um Worker staging estiver ativo.
-const backendUrl = (
-  process.env.CLOUDFLARE_BACKEND_URL || 'https://cine-pomp.cz-santosf.workers.dev'
-).replace(/\/+$/, '');
+const productionBackend = 'https://cine-pomp.cz-santosf.workers.dev';
+const backendUrl = (vercelEnv === 'preview'
+  ? process.env.CINE_ISOLATED_PREVIEW_WORKER || ''
+  : process.env.CLOUDFLARE_BACKEND_URL || productionBackend).replace(/\/+$/, '');
+if (vercelEnv === 'preview' && backendUrl &&
+    (backendUrl === productionBackend || !/^https:\/\/[a-z0-9-]+\.cz-santosf\.workers\.dev$/.test(backendUrl))) {
+  throw new Error('Worker de preview inválido. Configure uma origem isolada.');
+}
 
 const releaseSha = /^[a-f0-9]{40}$/.test(process.env.VERCEL_GIT_COMMIT_SHA || '')
   ? process.env.VERCEL_GIT_COMMIT_SHA : null;
