@@ -44,3 +44,20 @@ O front-end em `public/app.js` já implementa detecção de feature para os endp
 6. **Fase 3 — Upload Retomável Direto ao Drive e Substituição de Arquivo (`POST /api/admin/drive/uploads/session` e `POST /api/admin/drive/uploads/complete`)**:
    - `POST /api/admin/drive/uploads/session` com `{ fileName, mimeType, sizeBytes, title, year, category, replaceMovieId?: string, trashOldFile?: boolean }` → retorna `{ sessionId, uploadUrl, chunkSizeBytes }`.
    - `POST /api/admin/drive/uploads/complete` com `{ sessionId, driveFileId?, replaceMovieId?, trashOldFile? }` → atualiza catálogo (mantendo título e capa na substituição e enviando o arquivo antigo para a lixeira) e retorna `{ success: true, movie, oldFileAction: "trashed" }`.
+
+---
+
+## 6. Contrato de Capas, Nota Honesta e Painel "Capas e identificação" (Detecção de Feature)
+
+O front-end (`public/poster-renderer.js` e `public/app.js`) já consome os campos abaixo com degradação graciosa caso ainda não publicados no servidor:
+
+1. **Catálogo público (`GET /api/drive/catalog` e `GET /drive_catalog.json`)**:
+   - Enviar `rating: null` (em vez de `"8.0"`) para fichas sem nota confirmada no TMDB ou manual.
+   - Enviar `posterLocal` (quando houver derivado/JPEG local verificado), `poster` (TMDB/manual), `backdrop`, `posterSizes` / `posterSrcSet` opcional, `posterStatus` (`"verified" | "pending" | "review" | "missing"`), `metadataStatus` (`"verified" | "pending" | "review" | "unknown"`) e `posterLocked: boolean`.
+   - Retornar `404` explícito (e não `200 text/html` da SPA) para `/media_cache/*` e `/posters/*` ausentes no Worker.
+2. **Painel Admin `"Capas e identificação"` (`GET /api/admin/covers/status`)**:
+   - Resposta esperada:
+     `{ summary: { verified, pending, review, missing, locked, total }, activeJob?: { status, processed, total, results?: [{ id, title, status, reason }] }, items: [{ id, driveFileId, title, year, poster, posterLocal, backdrop, posterStatus: "verified" | "pending" | "review" | "missing", posterOrigin: "tmdb" | "drive" | "manual" | "none", reasonPtBr: string, posterLocked: boolean, candidates?: [{ tmdbId, title, year, poster, backdrop, overview, rating, confidence }] }] }`.
+   - Enquanto `GET /api/admin/covers/status` retornar `404`, o front combina automaticamente `GET /api/admin/movie-identification/summary` com `GET /api/admin/movies-health` e o estado real de carregamento das miniaturas.
+3. **Auditoria honesta (`GET /api/admin/movies-health`)**:
+   - Incluir `metadataStatus`, `posterStatus`, `audioStatus` e `thumbnailsStatus` (`"verified" | "pending" | "review" | "missing" | "unknown"`), nunca retornando `"OK"`/`"Pronto"` sem evidência verificada.

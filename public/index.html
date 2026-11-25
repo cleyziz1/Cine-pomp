@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800&family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/design-tokens.css?v=6.1.0" />
-  <link rel="stylesheet" href="/style.css?v=6.8.0" />
+  <link rel="stylesheet" href="/style.css?v=6.9.0" />
   <link rel="stylesheet" href="/theme-redesign.css?v=6.7.0" />
   <link rel="stylesheet" href="/watch-together.css?v=6.6.0" />
   <link rel="stylesheet" href="/portal.css?v=6.1.0" />
@@ -417,24 +417,26 @@
         <div id="movieIdentificationSection" style="margin-top: 1rem; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 0.85rem;">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.55rem; flex-wrap:wrap;">
             <div>
-              <h4 style="color:#fff; margin:0;">Identificação de Filmes (<span id="movieIdentSummaryBadge">carregando...</span>)</h4>
+              <h4 style="color:#fff; margin:0;">Capas e identificação (<span id="movieIdentSummaryBadge">carregando...</span>)</h4>
               <div id="movieIdentLastSyncText" style="font-size:0.72rem; color:var(--text-muted); margin-top:2px;">Última sincronização: -</div>
             </div>
             <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
-              <button type="button" id="runBatchIdentifyBtn" class="btn-gold btn-sm">Atualizar capas de todos os filmes</button>
-              <button type="button" id="refreshMovieIdentBtn" class="btn-secondary btn-sm">Atualizar</button>
+              <button type="button" id="runBatchIdentifyBtn" class="btn-gold btn-sm">✨ Corrigir todas as capas</button>
+              <button type="button" id="refreshMovieIdentBtn" class="btn-secondary btn-sm">↻ Atualizar</button>
             </div>
           </div>
-          <div id="batchIdentifyProgress" class="hidden" style="margin-bottom:0.6rem; padding:0.55rem 0.75rem; border-radius:8px; background:rgba(59,130,246,0.14); border:1px solid rgba(59,130,246,0.35); font-size:0.76rem; color:#bfdbfe;"></div>
+          <div id="batchIdentifyProgress" class="hidden" style="margin-bottom:0.5rem; padding:0.55rem 0.75rem; border-radius:8px; background:rgba(59,130,246,0.14); border:1px solid rgba(59,130,246,0.35); font-size:0.76rem; color:#bfdbfe;"></div>
+          <div id="batchIdentifyItemResults" class="admin-bulk-results hidden"></div>
           <div id="movieIdentKpis" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:0.45rem; margin-bottom:0.65rem; font-size:0.74rem;"></div>
           <div id="movieIdentFilterBar" style="display:flex; gap:0.35rem; flex-wrap:wrap; margin-bottom:0.55rem;">
             <button type="button" class="btn-secondary btn-sm ident-filter-btn active" data-ident-filter="all">Todos</button>
-            <button type="button" class="btn-secondary btn-sm ident-filter-btn" data-ident-filter="ambiguous">Duvidosos</button>
-            <button type="button" class="btn-secondary btn-sm ident-filter-btn" data-ident-filter="missing">Sem capa</button>
-            <button type="button" class="btn-secondary btn-sm ident-filter-btn" data-ident-filter="error">Com erros</button>
-            <button type="button" class="btn-secondary btn-sm ident-filter-btn" data-ident-filter="locked">Travados</button>
+            <button type="button" class="btn-secondary btn-sm ident-filter-btn" data-ident-filter="verified">✔ Capas OK</button>
+            <button type="button" class="btn-secondary btn-sm ident-filter-btn" data-ident-filter="pending">⏳ Pendentes</button>
+            <button type="button" class="btn-secondary btn-sm ident-filter-btn" data-ident-filter="review">⚠ Para revisar</button>
+            <button type="button" class="btn-secondary btn-sm ident-filter-btn" data-ident-filter="missing">✖ Sem capa</button>
+            <button type="button" class="btn-secondary btn-sm ident-filter-btn" data-ident-filter="locked">🔒 Travadas</button>
           </div>
-          <div id="movieIdentList" class="stremio-addons-list" style="max-height: 260px;"></div>
+          <div id="movieIdentList" class="stremio-addons-list" style="max-height: 360px;"></div>
           <details style="margin-top:0.55rem;">
             <summary style="cursor:pointer; font-size:0.76rem; color:var(--text-muted);">Histórico de processamento</summary>
             <div id="identificationHistoryList" class="stremio-addons-list" style="max-height: 150px; margin-top:0.4rem;"></div>
@@ -529,11 +531,19 @@
           <button type="submit" class="btn-blue-pill btn-sm">🔍 Buscar</button>
         </form>
         <div id="tmdbPickerResults" class="stremio-addons-list" style="max-height: 260px;"></div>
-        <div style="margin-top:0.85rem; padding-top:0.75rem; border-top:1px solid rgba(255,255,255,0.08);">
-          <div style="font-size:0.78rem; color:#e2e8f0; margin-bottom:0.4rem;">Ou definir URL de capa manualmente (fica travada contra sobrescrita automática):</div>
-          <div style="display:flex; gap:0.45rem;">
-            <input type="url" id="tmdbManualPosterInput" class="detail-input" style="flex:1;" placeholder="https://..." />
-            <button type="button" id="saveManualPosterBtn" class="btn-gold btn-sm">💾 Salvar Capa Manual</button>
+        <div style="margin-top:0.85rem; padding-top:0.75rem; border-top:1px solid rgba(255,255,255,0.08); display:flex; flex-direction:column; gap:0.55rem;">
+          <div style="font-size:0.78rem; color:#e2e8f0; font-weight:600;">Capa manual (enviar imagem, colar URL ou escolher cena acima — fica travada contra sobrescrita automática):</div>
+          <div style="display:flex; gap:0.45rem; flex-wrap:wrap; align-items:center;">
+            <input type="file" id="tmdbManualCoverUploadInput" accept="image/jpeg,image/png,image/webp" class="detail-input" style="flex:1; min-width:190px; font-size:0.74rem;" aria-label="Enviar arquivo de capa manual" />
+            <input type="url" id="tmdbManualPosterInput" class="detail-input" style="flex:1; min-width:190px;" placeholder="https://... (ou envie imagem ao lado)" />
+            <button type="button" id="saveManualPosterBtn" class="btn-gold btn-sm">🔒 Salvar Capa Manual</button>
+          </div>
+          <div class="admin-cover-preview-row">
+            <img id="tmdbManualPreviewImg" src="/assets/poster-placeholder.svg" alt="Pré-visualização da capa manual" class="admin-cover-preview-thumb" width="44" height="66" />
+            <div style="min-width:0;">
+              <div style="font-size:0.72rem; color:#cbd5e1; font-weight:600;">Pré-visualização da capa manual</div>
+              <div id="tmdbManualValidationMsg" class="admin-cover-validation">JPG, PNG ou WebP até 5 MB, ou URL HTTPS válida.</div>
+            </div>
           </div>
         </div>
       </div>
@@ -548,7 +558,7 @@
         <div class="detail-backdrop-gradient">
           <div class="detail-badges">
             <span id="detailCategoryBadge" class="badge-tag">GOOGLE DRIVE HD</span>
-            <span id="detailRatingBadge" class="badge-rating">⭐ 8.5</span>
+            <span id="detailRatingBadge" class="badge-rating hidden"></span>
             <span id="detailYearBadge" class="badge-meta">2026</span>
           </div>
           <h2 id="detailTitle" class="detail-title">Título do Filme</h2>
@@ -738,7 +748,7 @@
       <div class="hero-content">
         <div class="hero-badges">
           <span class="hero-top-badge">EM DESTAQUE</span>
-          <span id="heroRating" class="hero-rating">★ 8.5</span>
+          <span id="heroRating" class="hero-rating hidden"></span>
           <span id="heroYear" class="hero-year">2026</span>
         </div>
         <h1 id="heroTitle" class="hero-title">Pompeia</h1>
@@ -1409,13 +1419,19 @@
     </div>
   </section>
 
-  <footer class="tmdb-attribution-footer" aria-label="Atribuição de dados de filmes">
+  <footer id="tmdbAttributionFooter" class="tmdb-attribution-footer" aria-label="Atribuição de dados de filmes">
     <span>🎬 Cine Pompeia — Cinema Virtual Privado</span>
-    <span>Este produto utiliza a API do <strong>TMDB</strong> para metadados e capas de filmes, mas não é endossado nem certificado pelo TMDB.</span>
+    <span class="tmdb-attribution-brand">
+      <svg class="tmdb-logo-mark" width="46" height="18" viewBox="0 0 92 36" role="img" aria-label="Logotipo TMDB">
+        <rect width="92" height="36" rx="6" fill="#0d253f" />
+        <text x="46" y="24" text-anchor="middle" fill="#01b4e4" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="800" letter-spacing="1.5">TMDB</text>
+      </svg>
+      <span>Este produto utiliza a API do <strong>TMDB</strong>, mas não é endossado nem certificado pelo TMDB.</span>
+    </span>
   </footer>
 
-  <script defer src="/poster-renderer.js?v=6.7.0"></script>
+  <script defer src="/poster-renderer.js?v=6.9.0"></script>
   <script defer src="/watch-together.js?v=6.6.0"></script>
-  <script defer src="/app.js?v=6.8.0"></script>
+  <script defer src="/app.js?v=6.9.0"></script>
 </body>
 </html>

@@ -250,7 +250,7 @@
       id: 'drive_17CjmCYWUpjB8XlwobdKI7fCTE8Va-wpq',
       title: 'Harry Potter e o Prisioneiro de Azkaban',
       year: '2004',
-      rating: '8.0',
+      rating: '7.9',
       category: 'Ficção & Fantasia',
       featured: true,
       driveFileId: '17CjmCYWUpjB8XlwobdKI7fCTE8Va-wpq',
@@ -1923,11 +1923,7 @@
     } else if (event === 'seat_reaction') {
       spawnFloatingReaction(data);
     } else if (event === 'catalog_synced') {
-      if (Array.isArray(data.movies)) {
-        allDriveMovies = data.movies;
-        saveLocalMoviesBackup(allDriveMovies);
-        renderCatalogFromMoviesList(allDriveMovies, currentCategory, '');
-      }
+      applyCatalogSyncedPayload(data);
     }
   }
 
@@ -2285,10 +2281,10 @@
       currentHeroMovie = hero;
       const bgUrl = hero.backdrop || hero.poster;
       heroBanner.style.backgroundImage = `url('${bgUrl}')`;
-      const hasValidHeroRating = hero.rating && !Number.isNaN(Number(hero.rating)) && Number(hero.rating) > 0;
+      const honestHeroRating = getHonestMovieRating(hero);
       if (heroRating) {
-        heroRating.textContent = hasValidHeroRating ? `⭐ ${hero.rating}` : '';
-        heroRating.classList.toggle('hidden', !hasValidHeroRating);
+        heroRating.textContent = honestHeroRating ? `⭐ ${honestHeroRating}` : '';
+        heroRating.classList.toggle('hidden', !honestHeroRating);
       }
       heroYear.textContent = hero.year || 'HD';
       heroTitle.textContent = hero.title;
@@ -2342,6 +2338,104 @@
   }
 
   removedTombstones = loadStoredTombstones();
+
+  function getHonestMovieRating(movie) {
+    if (!movie || movie.rating === null || movie.rating === undefined || typeof movie.rating === 'boolean') {
+      return null;
+    }
+    const str = String(movie.rating).trim();
+    if (!str) return null;
+    const num = Number(str);
+    if (!Number.isFinite(num) || num <= 0 || num > 10) return null;
+    const pSrc = String(movie.posterSource || '').toLowerCase();
+    const mSrc = String(movie.metadataSource || '').toLowerCase();
+    const isUnverified =
+      pSrc.includes('itunes') ||
+      mSrc.includes('itunes') ||
+      (!movie.tmdbId &&
+        !movie.manualOverride &&
+        (movie.identificationStatus === 'pending' ||
+          mSrc === 'pending_review' ||
+          pSrc === 'ffmpeg_frame_fallback' ||
+          movie.metadataStatus === 'pending' ||
+          movie.metadataStatus === 'unknown'));
+    if (isUnverified && Math.abs(num - 8) < 0.001) {
+      return null;
+    }
+    return str;
+  }
+
+  function applySingleMovieLiveUpdate(updatedMovie) {
+    if (!updatedMovie || !updatedMovie.id) return;
+    const brokenSet = window.__cpBrokenPosterMovieIds;
+    if (brokenSet && typeof brokenSet.delete === 'function') {
+      brokenSet.delete(updatedMovie.id);
+    }
+    const idx = allDriveMovies.findIndex((m) => m.id === updatedMovie.id);
+    if (idx >= 0) {
+      const prev = allDriveMovies[idx];
+      const catChanged = String(prev.category || '') !== String(updatedMovie.category || '');
+      const activeQuery = globalSearchInput ? globalSearchInput.value.trim() : '';
+      allDriveMovies[idx] = { ...prev, ...updatedMovie };
+      const searchAffected = Boolean(
+        activeQuery &&
+          (String(prev.title || '') !== String(allDriveMovies[idx].title || '') ||
+            String(prev.year || '') !== String(allDriveMovies[idx].year || ''))
+      );
+      saveLocalMoviesBackup(allDriveMovies);
+      if (catChanged || searchAffected) {
+        renderCatalogFromMoviesList(allDriveMovies, currentCategory, activeQuery);
+      } else {
+        updateMovieCardInCatalogDomInPlace(allDriveMovies[idx], prev);
+        if (currentHeroMovie && currentHeroMovie.id === updatedMovie.id) {
+          currentHeroMovie = null;
+          syncHeroBannerWithActiveCatalog();
+        }
+        renderManagerMoviesList(allDriveMovies);
+      }
+    } else {
+      allDriveMovies.unshift(updatedMovie);
+      saveLocalMoviesBackup(allDriveMovies);
+      renderCatalogFromMoviesList(allDriveMovies, currentCategory, globalSearchInput ? globalSearchInput.value.trim() : '');
+    }
+  }
+
+  function applyCatalogSyncedPayload(data) {
+    if (!data || typeof data !== 'object') return;
+    if (data.movie && data.movie.id && !Array.isArray(data.movies)) {
+      applySingleMovieLiveUpdate(data.movie);
+      return;
+    }
+    if (!Array.isArray(data.movies)) return;
+    const incoming = data.movies.filter((m) => m && m.id && m.id !== 'demo_1' && m.id !== 'demo_2');
+    const prevById = new Map(allDriveMovies.map((m) => [m.id, m]));
+    const sameOrderAndCategories =
+      incoming.length === allDriveMovies.length &&
+      incoming.every((m, idx) => {
+        const prev = allDriveMovies[idx];
+        return prev && prev.id === m.id && String(prev.category || '') === String(m.category || '');
+      });
+
+    allDriveMovies = incoming;
+    saveLocalMoviesBackup(allDriveMovies);
+
+    if (sameOrderAndCategories && streamingRowsContainer && streamingRowsContainer.querySelectorAll('.stream-card').length > 0) {
+      for (const m of allDriveMovies) {
+        updateMovieCardInCatalogDomInPlace(m, prevById.get(m.id));
+      }
+      if (currentHeroMovie) {
+        const updatedHero = allDriveMovies.find((x) => x.id === currentHeroMovie.id);
+        if (updatedHero) {
+          currentHeroMovie = null;
+          syncHeroBannerWithActiveCatalog();
+        }
+      }
+      renderManagerMoviesList(allDriveMovies);
+      return;
+    }
+
+    renderCatalogFromMoviesList(allDriveMovies, currentCategory, globalSearchInput ? globalSearchInput.value.trim() : '');
+  }
 
   function isMovieTombstonedLocally(movieId, driveFileId) {
     return removedTombstones.some(
@@ -2601,16 +2695,13 @@
 
   function createPosterCardHtml(item, isPriority = false) {
     const fileId = item.driveFileId || extractDriveFileId(item.rawUrl || item.streamUrl || '') || '';
-    const frameFallback =
-      item.posterFallbackUrl ||
-      (fileId ? `/media_cache/${encodeURIComponent(fileId)}/poster_fallback.jpg` : '');
     const posterHtml =
       typeof window.renderPoster === 'function'
-        ? window.renderPoster({ ...item, posterFallbackUrl: frameFallback }, { title: item.title, priority: Boolean(isPriority) })
-        : `<img src="${escapeHtml(item.poster || '/assets/poster-placeholder.svg')}" alt="${escapeHtml(item.title)}" loading="${isPriority ? 'eager' : 'lazy'}" decoding="async" />`;
-    const hasValidRating = item.rating && !Number.isNaN(Number(item.rating)) && Number(item.rating) > 0;
-    const ratingBadgeHtml = hasValidRating
-      ? `<span class="stream-card-rating">⭐ ${escapeHtml(String(item.rating))}</span>`
+        ? window.renderPoster(item, { title: item.title, year: item.year, priority: Boolean(isPriority) })
+        : `<img src="${escapeHtml(item.posterLocal || item.poster || '/assets/poster-placeholder.svg')}" alt="${escapeHtml(item.title)}" ${isPriority ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async" />`;
+    const honestRating = getHonestMovieRating(item);
+    const ratingBadgeHtml = honestRating
+      ? `<span class="stream-card-rating">⭐ ${escapeHtml(honestRating)}</span>`
       : '';
     return `
       <article class="stream-card" data-id="${escapeHtml(item.id)}" data-file-id="${escapeHtml(fileId)}" tabindex="0" role="button" aria-label="${escapeHtml(item.title)} (${escapeHtml(item.year || 'HD')})">
@@ -2647,14 +2738,10 @@
         cardPreviewIntersectionObserver.observe(card);
       }
       const posterImg = card.querySelector('img.poster-img');
-      if (posterImg) {
-        posterImg.addEventListener('load', () => {
+      if (posterImg && posterImg.complete) {
+        if (posterImg.naturalWidth > 0) {
           if (typeof window.handlePosterLoad === 'function') window.handlePosterLoad(posterImg);
-        });
-        posterImg.addEventListener('error', () => {
-          if (typeof window.handlePosterFallback === 'function') window.handlePosterFallback(posterImg);
-        });
-        if (posterImg.complete && posterImg.naturalWidth === 0) {
+        } else {
           if (typeof window.handlePosterFallback === 'function') window.handlePosterFallback(posterImg);
         }
       }
@@ -2742,7 +2829,7 @@
     streamingRowsContainer.innerHTML = rows
       .filter((r) => Array.isArray(r.items) && r.items.length > 0)
       .map((row, rowIdx) => {
-        const cardsHtml = row.items.map((item, itemIdx) => createPosterCardHtml(item, rowIdx === 0 && itemIdx < 8)).join('');
+        const cardsHtml = row.items.map((item, itemIdx) => createPosterCardHtml(item, rowIdx === 0 && itemIdx < 6)).join('');
 
         return `
           <div class="catalog-row">
@@ -2975,33 +3062,104 @@
       if (typeof renderManagerMoviesList === 'function') {
         renderManagerMoviesList(allDriveMovies);
       }
+      if (typeof renderMovieIdentList === 'function' && currentIdentSummary) {
+        renderMovieIdentList();
+      }
       adminMoviesHealthList.innerHTML = list
         .map((m) => {
-          const aItem = auditByFileId.get(m.driveFileId);
-          const statusLabel = (aItem && aItem.overallStatus) || m.overallStatus;
-          const seekAudioLabel = (aItem && aItem.seekAudioStatus) || 'OK';
+          const aItem = auditByFileId.get(m.driveFileId) || null;
+          const catMovie = allDriveMovies.find((cm) => cm.id === m.id || (m.driveFileId && cm.driveFileId === m.driveFileId)) || m;
+          const coverDiag = evaluateMovieCoverDiagnosis(catMovie, { health: m, audit: aItem });
+
+          const rawMetaSt = String(m.metadataStatus || (aItem && aItem.metadataStatus) || '').toLowerCase();
+          let metaBadge = { cls: 'unknown', text: 'Metadados: Desconhecido' };
+          if (rawMetaSt === 'verified' || rawMetaSt === 'ok' || Boolean(catMovie.tmdbId || catMovie.manualOverride)) {
+            metaBadge = { cls: 'ok', text: 'Metadados: ✔ Verificados' };
+          } else if (rawMetaSt === 'review' || rawMetaSt === 'ambiguous' || catMovie.identificationStatus === 'ambiguous') {
+            metaBadge = { cls: 'warn', text: 'Metadados: ⚠ Revisar' };
+          } else if (rawMetaSt === 'pending' || catMovie.identificationStatus === 'pending') {
+            metaBadge = { cls: 'info', text: 'Metadados: ⏳ Pendente' };
+          }
+
+          let coverStageBadge = { cls: 'unknown', text: 'Capa: Desconhecido' };
+          if (coverDiag.state === 'verified') coverStageBadge = { cls: 'ok', text: 'Capa: ✔ Verificada' };
+          else if (coverDiag.state === 'pending') coverStageBadge = { cls: 'info', text: 'Capa: ⏳ Pendente' };
+          else if (coverDiag.state === 'review') coverStageBadge = { cls: 'warn', text: 'Capa: ⚠ Revisar' };
+          else if (coverDiag.state === 'missing') coverStageBadge = { cls: 'danger', text: 'Capa: ✖ Sem capa' };
+
+          const rawAudioSt = String(m.audioStatus || (aItem && aItem.audioStatus) || '').trim();
+          const codecsProbed = Boolean(m.stages && m.stages.codecs === true);
+          let audioStageBadge = { cls: 'unknown', text: 'Áudio: Desconhecido' };
+          if (rawAudioSt) {
+            const lowerAud = rawAudioSt.toLowerCase();
+            if (lowerAud.includes('erro') || lowerAud.includes('incompat') || lowerAud.includes('failed')) {
+              audioStageBadge = { cls: 'danger', text: `Áudio: ✖ ${rawAudioSt}` };
+            } else if (lowerAud.includes('aten') || lowerAud.includes('warn') || lowerAud.includes('pendent')) {
+              audioStageBadge = { cls: 'warn', text: `Áudio: ⚠ ${rawAudioSt}` };
+            } else if (lowerAud.includes('desconhecid') || lowerAud.includes('unknown') || lowerAud.includes('aguard')) {
+              audioStageBadge = { cls: 'unknown', text: 'Áudio: Desconhecido' };
+            } else if (codecsProbed || Boolean(aItem && aItem.probed)) {
+              audioStageBadge = { cls: 'ok', text: `Áudio: ✔ ${rawAudioSt}` };
+            }
+          } else if (codecsProbed) {
+            audioStageBadge =
+              m.compatibleVersionAvailable === false
+                ? { cls: 'danger', text: 'Áudio: ✖ Sem versão compatível' }
+                : { cls: 'ok', text: `Áudio: ✔ ${m.audioCodec || 'Verificado'}` };
+          }
+
+          const rawThumbSt = String(m.thumbnailsStatus || (aItem && aItem.previewStatus) || '').toLowerCase();
+          let thumbStageBadge = { cls: 'unknown', text: 'Miniaturas: Desconhecido' };
+          if (rawThumbSt === 'verified' || rawThumbSt === 'ok' || Boolean(m.stages && m.stages.thumbnails === true) || m.thumbnailsGenerated === true) {
+            thumbStageBadge = { cls: 'ok', text: 'Miniaturas: ✔ Geradas' };
+          } else if (rawThumbSt === 'pending' || rawThumbSt === 'pendente') {
+            thumbStageBadge = { cls: 'info', text: 'Miniaturas: ⏳ Pendente' };
+          } else if (rawThumbSt === 'missing' || rawThumbSt === 'ausente') {
+            thumbStageBadge = { cls: 'warn', text: 'Miniaturas: ✖ Ausentes' };
+          }
+
+          const allStagesVerified =
+            metaBadge.cls === 'ok' &&
+            coverStageBadge.cls === 'ok' &&
+            audioStageBadge.cls === 'ok' &&
+            thumbStageBadge.cls === 'ok';
+          const hasAnyDanger =
+            coverStageBadge.cls === 'danger' || audioStageBadge.cls === 'danger' || Boolean(aItem && aItem.seekAudioFailure);
+          const hasAnyWarn =
+            metaBadge.cls === 'warn' || coverStageBadge.cls === 'warn' || audioStageBadge.cls === 'warn';
+
+          let overallHonestLabel = 'Verificação parcial / Desconhecido';
+          let badgeColor = '#94a3b8';
+          if (hasAnyDanger) {
+            overallHonestLabel = 'Requer correção';
+            badgeColor = '#f87171';
+          } else if (hasAnyWarn) {
+            overallHonestLabel = 'Atenção / Revisar';
+            badgeColor = '#fbbf24';
+          } else if (allStagesVerified) {
+            overallHonestLabel = '✔ Verificado';
+            badgeColor = '#4ade80';
+          }
+
+          const seekAudioRaw = aItem && aItem.seekAudioStatus ? String(aItem.seekAudioStatus) : 'Desconhecido';
+          const durationRaw = aItem && aItem.durationStatus ? String(aItem.durationStatus) : 'Desconhecido';
           const hasSeekFail = Boolean(aItem && aItem.seekAudioFailure);
-          const badgeColor =
-            statusLabel === 'Aprovado' || statusLabel === 'Pronto'
-              ? '#4ade80'
-              : statusLabel === 'Erro crítico' || statusLabel === 'Erro'
-              ? '#f87171'
-              : statusLabel === 'Correção disponível'
-              ? '#60a5fa'
-              : '#fbbf24';
           return `
-            <div class="addon-row-item" style="flex-direction:column; align-items:stretch; gap:4px;">
+            <div class="addon-row-item" data-audit-movie-id="${escapeHtml(m.id)}" style="flex-direction:column; align-items:stretch; gap:5px;">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-                <strong style="font-size:0.8rem;">${escapeHtml(m.title)} (${escapeHtml(m.year || 'HD')})</strong>
-                <span style="font-size:0.72rem; font-weight:700; color:${badgeColor};">${escapeHtml(statusLabel)}</span>
+                <strong style="font-size:0.8rem;">${escapeHtml(m.title)} (${escapeHtml(m.year || 'Sem ano')})</strong>
+                <span style="font-size:0.72rem; font-weight:700; color:${badgeColor};">${escapeHtml(overallHonestLabel)}</span>
+              </div>
+              <div class="audit-stage-badges">
+                <span class="admin-badge ${metaBadge.cls}" data-stage="metadata">${escapeHtml(metaBadge.text)}</span>
+                <span class="admin-badge ${coverStageBadge.cls}" data-stage="poster">${escapeHtml(coverStageBadge.text)}</span>
+                <span class="admin-badge ${audioStageBadge.cls}" data-stage="audio">${escapeHtml(audioStageBadge.text)}</span>
+                <span class="admin-badge ${thumbStageBadge.cls}" data-stage="thumbnails">${escapeHtml(thumbStageBadge.text)}</span>
               </div>
               <div style="font-size:0.7rem; color:var(--text-muted); display:flex; flex-wrap:wrap; gap:8px;">
-                <span>📦 ${escapeHtml((m.container || 'mp4').toUpperCase())} (${m.fileSizeMB || 0} MB)</span>
-                <span>🎞️ ${escapeHtml(m.videoCodec || 'H.264')}</span>
-                <span>🔊 ${escapeHtml((aItem && aItem.audioStatus) || `${m.audioCodec || 'AAC'} [${m.compatibleMode || 'native'}]`)}</span>
-                <span style="${hasSeekFail ? 'color:#fb923c;font-weight:700;' : ''}">⏩ Áudio pós-seek: ${escapeHtml(seekAudioLabel)}</span>
-                <span>⏱️ ${escapeHtml((aItem && aItem.durationStatus) || 'OK')}</span>
-                <span>🖼️ Preview: ${escapeHtml((aItem && aItem.previewStatus) || (m.thumbnailsGenerated ? 'OK' : 'Pendente'))}</span>
+                <span>📦 ${escapeHtml(m.container ? String(m.container).toUpperCase() : 'Desconhecido')}${m.fileSizeMB ? ` (${m.fileSizeMB} MB)` : ''}</span>
+                <span style="${hasSeekFail ? 'color:#fb923c;font-weight:700;' : ''}">⏩ Áudio pós-seek: ${escapeHtml(seekAudioRaw)}</span>
+                <span>⏱️ Duração: ${escapeHtml(durationRaw)}</span>
               </div>
             </div>
           `;
@@ -3027,6 +3185,7 @@
   const movieIdentSummaryBadge = document.getElementById('movieIdentSummaryBadge');
   const movieIdentLastSyncText = document.getElementById('movieIdentLastSyncText');
   const batchIdentifyProgress = document.getElementById('batchIdentifyProgress');
+  const batchIdentifyItemResults = document.getElementById('batchIdentifyItemResults');
   const movieIdentKpis = document.getElementById('movieIdentKpis');
   const movieIdentList = document.getElementById('movieIdentList');
   const identificationHistoryList = document.getElementById('identificationHistoryList');
@@ -3038,30 +3197,231 @@
   const tmdbPickerQueryInput = document.getElementById('tmdbPickerQueryInput');
   const tmdbPickerYearInput = document.getElementById('tmdbPickerYearInput');
   const tmdbPickerResults = document.getElementById('tmdbPickerResults');
+  const tmdbManualCoverUploadInput = document.getElementById('tmdbManualCoverUploadInput');
   const tmdbManualPosterInput = document.getElementById('tmdbManualPosterInput');
+  const tmdbManualPreviewImg = document.getElementById('tmdbManualPreviewImg');
+  const tmdbManualValidationMsg = document.getElementById('tmdbManualValidationMsg');
   const saveManualPosterBtn = document.getElementById('saveManualPosterBtn');
 
   let currentIdentSummary = null;
   let currentIdentFilter = 'all';
   let activePickerMovieId = null;
   let batchPollTimer = null;
+  let pendingModalManualDataUrl = '';
 
-  function formatIdentStatusBadge(status) {
-    if (status === 'auto_matched') return { label: 'Reconhecido', color: '#4ade80' };
-    if (status === 'manual_locked') return { label: 'Travado (Manual)', color: '#60a5fa' };
-    if (status === 'ambiguous') return { label: 'Duvidoso', color: '#fbbf24' };
-    if (status === 'error') return { label: 'Erro', color: '#f87171' };
-    return { label: 'Aguardando', color: '#94a3b8' };
+  function evaluateMovieCoverDiagnosis(movie = {}, healthRec = null) {
+    const brokenSet = window.__cpBrokenPosterMovieIds;
+    const loadedSet = window.__cpVerifiedLoadedMovieIds;
+    const isBrokenInDom = Boolean(brokenSet && movie.id && brokenSet.has(movie.id));
+    const isLoadedInDom = Boolean(loadedSet && movie.id && loadedSet.has(movie.id));
+    const srvPosterSt = String(movie.posterStatus || (healthRec && healthRec.health && healthRec.health.posterStatus) || '').toLowerCase();
+    const identSt = String(movie.identificationStatus || '').toLowerCase();
+    const pSource = String(movie.posterSource || movie.posterOrigin || '').toLowerCase();
+    const isLocked = Boolean(movie.posterLocked || movie.manualOverride || identSt === 'manual_locked');
+    const cands = Array.isArray(movie.candidates)
+      ? movie.candidates
+      : Array.isArray(movie.matchCandidates)
+      ? movie.matchCandidates
+      : [];
+
+    let originLabel = 'Não definida';
+    if (isLocked || pSource.includes('manual')) originLabel = 'Manual';
+    else if (pSource.includes('tmdb') || Boolean(movie.tmdbId)) originLabel = 'TMDB';
+    else if (pSource.includes('drive') || pSource.includes('ffmpeg') || pSource.includes('local') || movie.posterLocal) originLabel = 'Drive';
+
+    const hasCandidateUrl = typeof window.buildPosterChain === 'function' ? window.buildPosterChain(movie).length > 0 : Boolean(movie.posterLocal || movie.poster);
+    const isUnverifiedFallbackPath =
+      !isLoadedInDom &&
+      !movie.posterLocal &&
+      String(movie.poster || '').includes('/media_cache/') &&
+      String(movie.poster || '').includes('poster_fallback.jpg') &&
+      (pSource === 'ffmpeg_frame_fallback' || identSt === 'pending' || !movie.tmdbId);
+
+    let state = 'missing';
+    if (!isLocked && (srvPosterSt === 'review' || identSt === 'ambiguous' || (cands.length > 0 && !movie.tmdbId))) {
+      state = 'review';
+    } else if (srvPosterSt === 'missing' || identSt === 'error' || movie.missingCover === true) {
+      state = 'missing';
+    } else if (srvPosterSt === 'pending') {
+      state = 'pending';
+    } else if (isBrokenInDom) {
+      state = 'missing';
+    } else if (!hasCandidateUrl) {
+      state = identSt === 'pending' ? 'pending' : 'missing';
+    } else if (isUnverifiedFallbackPath || (identSt === 'pending' && !isLocked && !movie.tmdbId)) {
+      state = 'pending';
+    } else if (
+      srvPosterSt === 'verified' ||
+      srvPosterSt === 'ok' ||
+      isLocked ||
+      pSource.includes('tmdb') ||
+      Boolean(movie.tmdbId) ||
+      isLoadedInDom
+    ) {
+      state = 'verified';
+    }
+
+    let badgeText = '✖ sem capa';
+    let badgeCls = 'danger';
+    if (state === 'verified') {
+      badgeText = '✔ capa verificada';
+      badgeCls = 'ok';
+    } else if (state === 'pending') {
+      badgeText = '⏳ pendente';
+      badgeCls = 'info';
+    } else if (state === 'review') {
+      badgeText = '⚠ revisar';
+      badgeCls = 'warn';
+    }
+
+    let reasonPtBr = String(movie.reasonPtBr || movie.identificationError || '').trim();
+    if (!reasonPtBr) {
+      if (state === 'verified') {
+        reasonPtBr = isLocked
+          ? 'Capa definida manualmente e travada contra sobrescrita automática.'
+          : originLabel === 'TMDB'
+          ? 'Correspondência oficial do TMDB confirmada.'
+          : 'Miniatura local/Drive carregada e verificada.';
+      } else if (state === 'review') {
+        reasonPtBr =
+          cands.length > 0
+            ? `${cands.length} candidato(s) encontrado(s) — clique em um candidato abaixo para aplicar.`
+            : 'Correspondência duvidosa; revise manualmente o título.';
+      } else if (state === 'pending') {
+        reasonPtBr = 'Aguardando identificação automática ou escolha manual.';
+      } else {
+        reasonPtBr = isBrokenInDom
+          ? 'A URL da capa falhou ao carregar no navegador (exibindo placeholder com título).'
+          : 'Nenhuma capa válida encontrada para este filme.';
+      }
+    }
+
+    return {
+      state,
+      badgeText,
+      badgeCls,
+      originLabel,
+      reasonPtBr,
+      posterLocked: isLocked,
+      candidates: cands.slice(0, 5)
+    };
+  }
+
+  function buildUnifiedCoverItems() {
+    const summaryItems = Array.isArray(currentIdentSummary && currentIdentSummary.items) ? currentIdentSummary.items : [];
+    const byId = new Map();
+    for (const catMv of allDriveMovies) {
+      if (catMv && catMv.id) byId.set(catMv.id, { ...catMv });
+    }
+    for (const sItem of summaryItems) {
+      if (!sItem || !sItem.id) continue;
+      const prev = byId.get(sItem.id) || {};
+      byId.set(sItem.id, { ...prev, ...sItem, poster: sItem.poster || prev.poster, posterLocal: sItem.posterLocal || prev.posterLocal });
+    }
+    return Array.from(byId.values()).map((item) => {
+      const hRec = adminHealthByMovieId.get(item.id) || (item.driveFileId ? adminHealthByMovieId.get(`drive_${item.driveFileId}`) : null);
+      const diag = evaluateMovieCoverDiagnosis(item, hRec);
+      return { ...item, _coverDiag: diag };
+    });
+  }
+
+  function renderCoverSummaryKpis(enrichedItems) {
+    const counts = { verified: 0, pending: 0, review: 0, missing: 0, locked: 0 };
+    for (const it of enrichedItems) {
+      const st = it._coverDiag.state;
+      if (counts[st] !== undefined) counts[st] += 1;
+      if (it._coverDiag.posterLocked) counts.locked += 1;
+    }
+    if (movieIdentSummaryBadge) {
+      movieIdentSummaryBadge.textContent = `${counts.verified} OK • ${counts.pending} pendentes • ${counts.review} revisar • ${counts.missing} sem capa`;
+    }
+    if (movieIdentKpis) {
+      movieIdentKpis.innerHTML = `
+        <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
+          <div style="color:var(--text-muted);">✔ Capas OK</div>
+          <strong id="kpiCoversVerified" style="color:#4ade80;">${counts.verified}</strong>
+        </div>
+        <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
+          <div style="color:var(--text-muted);">⏳ Pendentes</div>
+          <strong id="kpiCoversPending" style="color:#93c5fd;">${counts.pending}</strong>
+        </div>
+        <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
+          <div style="color:var(--text-muted);">⚠ Para revisar</div>
+          <strong id="kpiCoversReview" style="color:#fbbf24;">${counts.review}</strong>
+        </div>
+        <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
+          <div style="color:var(--text-muted);">✖ Sem capa</div>
+          <strong id="kpiCoversMissing" style="color:${counts.missing > 0 ? '#f87171' : '#94a3b8'};">${counts.missing}</strong>
+        </div>
+      `;
+    }
+  }
+
+  async function applyCandidateSelectionForMovie(movieId, cand) {
+    if (!movieId || !cand) return false;
+    const payload = cand.posterOnly
+      ? {
+          poster: cand.poster,
+          posterSource: cand.posterSource || 'manual_custom',
+          metadataSource: cand.metadataSource || undefined,
+          manualOverride: true,
+          posterLocked: true
+        }
+      : { ...cand, manualOverride: true, posterLocked: true };
+    let res;
+    try {
+      res = await fetch(`/api/admin/movie-identification/select/${encodeURIComponent(movieId)}`, {
+        method: 'POST',
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(payload)
+      });
+    } catch (_) {
+      alert('Não foi possível falar com o servidor para salvar a capa.');
+      return false;
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) {
+      alert(translateAdminDriveError(res.status, data));
+      return false;
+    }
+    const existingMv = allDriveMovies.find((m) => m.id === movieId) || { id: movieId };
+    const updatedMovie = (data && data.movie) || {
+      ...existingMv,
+      title: cand.posterOnly ? existingMv.title : cand.title || existingMv.title,
+      year: cand.posterOnly ? existingMv.year : cand.year || existingMv.year,
+      poster: cand.poster || existingMv.poster,
+      backdrop: cand.posterOnly ? existingMv.backdrop : cand.backdrop || existingMv.backdrop,
+      overview: cand.posterOnly ? existingMv.overview : cand.overview || existingMv.overview,
+      rating: cand.posterOnly ? existingMv.rating : cand.rating !== undefined ? cand.rating : existingMv.rating,
+      tmdbId: cand.posterOnly ? existingMv.tmdbId : cand.tmdbId || cand.id || true,
+      posterSource: cand.posterSource || 'tmdb_manual_select',
+      metadataSource: cand.metadataSource || (cand.posterOnly ? existingMv.metadataSource : 'tmdb_manual_select'),
+      identificationStatus: 'manual_locked',
+      posterStatus: 'verified',
+      metadataStatus: 'verified',
+      manualOverride: true,
+      posterLocked: true
+    };
+    applySingleMovieLiveUpdate(updatedMovie);
+    if (isP2PHost) {
+      broadcastFromP2PHost('catalog_synced', { movies: allDriveMovies });
+    }
+    await loadMovieIdentificationSummary();
+    return true;
   }
 
   function renderMovieIdentList() {
-    if (!movieIdentList || !currentIdentSummary) return;
-    const all = Array.isArray(currentIdentSummary.items) ? currentIdentSummary.items : [];
-    const filtered = all.filter((m) => {
-      if (currentIdentFilter === 'ambiguous') return m.identificationStatus === 'ambiguous';
-      if (currentIdentFilter === 'missing') return m.missingCover;
-      if (currentIdentFilter === 'error') return m.identificationStatus === 'error';
-      if (currentIdentFilter === 'locked') return m.manualOverride || m.posterLocked;
+    if (!movieIdentList) return;
+    const enriched = buildUnifiedCoverItems();
+    renderCoverSummaryKpis(enriched);
+
+    const filtered = enriched.filter((m) => {
+      const d = m._coverDiag;
+      if (currentIdentFilter === 'verified') return d.state === 'verified';
+      if (currentIdentFilter === 'pending') return d.state === 'pending';
+      if (currentIdentFilter === 'review' || currentIdentFilter === 'ambiguous') return d.state === 'review';
+      if (currentIdentFilter === 'missing') return d.state === 'missing';
+      if (currentIdentFilter === 'locked') return d.posterLocked;
       return true;
     });
 
@@ -3072,88 +3432,162 @@
 
     movieIdentList.innerHTML = filtered
       .map((m) => {
-        const badge = formatIdentStatusBadge(m.identificationStatus);
-        const confPct = m.matchConfidence ? `${Math.round(m.matchConfidence * 100)}%` : '-';
-        const candsCount = Array.isArray(m.matchCandidates) ? m.matchCandidates.length : 0;
+        const d = m._coverDiag;
+        const thumbHtml =
+          typeof window.renderPoster === 'function'
+            ? `<div style="width:40px;flex-shrink:0;border-radius:5px;overflow:hidden;">${window.renderPoster(m, { title: m.title, compact: true })}</div>`
+            : '';
+        const lockPill = d.posterLocked ? '<span class="admin-badge info">🔒 Travada</span>' : '';
+        const inlineCandsHtml =
+          d.candidates.length > 0
+            ? `<div class="ident-candidates-strip" role="group" aria-label="Candidatos em 1 clique para ${escapeHtml(m.title)}">
+                ${d.candidates
+                  .map(
+                    (c, cIdx) => `
+                  <button type="button" class="ident-candidate-card inline-cand-pick-btn" data-movie-id="${escapeHtml(m.id)}" data-cand-idx="${cIdx}">
+                    ${c.poster ? `<img src="${escapeHtml(c.poster)}" alt="${escapeHtml(c.title || m.title)}" class="ident-candidate-thumb" loading="lazy" />` : ''}
+                    <div style="min-width:0;">
+                      <div style="font-size:0.75rem; font-weight:700; color:#fff;">${escapeHtml(c.title || 'Candidato')} ${c.year ? `(${escapeHtml(c.year)})` : ''}</div>
+                      <div class="ident-candidate-synopsis">${escapeHtml(c.overview || 'Clique para escolher esta capa.')}</div>
+                    </div>
+                  </button>`
+                  )
+                  .join('')}
+              </div>`
+            : '';
+
         return `
-          <div class="addon-row-item" style="flex-direction:column; align-items:stretch; gap:6px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-              <div>
-                <strong style="font-size:0.8rem; color:#fff;">${escapeHtml(m.title)} ${m.year ? `(${escapeHtml(m.year)})` : ''}</strong>
-                <div style="font-size:0.68rem; color:var(--text-muted);">${escapeHtml(m.fileName || m.id)}</div>
+          <div class="addon-row-item" data-ident-movie-id="${escapeHtml(m.id)}" style="flex-direction:column; align-items:stretch; gap:6px;">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
+              <div style="display:flex; gap:0.6rem; align-items:center; min-width:0;">
+                ${thumbHtml}
+                <div style="min-width:0;">
+                  <strong style="font-size:0.81rem; color:#fff;">${escapeHtml(m.title)} ${m.year ? `(${escapeHtml(m.year)})` : ''}</strong>
+                  <div style="font-size:0.7rem; color:var(--text-muted); margin-top:1px;">Origem: <strong style="color:#e2e8f0;">${escapeHtml(d.originLabel)}</strong> • Motivo: ${escapeHtml(d.reasonPtBr)}</div>
+                </div>
               </div>
-              <span style="font-size:0.72rem; font-weight:700; color:${badge.color};">${escapeHtml(badge.label)} • ${confPct}</span>
+              <div style="display:flex; gap:0.35rem; align-items:center; flex-wrap:wrap;">
+                <span class="admin-badge ${d.badgeCls}" data-cover-state="${escapeHtml(d.state)}">${escapeHtml(d.badgeText)}</span>
+                ${lockPill}
+              </div>
             </div>
-            ${m.identificationError ? `<div style="font-size:0.7rem; color:#fca5a5;">⚠️ ${escapeHtml(m.identificationError)}</div>` : ''}
             <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
-              <button type="button" class="btn-secondary btn-sm ident-action-btn" data-ident-action="identify" data-movie-id="${escapeHtml(m.id)}">🔍 Identificar</button>
-              <button type="button" class="btn-secondary btn-sm ident-action-btn" data-ident-action="picker" data-movie-id="${escapeHtml(m.id)}">🎯 Escolher (${candsCount})</button>
-              <button type="button" class="btn-secondary btn-sm ident-action-btn" data-ident-action="toggle-lock" data-movie-id="${escapeHtml(m.id)}">${m.posterLocked ? '🔓 Destravar' : '🔒 Travar Capa'}</button>
+              <button type="button" class="btn-secondary btn-sm ident-action-btn" data-ident-action="identify" data-movie-id="${escapeHtml(m.id)}">🔄 Reidentificar</button>
+              <button type="button" class="btn-secondary btn-sm ident-action-btn" data-ident-action="picker" data-movie-id="${escapeHtml(m.id)}">🖼 Capa manual / TMDB (${d.candidates.length})</button>
+              <button type="button" class="btn-secondary btn-sm ident-action-btn" data-ident-action="toggle-lock" data-movie-id="${escapeHtml(m.id)}">${d.posterLocked ? '🔓 Destravar' : '🔒 Travar Capa'}</button>
             </div>
+            ${inlineCandsHtml}
           </div>
         `;
       })
       .join('');
+
+    const byMovieId = new Map(filtered.map((x) => [x.id, x]));
+
+    movieIdentList.querySelectorAll('.inline-cand-pick-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const mid = btn.dataset.movieId;
+        const item = byMovieId.get(mid);
+        const cand = item && item._coverDiag && item._coverDiag.candidates[Number(btn.dataset.candIdx)];
+        if (!mid || !cand) return;
+        btn.disabled = true;
+        const ok = await applyCandidateSelectionForMovie(mid, cand);
+        if (!ok && btn.isConnected) btn.disabled = false;
+      });
+    });
 
     movieIdentList.querySelectorAll('.ident-action-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const action = btn.dataset.identAction;
         const movieId = btn.dataset.movieId;
         if (!movieId) return;
+        const item = byMovieId.get(movieId);
         if (action === 'identify') {
+          const origLabel = btn.textContent;
           btn.disabled = true;
-          btn.textContent = '⏳...';
+          btn.textContent = '⏳ Reidentificando...';
           try {
-            await fetch(`/api/admin/movie-identification/identify/${encodeURIComponent(movieId)}`, {
+            const res = await fetch(`/api/admin/movie-identification/identify/${encodeURIComponent(movieId)}`, {
               method: 'POST',
               headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
               body: JSON.stringify({ force: true })
             });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.error) {
+              alert(translateAdminDriveError(res.status, data));
+              return;
+            }
+            if (data && data.movie) {
+              applySingleMovieLiveUpdate(data.movie);
+            }
             await loadMovieIdentificationSummary();
-            await loadDriveStreamingCatalog(currentCategory, '');
           } finally {
             btn.disabled = false;
+            btn.textContent = origLabel;
           }
         } else if (action === 'picker') {
-          const item = (currentIdentSummary.items || []).find((x) => x.id === movieId);
           if (item) openTmdbPickerModal(item);
         } else if (action === 'toggle-lock') {
-          const item = (currentIdentSummary.items || []).find((x) => x.id === movieId);
           if (!item) return;
-          const payload = item.posterLocked
-            ? { unlockOnly: true }
-            : { poster: item.poster, title: item.title, manualOverride: true, posterLocked: true };
-          await fetch(`/api/admin/movie-identification/select/${encodeURIComponent(movieId)}`, {
+          const nextLocked = !item._coverDiag.posterLocked;
+          const payload = nextLocked
+            ? { poster: item.posterLocal || item.poster, title: item.title, manualOverride: true, posterLocked: true }
+            : { unlockOnly: true, posterLocked: false };
+          const res = await fetch(`/api/admin/movie-identification/select/${encodeURIComponent(movieId)}`, {
             method: 'POST',
             headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify(payload)
           });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data.error) {
+            alert(translateAdminDriveError(res.status, data));
+            return;
+          }
+          const updated = (data && data.movie) || { ...item, posterLocked: nextLocked, manualOverride: nextLocked };
+          applySingleMovieLiveUpdate(updated);
           await loadMovieIdentificationSummary();
         }
       });
     });
   }
 
+  function setModalManualPreview(srcUrl, msgText, kind = '') {
+    if (tmdbManualPreviewImg) {
+      tmdbManualPreviewImg.onerror = () => {
+        tmdbManualPreviewImg.onerror = null;
+        tmdbManualPreviewImg.src = '/assets/poster-placeholder.svg';
+      };
+      tmdbManualPreviewImg.src = srcUrl || '/assets/poster-placeholder.svg';
+    }
+    if (tmdbManualValidationMsg) {
+      tmdbManualValidationMsg.textContent = msgText || '';
+      tmdbManualValidationMsg.classList.remove('error', 'ok');
+      if (kind === 'error' || kind === 'ok') tmdbManualValidationMsg.classList.add(kind);
+    }
+  }
+
   function renderTmdbPickerCandidates(candidates, movieId) {
     if (!tmdbPickerResults) return;
     if (!Array.isArray(candidates) || candidates.length === 0) {
-      tmdbPickerResults.innerHTML = '<p style="font-size:0.78rem; color:var(--text-muted);">Nenhuma correspondência encontrada. Tente outro termo acima ou cole a URL da capa manualmente abaixo.</p>';
+      tmdbPickerResults.innerHTML = '<p style="font-size:0.78rem; color:var(--text-muted);">Nenhuma correspondência encontrada. Pesquise outro termo acima ou envie/cole uma capa manual abaixo.</p>';
       return;
     }
-    tmdbPickerResults.innerHTML = candidates
+    const topFive = candidates.slice(0, 5);
+    tmdbPickerResults.innerHTML = topFive
       .map((c, idx) => {
         const confPct = c.confidence ? `${Math.round(c.confidence * 100)}%` : '-';
+        const displayHeading = c.displayTitle || c.title || 'Candidato';
         return `
           <div class="addon-row-item" style="justify-content:space-between; align-items:center; gap:0.65rem;">
             <div style="display:flex; gap:0.6rem; align-items:center; min-width:0;">
-              ${c.poster ? `<img src="${escapeHtml(c.poster)}" alt="${escapeHtml(c.title)}" style="width:42px; height:63px; object-fit:cover; border-radius:6px; flex-shrink:0;" />` : ''}
+              ${c.poster ? `<img src="${escapeHtml(c.poster)}" alt="${escapeHtml(displayHeading)}" style="width:42px; height:63px; object-fit:cover; border-radius:6px; flex-shrink:0;" />` : ''}
               <div style="min-width:0;">
-                <strong style="font-size:0.82rem; color:#fff;">${escapeHtml(c.title)} ${c.year ? `(${escapeHtml(c.year)})` : ''}</strong>
+                <strong style="font-size:0.82rem; color:#fff;">${escapeHtml(displayHeading)} ${c.year ? `(${escapeHtml(c.year)})` : ''}</strong>
                 <div style="font-size:0.7rem; color:var(--text-muted);">${escapeHtml(c.originalTitle || '')} • Confiança: ${confPct}</div>
                 <div style="font-size:0.7rem; color:#cbd5e1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:340px;">${escapeHtml(c.overview || '')}</div>
               </div>
             </div>
-            <button type="button" class="btn-gold btn-sm pick-tmdb-cand-btn" data-cand-idx="${idx}">Selecionar</button>
+            <button type="button" class="btn-gold btn-sm pick-tmdb-cand-btn" data-cand-idx="${idx}">Escolher</button>
           </div>
         `;
       })
@@ -3161,29 +3595,28 @@
 
     tmdbPickerResults.querySelectorAll('.pick-tmdb-cand-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const cand = candidates[Number(btn.dataset.candIdx)];
+        const cand = topFive[Number(btn.dataset.candIdx)];
         if (!cand) return;
         if (pickerOpenedForEditForm) {
           pickerOpenedForEditForm = false;
           if (cand.poster) singleMoviePoster.value = cand.poster;
           if (cand.backdrop) singleMovieBackdrop.value = cand.backdrop;
           pendingUploadedCoverDataUrl = '';
-    pendingUploadedCoverBlob = null;
-          setCoverPreviewState(cand.poster || cand.backdrop || '/assets/poster-placeholder.svg', 'Capa do TMDB aplicada à pré-visualização. Clique em Salvar para gravar.', 'ok');
+          pendingUploadedCoverBlob = null;
+          setCoverPreviewState(cand.poster || cand.backdrop || '/assets/poster-placeholder.svg', 'Capa aplicada à pré-visualização. Clique em Salvar para gravar.', 'ok');
           if (tmdbPickerModal) tmdbPickerModal.classList.add('hidden');
           return;
         }
         if (!movieId) return;
         btn.disabled = true;
-        btn.textContent = 'Salvando...';
-        await fetch(`/api/admin/movie-identification/select/${encodeURIComponent(movieId)}`, {
-          method: 'POST',
-          headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ ...cand, manualOverride: true, posterLocked: true })
-        });
-        if (tmdbPickerModal) tmdbPickerModal.classList.add('hidden');
-        await loadMovieIdentificationSummary();
-        await loadDriveStreamingCatalog(currentCategory, '');
+        btn.textContent = 'Aplicando...';
+        const ok = await applyCandidateSelectionForMovie(movieId, cand);
+        if (ok) {
+          if (tmdbPickerModal) tmdbPickerModal.classList.add('hidden');
+        } else if (btn.isConnected) {
+          btn.disabled = false;
+          btn.textContent = 'Escolher';
+        }
       });
     });
   }
@@ -3192,25 +3625,43 @@
     if (!tmdbPickerModal) return;
     pickerOpenedForEditForm = Boolean(forEditForm);
     activePickerMovieId = (item && item.id) || '__form_picker__';
-    if (tmdbPickerTitle) tmdbPickerTitle.textContent = `Correspondência: ${(item && item.title) || 'Filme'}`;
+    pendingModalManualDataUrl = '';
+    if (tmdbManualCoverUploadInput) tmdbManualCoverUploadInput.value = '';
+    if (tmdbPickerTitle) tmdbPickerTitle.textContent = `Capas e correspondência: ${(item && item.title) || 'Filme'}`;
     if (tmdbPickerSubtitle) tmdbPickerSubtitle.textContent = (item && (item.fileName || item.year)) || '';
     if (tmdbPickerQueryInput) tmdbPickerQueryInput.value = (item && item.title) || '';
     if (tmdbPickerYearInput) tmdbPickerYearInput.value = (item && item.year) || '';
-    if (tmdbManualPosterInput) tmdbManualPosterInput.value = (item && item.poster) || '';
+    const currentPoster = (item && (item.posterLocal || item.poster)) || '';
+    if (tmdbManualPosterInput) tmdbManualPosterInput.value = currentPoster.startsWith('data:') ? '' : currentPoster;
+    setModalManualPreview(currentPoster || '/assets/poster-placeholder.svg', 'JPG, PNG ou WebP até 5 MB, ou URL HTTPS válida.');
+
     const sceneCands = [];
-    if (forEditForm && item && item.driveFileId) {
+    const hRec =
+      item &&
+      (adminHealthByMovieId.get(item.id) ||
+        (item.driveFileId ? adminHealthByMovieId.get(`drive_${item.driveFileId}`) : null));
+    const hasVerifiedScene = Boolean(
+      (item && item.scenePosterUrl) ||
+        (hRec && hRec.health && hRec.health.stages && hRec.health.stages.thumbnails === true) ||
+        (hRec && hRec.audit && hRec.audit.previewVerified === true)
+    );
+    if (item && item.driveFileId && hasVerifiedScene) {
+      const sceneUrl = item.scenePosterUrl || `/media_cache/${encodeURIComponent(item.driveFileId)}/poster_fallback.jpg`;
       sceneCands.push({
-        title: `${item.title || 'Cena'} — Quadro Extraído`,
+        displayTitle: `${item.title || 'Cena'} — Quadro Extraído`,
         year: item.year || '',
-        originalTitle: 'Cena real do arquivo',
-        poster: `/media_cache/${encodeURIComponent(item.driveFileId)}/poster_fallback.jpg`,
-        backdrop: item.backdrop || '',
-        overview: 'Miniatura gerada a partir do arquivo de vídeo.',
+        originalTitle: 'Cena verificada do arquivo',
+        poster: sceneUrl,
+        overview: 'Miniatura de cena verificada gerada a partir do arquivo de vídeo.',
+        posterSource: 'drive_scene_manual',
+        posterOnly: true,
         confidence: 1
       });
     }
-    const baseCands = Array.isArray(item && item.matchCandidates) ? item.matchCandidates : [];
-    renderTmdbPickerCandidates([...sceneCands, ...baseCands], activePickerMovieId);
+    const baseCands = Array.isArray(item && (item.candidates || item.matchCandidates))
+      ? item.candidates || item.matchCandidates
+      : [];
+    renderTmdbPickerCandidates([...baseCands, ...sceneCands], activePickerMovieId);
     tmdbPickerModal.classList.remove('hidden');
   }
 
@@ -3218,6 +3669,69 @@
     closeTmdbPickerBtn.addEventListener('click', () => {
       pickerOpenedForEditForm = false;
       tmdbPickerModal.classList.add('hidden');
+    });
+  }
+
+  if (tmdbManualPosterInput) {
+    tmdbManualPosterInput.addEventListener('input', () => {
+      const val = tmdbManualPosterInput.value.trim();
+      pendingModalManualDataUrl = '';
+      if (!val) {
+        setModalManualPreview('/assets/poster-placeholder.svg', 'Informe uma URL ou envie uma imagem.');
+        return;
+      }
+      if (!/^(https?:\/\/|\/|data:image\/)/i.test(val)) {
+        setModalManualPreview('/assets/poster-placeholder.svg', 'URL inválida. Use https://... ou caminho local /...', 'error');
+        return;
+      }
+      setModalManualPreview(val, 'Pré-visualização pronta para salvar e travar.', 'ok');
+    });
+  }
+
+  if (tmdbManualCoverUploadInput) {
+    tmdbManualCoverUploadInput.addEventListener('change', () => {
+      const file = tmdbManualCoverUploadInput.files && tmdbManualCoverUploadInput.files[0];
+      if (!file) return;
+      const allowed = ['image/jpeg', 'image/png', 'image/webp'];
+      if (!allowed.includes(file.type)) {
+        tmdbManualCoverUploadInput.value = '';
+        pendingModalManualDataUrl = '';
+        setModalManualPreview('/assets/poster-placeholder.svg', 'Formato inválido. Use JPG, PNG ou WebP.', 'error');
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        tmdbManualCoverUploadInput.value = '';
+        pendingModalManualDataUrl = '';
+        setModalManualPreview('/assets/poster-placeholder.svg', 'Arquivo acima de 5 MB. Escolha uma imagem menor.', 'error');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const maxW = 500;
+          const maxH = 750;
+          let w = img.naturalWidth || maxW;
+          let h = img.naturalHeight || maxH;
+          if (w > maxW || h > maxH) {
+            const ratio = Math.min(maxW / w, maxH / h);
+            w = Math.max(1, Math.round(w * ratio));
+            h = Math.max(1, Math.round(h * ratio));
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+          pendingModalManualDataUrl = canvas.toDataURL('image/jpeg', 0.86);
+          setModalManualPreview(pendingModalManualDataUrl, `Imagem validada (${Math.max(1, Math.round(file.size / 1024))} KB) pronta para travar.`, 'ok');
+        };
+        img.onerror = () => {
+          pendingModalManualDataUrl = '';
+          setModalManualPreview('/assets/poster-placeholder.svg', 'Não foi possível decodificar a imagem enviada.', 'error');
+        };
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
     });
   }
 
@@ -3245,35 +3759,27 @@
 
   if (saveManualPosterBtn) {
     saveManualPosterBtn.addEventListener('click', async () => {
-      const posterUrl = (tmdbManualPosterInput && tmdbManualPosterInput.value.trim()) || '';
-      if (!posterUrl) {
-        setCoverPreviewState(singleMoviePoster.value, 'Informe uma URL de imagem válida.', 'error');
+      const posterUrl = (pendingModalManualDataUrl || (tmdbManualPosterInput && tmdbManualPosterInput.value.trim()) || '').trim();
+      if (!posterUrl || !/^(https?:\/\/|\/|data:image\/)/i.test(posterUrl)) {
+        setModalManualPreview('/assets/poster-placeholder.svg', 'Informe uma URL válida ou envie JPG, PNG ou WebP.', 'error');
         return;
       }
       if (pickerOpenedForEditForm) {
         pickerOpenedForEditForm = false;
         singleMoviePoster.value = posterUrl;
-        pendingUploadedCoverDataUrl = '';
-    pendingUploadedCoverBlob = null;
-        setCoverPreviewState(posterUrl, 'URL manual aplicada à pré-visualização. Clique em Salvar para gravar.', 'ok');
+        pendingUploadedCoverDataUrl = pendingModalManualDataUrl || '';
+        pendingUploadedCoverBlob = null;
+        setCoverPreviewState(posterUrl, 'Capa manual aplicada à pré-visualização. Clique em Salvar para gravar.', 'ok');
         if (tmdbPickerModal) tmdbPickerModal.classList.add('hidden');
         return;
       }
       if (!activePickerMovieId) return;
-      await fetch(`/api/admin/movie-identification/select/${encodeURIComponent(activePickerMovieId)}`, {
-        method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          poster: posterUrl,
-          metadataSource: 'manual_custom',
-          posterSource: 'manual_custom',
-          manualOverride: true,
-          posterLocked: true
-        })
+      const ok = await applyCandidateSelectionForMovie(activePickerMovieId, {
+        poster: posterUrl,
+        metadataSource: 'manual_custom',
+        posterSource: 'manual_custom'
       });
-      if (tmdbPickerModal) tmdbPickerModal.classList.add('hidden');
-      await loadMovieIdentificationSummary();
-      await loadDriveStreamingCatalog(currentCategory, '');
+      if (ok && tmdbPickerModal) tmdbPickerModal.classList.add('hidden');
     });
   }
 
@@ -3289,48 +3795,79 @@
     if (!batchIdentifyProgress) return;
     if (!job) {
       batchIdentifyProgress.classList.add('hidden');
+      if (batchIdentifyItemResults) batchIdentifyItemResults.classList.add('hidden');
       return;
     }
     batchIdentifyProgress.classList.remove('hidden');
-    const pct = job.total > 0 ? Math.round((job.processed / job.total) * 100) : 100;
-    const statusLabel = job.status === 'running' ? '⏳ Processando em segundo plano' : '✅ Lote concluído';
-    batchIdentifyProgress.textContent = `${statusLabel}: ${job.processed}/${job.total} (${pct}%) • Reconhecidos: ${job.autoMatched} • Duvidosos: ${job.ambiguous} • Pendentes: ${job.pending} • Erros: ${job.errors}`;
+    const total = Number(job.total ?? job.queued) || 0;
+    const processed = Number(job.processed) || 0;
+    if (job.status === 'queued' || job.started === true) {
+      batchIdentifyProgress.textContent = `⏳ Fila de capas iniciada em segundo plano: ${total} filme(s) aguardando verificação.`;
+      return;
+    }
+    const pct = total > 0 ? Math.round((processed / total) * 100) : 100;
+    const statusLabel = job.status === 'running' ? '⏳ Corrigindo capas em segundo plano' : '✅ Correção de capas concluída';
+    batchIdentifyProgress.textContent = `${statusLabel}: ${processed}/${total} (${pct}%) • Verificadas: ${job.autoMatched || 0} • Para revisar: ${job.ambiguous || 0} • Pendentes: ${job.pending || 0} • Falhas: ${job.errors || 0}`;
+
+    if (batchIdentifyItemResults) {
+      const results = Array.isArray(job.results) ? job.results : Array.isArray(job.items) ? job.items : [];
+      if (results.length > 0) {
+        batchIdentifyItemResults.classList.remove('hidden');
+        batchIdentifyItemResults.innerHTML = results
+          .map((r) => {
+            const st = String(r.status || r.outcome || '').toLowerCase();
+            let icon = '⏳';
+            if (st.includes('verified') || st.includes('matched') || st === 'ok' || st === 'updated') icon = '✔';
+            else if (st.includes('locked')) icon = '🔒';
+            else if (st.includes('review') || st.includes('ambiguous')) icon = '⚠';
+            else if (st.includes('error') || st.includes('missing') || st.includes('fail')) icon = '✖';
+            return `<div class="admin-bulk-result-item"><span><strong>${escapeHtml(r.title || r.id || 'Filme')}:</strong> ${icon} ${escapeHtml(r.reasonPtBr || r.detail || r.reason || r.status || 'Processado')}</span></div>`;
+          })
+          .join('');
+      }
+    }
   }
+
+  let coversStatusRouteSupported = null;
 
   async function loadMovieIdentificationSummary() {
     if (!movieIdentKpis || !isAdminUser()) return;
     try {
-      const res = await fetch('/api/admin/movie-identification/summary', { headers: getAdminAuthHeaders() });
-      if (!res.ok) return;
-      const data = await res.json();
+      const [coversRes, summaryRes] = await Promise.all([
+        coversStatusRouteSupported === false
+          ? Promise.resolve(null)
+          : fetch('/api/admin/covers/status', { headers: getAdminAuthHeaders(), cache: 'no-store' }).catch(() => null),
+        fetch('/api/admin/movie-identification/summary', { headers: getAdminAuthHeaders(), cache: 'no-store' }).catch(() => null)
+      ]);
+      if (coversRes && (coversRes.status === 404 || coversRes.status === 501)) {
+        coversStatusRouteSupported = false;
+      } else if (coversRes && coversRes.ok) {
+        coversStatusRouteSupported = true;
+      }
+      const coversData = coversRes && coversRes.ok ? await coversRes.json().catch(() => null) : null;
+      const summaryData = summaryRes && summaryRes.ok ? await summaryRes.json().catch(() => null) : null;
+      const data =
+        coversData || summaryData
+          ? {
+              ...(summaryData || {}),
+              ...(coversData || {}),
+              items: Array.isArray(coversData && coversData.items)
+                ? coversData.items
+                : Array.isArray(summaryData && summaryData.items)
+                ? summaryData.items
+                : []
+            }
+          : null;
+      if (!data) {
+        currentIdentSummary = { items: [] };
+        renderMovieIdentList();
+        return;
+      }
       currentIdentSummary = data;
 
-      if (movieIdentSummaryBadge) {
-        movieIdentSummaryBadge.textContent = `${data.validCovers || 0}/${data.total || 0} capas válidas • ${data.ambiguous || 0} duvidosos`;
-      }
       if (movieIdentLastSyncText) {
-        movieIdentLastSyncText.textContent = `Última sincronização: ${data.lastSyncAt ? new Date(data.lastSyncAt).toLocaleString('pt-BR') : 'Nunca executada'}`;
+        movieIdentLastSyncText.textContent = `Última verificação: ${data.lastSyncAt ? new Date(data.lastSyncAt).toLocaleString('pt-BR') : 'Nesta sessão'}`;
       }
-
-      const pendingCount = (data.pending || 0) + (data.needsProcessing || 0);
-      movieIdentKpis.innerHTML = `
-        <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
-          <div style="color:var(--text-muted);">Total / Reconhecidos</div>
-          <strong style="color:#fff;">${data.total || 0} / <span style="color:#4ade80;">${data.autoMatched || 0}</span></strong>
-        </div>
-        <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
-          <div style="color:var(--text-muted);">Capas Válidas / Sem Capa</div>
-          <strong style="color:#4ade80;">${data.validCovers || 0}</strong> / <strong style="color:${(data.missingCover || 0) > 0 ? '#fbbf24' : '#94a3b8'};">${data.missingCover || 0}</strong>
-        </div>
-        <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
-          <div style="color:var(--text-muted);">Duvidosos / Aguardando</div>
-          <strong style="color:#fbbf24;">${data.ambiguous || 0}</strong> / <strong style="color:#cbd5e1;">${pendingCount}</strong>
-        </div>
-        <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
-          <div style="color:var(--text-muted);">Erros / Travados</div>
-          <strong style="color:${(data.errors || 0) > 0 ? '#f87171' : '#4ade80'};">${data.errors || 0}</strong> / <strong style="color:#60a5fa;">${data.manualLocked || 0}</strong>
-        </div>
-      `;
 
       updateBatchProgressUi(data.activeJob);
       renderMovieIdentList();
@@ -3338,7 +3875,7 @@
       if (identificationHistoryList) {
         const hist = Array.isArray(data.history) ? data.history : [];
         identificationHistoryList.innerHTML = hist.length
-          ? hist.map((h) => `<div class="addon-row-item" style="font-size:0.72rem;"><span>${escapeHtml(new Date(h.startedAt).toLocaleString('pt-BR'))} • ${escapeHtml(h.reason)}</span><span>${h.autoMatched}/${h.total} ok • ${h.errors} erros</span></div>`).join('')
+          ? hist.map((h) => `<div class="addon-row-item" style="font-size:0.72rem;"><span>${escapeHtml(new Date(h.startedAt).toLocaleString('pt-BR'))} • ${escapeHtml(h.reason)}</span><span>${h.autoMatched || 0}/${h.total || 0} ok • ${h.errors || 0} falhas</span></div>`).join('')
           : '<p style="font-size:0.74rem; color:var(--text-muted);">Nenhum lote executado ainda nesta sessão.</p>';
       }
 
@@ -3352,13 +3889,33 @@
               clearInterval(batchPollTimer);
               batchPollTimer = null;
               await loadMovieIdentificationSummary();
-              await loadDriveStreamingCatalog(currentCategory, '');
+              const catRes = await fetch('/api/drive/catalog?category=all&query=', { cache: 'no-store' }).catch(() => null);
+              if (catRes && catRes.ok) {
+                const catData = await catRes.json().catch(() => null);
+                if (catData && Array.isArray(catData.movies)) {
+                  applyCatalogSyncedPayload({ movies: catData.movies });
+                }
+              }
             }
           }
-        }, 1500);
+        }, 1200);
       }
     } catch (_) {}
   }
+
+  let posterStateSyncTimer = null;
+  window.addEventListener('cp:poster-state', () => {
+    if (driveManagerModal && !driveManagerModal.classList.contains('hidden') && isAdminUser()) {
+      if (posterStateSyncTimer) clearTimeout(posterStateSyncTimer);
+      posterStateSyncTimer = setTimeout(() => {
+        posterStateSyncTimer = null;
+        if (driveManagerModal && !driveManagerModal.classList.contains('hidden') && isAdminUser()) {
+          renderMovieIdentList();
+          renderManagerMoviesList(allDriveMovies);
+        }
+      }, 120);
+    }
+  });
 
   if (refreshMovieIdentBtn) {
     refreshMovieIdentBtn.addEventListener('click', () => loadMovieIdentificationSummary());
@@ -3368,24 +3925,49 @@
     runBatchIdentifyBtn.addEventListener('click', async () => {
       if (!isAdminUser()) return;
       runBatchIdentifyBtn.disabled = true;
-      runBatchIdentifyBtn.textContent = '⏳ Iniciando lote...';
+      runBatchIdentifyBtn.textContent = '⏳ Corrigindo capas...';
       try {
         const res = await fetch('/api/admin/movie-identification/run-batch', {
           method: 'POST',
           headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ checkBrokenImages: false })
+          body: JSON.stringify({ checkBrokenImages: true })
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          alert(data.error || 'Não foi possível iniciar atualização em lote.');
+          alert(translateAdminDriveError(res.status, data));
           return;
         }
-        updateBatchProgressUi(data.activeJob || data.job);
+        const job =
+          data.activeJob ||
+          data.job ||
+          (res.status === 202 || data.started === true
+            ? { status: 'queued', started: true, queued: data.queued || 0, total: data.queued || 0, results: [] }
+            : {
+                status: 'completed',
+                processed: data.processed ?? allDriveMovies.length,
+                total: data.total ?? allDriveMovies.length,
+                autoMatched: data.autoMatched ?? 0,
+                ambiguous: data.ambiguous ?? 0,
+                pending: data.pending ?? 0,
+                errors: data.errors ?? 0,
+                results: data.results || data.items || []
+              });
+        updateBatchProgressUi(job);
+        if (Array.isArray(data.movies)) {
+          applyCatalogSyncedPayload({ movies: data.movies });
+        } else {
+          const catRes = await fetch('/api/drive/catalog?category=all&query=', { cache: 'no-store' }).catch(() => null);
+          if (catRes && catRes.ok) {
+            const catData = await catRes.json().catch(() => null);
+            if (catData && Array.isArray(catData.movies)) {
+              applyCatalogSyncedPayload({ movies: catData.movies });
+            }
+          }
+        }
         await loadMovieIdentificationSummary();
-        await loadDriveStreamingCatalog(currentCategory, '');
       } finally {
         runBatchIdentifyBtn.disabled = false;
-        runBatchIdentifyBtn.textContent = 'Atualizar capas de todos os filmes';
+        runBatchIdentifyBtn.textContent = '✨ Corrigir todas as capas';
       }
     });
   }
@@ -3488,6 +4070,9 @@
     }
     if (status === 429 || code === 'rate_limited') {
       return 'Muitas solicitações seguidas ao Google Drive. Aguarde alguns segundos e tente de novo.';
+    }
+    if (code === 'cover_backup_unavailable') {
+      return 'Armazenamento de backup de capas indisponível no servidor para executar o reparo em lote.';
     }
     if (status === 501 || code === 'not_implemented') {
       return 'Recurso ainda não habilitado no servidor.';
@@ -3788,18 +4373,63 @@
     });
   }
 
-  function updateMovieCardInCatalogDomInPlace(movie) {
+  function updateMovieCardInCatalogDomInPlace(movie, prevMovie = null) {
+    const newChain = typeof window.buildPosterChain === 'function' ? window.buildPosterChain(movie).join('|') : String(movie.poster || '');
+    const oldChain = prevMovie
+      ? typeof window.buildPosterChain === 'function'
+        ? window.buildPosterChain(prevMovie).join('|')
+        : String(prevMovie.poster || '')
+      : null;
+    const honestRating = getHonestMovieRating(movie);
+
     document.querySelectorAll(`.stream-card[data-id="${CSS.escape(movie.id)}"]`).forEach((card) => {
+      card.setAttribute('aria-label', `${movie.title} (${movie.year || 'HD'})`);
       const titleEl = card.querySelector('.stream-card-title');
-      if (titleEl) titleEl.textContent = movie.title;
+      if (titleEl) {
+        titleEl.textContent = movie.title;
+        titleEl.title = movie.title;
+      }
       const hoverTitle = card.querySelector('.card-hover-title');
       if (hoverTitle) hoverTitle.textContent = movie.title;
+      const subText = `${movie.year || 'HD'} • ${movie.category || 'Filme'}`;
       const yearEl = card.querySelector('.stream-card-year');
-      if (yearEl) yearEl.textContent = `${movie.year || 'HD'} • ${movie.category || 'Filme'}`;
-      const img = card.querySelector('img.poster-img');
-      if (img && movie.poster) {
-        img.removeAttribute('srcset');
-        img.src = movie.poster;
+      if (yearEl) {
+        yearEl.textContent = subText;
+        yearEl.title = subText;
+      }
+      const hoverSub = card.querySelector('.card-hover-sub');
+      if (hoverSub) hoverSub.textContent = subText;
+
+      const posterWrap = card.querySelector('.stream-card-poster');
+      const existingRatingEl = card.querySelector('.stream-card-rating');
+      if (honestRating) {
+        if (existingRatingEl) {
+          existingRatingEl.textContent = `⭐ ${honestRating}`;
+        } else if (posterWrap) {
+          const span = document.createElement('span');
+          span.className = 'stream-card-rating';
+          span.textContent = `⭐ ${honestRating}`;
+          const hoverEl = posterWrap.querySelector('.stream-card-hover');
+          posterWrap.insertBefore(span, hoverEl || null);
+        }
+      } else if (existingRatingEl) {
+        existingRatingEl.remove();
+      }
+
+      if (oldChain === null || oldChain !== newChain || String((prevMovie && prevMovie.title) || '') !== String(movie.title || '')) {
+        const oldFrame = card.querySelector('.poster-frame');
+        if (oldFrame && typeof window.renderPoster === 'function') {
+          const tmp = document.createElement('div');
+          tmp.innerHTML = window.renderPoster(movie, { title: movie.title, year: movie.year, priority: true });
+          const nextFrame = tmp.firstElementChild;
+          if (nextFrame) oldFrame.replaceWith(nextFrame);
+        } else {
+          const img = card.querySelector('img.poster-img');
+          if (img && (movie.posterLocal || movie.poster)) {
+            img.removeAttribute('srcset');
+            img.src = movie.posterLocal || movie.poster;
+          }
+        }
       }
     });
   }
@@ -3974,10 +4604,10 @@
     heroBanner.classList.remove('hidden');
     const bgUrl = nextHero.backdrop || nextHero.poster || '/assets/poster-placeholder.svg';
     heroBanner.style.backgroundImage = `url('${bgUrl}')`;
-    const hasValidHeroRating = nextHero.rating && !Number.isNaN(Number(nextHero.rating)) && Number(nextHero.rating) > 0;
+    const honestNextHeroRating = getHonestMovieRating(nextHero);
     if (heroRating) {
-      heroRating.textContent = hasValidHeroRating ? `⭐ ${nextHero.rating}` : '';
-      heroRating.classList.toggle('hidden', !hasValidHeroRating);
+      heroRating.textContent = honestNextHeroRating ? `⭐ ${honestNextHeroRating}` : '';
+      heroRating.classList.toggle('hidden', !honestNextHeroRating);
     }
     if (heroYear) heroYear.textContent = nextHero.year || 'HD';
     if (heroTitle) heroTitle.textContent = nextHero.title;
@@ -4684,12 +5314,8 @@
     const adminControls = isAdminUser();
     managerMoviesList.innerHTML = visibleMovies
       .map((m) => {
-        const hasRealPoster = Boolean(
-          m.poster && !String(m.poster).includes('placehold.co') && !String(m.poster).includes('poster-placeholder')
-        );
-        const posterBadge = hasRealPoster
-          ? '<span class="admin-badge ok">Capa OK</span>'
-          : '<span class="admin-badge warn">Fallback</span>';
+        const coverDiag = evaluateMovieCoverDiagnosis(m, adminHealthByMovieId.get(m.id));
+        const posterBadge = `<span class="admin-badge ${coverDiag.badgeCls}">${escapeHtml(coverDiag.badgeText)}</span>`;
         const issueBadgesHtml = computeMovieAudioIssueBadges(m)
           .map((b) => `<span class="admin-badge ${b.cls} audio-issue-badge" data-issue="${escapeHtml(b.code)}">${escapeHtml(b.label)}</span>`)
           .join('');
@@ -4718,8 +5344,8 @@
             : '';
         const thumbHtml =
           typeof window.renderPoster === 'function'
-            ? `<div style="width:34px;flex-shrink:0;border-radius:4px;overflow:hidden;">${window.renderPoster(m, { title: m.title })}</div>`
-            : `<img src="${escapeHtml(m.poster || '/assets/poster-placeholder.svg')}" alt="" style="width:34px;height:51px;object-fit:cover;border-radius:4px;" />`;
+            ? `<div style="width:34px;flex-shrink:0;border-radius:4px;overflow:hidden;">${window.renderPoster(m, { title: m.title, compact: true })}</div>`
+            : `<img src="${escapeHtml(m.poster || '/assets/poster-placeholder.svg')}" alt="${escapeHtml(m.title)}" style="width:34px;height:51px;object-fit:cover;border-radius:4px;" />`;
         const isChecked = selectedManagerMovieIds.has(m.id) ? ' checked' : '';
 
         return `
@@ -5136,10 +5762,10 @@
         : movie.backdrop || movie.poster || '/assets/poster-placeholder.svg';
     detailBackdrop.style.backgroundImage = `url('${bg}')`;
     detailCategoryBadge.textContent = movie.category || 'GOOGLE DRIVE HD';
-    const hasValidDetailRating = movie.rating && !Number.isNaN(Number(movie.rating)) && Number(movie.rating) > 0;
+    const honestDetailRating = getHonestMovieRating(movie);
     if (detailRatingBadge) {
-      detailRatingBadge.textContent = hasValidDetailRating ? `⭐ ${movie.rating}` : '';
-      detailRatingBadge.classList.toggle('hidden', !hasValidDetailRating);
+      detailRatingBadge.textContent = honestDetailRating ? `⭐ ${honestDetailRating}` : '';
+      detailRatingBadge.classList.toggle('hidden', !honestDetailRating);
     }
     detailYearBadge.textContent = movie.year || 'HD';
     detailTitle.textContent = movie.title;
