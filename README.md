@@ -19,12 +19,23 @@ Plataforma privada de cinema virtual sincronizado para até **12 amigos** (com m
    ```bash
    npm install
    ```
-2. Copie o arquivo `.env.example` para `.env` (opcionalmente informe sua `TMDB_API_KEY` para busca automática de pôsteres):
+2. Gere o arquivo `.env` local com credenciais administrativas aleatórias fortes (sem segredos padrão no código) e, opcionalmente, preencha `TMDB_READ_ACCESS_TOKEN` ou `TMDB_API_KEY`:
    ```bash
-   cp .env.example .env
+   npm run setup:admin
    ```
 3. Inicie o servidor:
    ```bash
    npm start
    ```
-4. Acesse em `http://localhost:3000`.
+4. Acesse em `http://localhost:3000` (verifique `http://localhost:3000/api/health` → `"adminConfigured": true`).
+
+## 🔐 Administração em Produção (Cloudflare Workers + Vercel)
+
+- O login administrativo exige **ambos** os secrets `ADMIN_PASSWORD` e `ADMIN_TOKEN_SECRET` configurados como **Secrets** (`secret_text`) no Worker de produção `cine-pomp` (nunca em `wrangler.jsonc` ou commits).
+- Para definir ou rotacionar a senha em produção:
+  ```bash
+  npx wrangler secret put ADMIN_PASSWORD --name cine-pomp
+  npx wrangler secret put ADMIN_TOKEN_SECRET --name cine-pomp
+  npm run preflight:secrets
+  ```
+- Consulte o runbook completo em [`docs/ADMIN.md`](docs/ADMIN.md) e o histórico do incidente em [`docs/ADMIN_INCIDENT.md`](docs/ADMIN_INCIDENT.md).

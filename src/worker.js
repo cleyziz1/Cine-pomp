@@ -297,7 +297,12 @@ function getAdminPassword(env) {
 }
 
 function getAdminSecret(env) {
-  return (env && env.ADMIN_TOKEN_SECRET ? String(env.ADMIN_TOKEN_SECRET) : `${getAdminPassword(env)}::cine_pompeia_rbac_v1`).trim();
+  if (env?.ENVIRONMENT === 'preview') return '';
+  return String(env?.ADMIN_TOKEN_SECRET || '').trim();
+}
+
+function isAdminAuthConfigured(env) {
+  return Boolean(getAdminPassword(env) && getAdminSecret(env));
 }
 
 function toBase64Url(uint8) {
@@ -342,12 +347,12 @@ function extractBearerToken(request) {
 
 async function verifyAdminRequest(request, env) {
   const token = extractBearerToken(request);
-  if (!getAdminPassword(env) || !token || revokedTokens.has(token)) return false;
+  if (!isAdminAuthConfigured(env) || !token || revokedTokens.has(token)) return false;
   const parts = token.split('.');
   if (parts.length !== 2) return false;
   const [payloadB64, sig] = parts;
   const expectedSig = await signHmac(payloadB64, getAdminSecret(env));
-  if (sig !== expectedSig) return false;
+  if (!constantTimeEqual(sig, expectedSig)) return false;
   try {
     const jsonStr = atob(payloadB64.replace(/-/g, '+').replace(/_/g, '/'));
     const payload = JSON.parse(jsonStr);
@@ -1834,6 +1839,7 @@ export default {
           audiovisualAudit: true
         },
         environment: (env && env.ENVIRONMENT) || 'production',
+        adminConfigured: isAdminAuthConfigured(env),
         releaseSha: /^[a-f0-9]{40}$/.test(env?.RELEASE_SHA || '') ? env.RELEASE_SHA : null,
         officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
         syncStatus: lastAutoSyncState.status,
@@ -1844,12 +1850,17 @@ export default {
 
     // 0. Autenticação e RBAC (/api/auth/*) com rate limiting + comparação em tempo constante
     if (path === '/api/auth/login' && request.method === 'POST') {
-      if (!getAdminPassword(env)) return jsonResponse({ error: 'Administração indisponível.' }, 503);
+      if (!isAdminAuthConfigured(env)) {
+        return jsonResponse(
+          { error: 'Administração não configurada no servidor.', code: 'admin_not_configured' },
+          503
+        );
+      }
       const clientIp = getClientIp(request);
       const rl = checkLoginRateLimit(clientIp);
       if (!rl.allowed) {
         return jsonResponse(
-          { error: 'Muitas tentativas de login. Aguarde antes de tentar novamente.' },
+          { error: 'Muitas tentativas. Aguarde e tente de novo.', code: 'rate_limited' },
           429,
           { 'Retry-After': String(rl.retryAfterSec) }
         );
@@ -1857,9 +1868,12 @@ export default {
       try {
         const body = await request.json();
         const password = String((body && body.password) || '').trim();
-        if (!password || !constantTimeEqual(password, getAdminPassword(env))) {
+        if (!password) {
+          return jsonResponse({ error: 'Informe a senha de administrador.' }, 400);
+        }
+        if (!constantTimeEqual(password, getAdminPassword(env))) {
           recordFailedLogin(clientIp);
-          return jsonResponse({ error: 'Senha de administrador incorreta.' }, 401);
+          return jsonResponse({ error: 'Senha incorreta.', code: 'invalid_credentials' }, 401);
         }
         loginAttemptsByIp.delete(clientIp);
         const token = await createAdminToken(env);
@@ -2158,7 +2172,7 @@ export default {
       (path === '/api/admin/audiovisual-audit/run' && request.method === 'POST')
     ) {
       if (!(await verifyAdminRequest(request, env))) {
-        return jsonResponse({ error: 'Acesso negado: restrito ao Administrador.' }, 403);
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
       const isForce = path.endsWith('/run') || url.searchParams.get('force') === '1';
       const report = await executeWorkerAudiovisualAudit(
@@ -2207,7 +2221,7 @@ export default {
     // 4. FASE 8 — Diagnóstico de Saúde por Filme (/api/admin/movies-health e /api/admin/diagnostics)
     if (path === '/api/admin/movies-health' && request.method === 'GET') {
       if (!(await verifyAdminRequest(request, env))) {
-        return jsonResponse({ error: 'Acesso negado: restrito ao Administrador.' }, 403);
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
       const cat = await getCatalog(env, request.url);
       const reg = await getMediaRegistry(env, request.url);
@@ -2324,7 +2338,7 @@ export default {
 
     if (path === '/api/admin/diagnostics' && request.method === 'GET') {
       if (!(await verifyAdminRequest(request, env))) {
-        return jsonResponse({ error: 'Acesso negado: restrito ao Administrador.' }, 403);
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
       const cat = await getCatalog(env, request.url);
       const reg = await getMediaRegistry(env, request.url);
@@ -2342,7 +2356,7 @@ export default {
     // 5. Rotas Administrativas de Escrita Protegidas por RBAC
     if (path === '/api/drive/movies' && request.method === 'POST') {
       if (!(await verifyAdminRequest(request, env))) {
-        return jsonResponse({ error: 'Acesso negado: esta operação é restrita ao Administrador.' }, 403);
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
       const cat = await getCatalog(env, request.url);
       const body = await request.json();
@@ -2412,7 +2426,7 @@ export default {
     const movieItemMatch = path.match(/^\/api\/drive\/movies\/([^/]+)$/);
     if (movieItemMatch && (request.method === 'PUT' || request.method === 'DELETE')) {
       if (!(await verifyAdminRequest(request, env))) {
-        return jsonResponse({ error: 'Acesso negado: esta operação é restrita ao Administrador.' }, 403);
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
       const cat = await getCatalog(env, request.url);
       const targetId = decodeURIComponent(movieItemMatch[1]);
@@ -2443,18 +2457,18 @@ export default {
     // 5B. POMPEIA2GETHER — ENDPOINTS ADMINISTRATIVOS DE IDENTIFICAÇÃO DE FILMES (TMDB)
     if (path === '/api/admin/tmdb/diagnose' && request.method === 'GET') {
       if (!(await verifyAdminRequest(request, env))) {
-        return jsonResponse({ error: 'Acesso negado: restrito ao Administrador.' }, 403);
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
       const diag = await diagnoseTmdbConnection(getTmdbAuthEnv(env));
       return jsonResponse({
         ...diag,
         environment: (env && env.ENVIRONMENT) || 'production'
-      }, diag.ok ? 200 : 502);
+      }, diag.ok || diag.authMode === 'none' ? 200 : 502);
     }
 
     if (path === '/api/admin/movie-identification/summary' && request.method === 'GET') {
       if (!(await verifyAdminRequest(request, env))) {
-        return jsonResponse({ error: 'Acesso negado: restrito ao Administrador.' }, 403);
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
       const cat = await getCatalog(env, request.url);
       const summary = analyzeCatalogIdentification(cat.movies || [], {
@@ -2467,7 +2481,7 @@ export default {
 
     if (path === '/api/admin/movie-identification/status' && request.method === 'GET') {
       if (!(await verifyAdminRequest(request, env))) {
-        return jsonResponse({ error: 'Acesso negado: restrito ao Administrador.' }, 403);
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
       return jsonResponse({
         ok: true,
@@ -2478,7 +2492,7 @@ export default {
 
     if (path === '/api/admin/movie-identification/run-batch' && request.method === 'POST') {
       if (!(await verifyAdminRequest(request, env))) {
-        return jsonResponse({ error: 'Acesso negado: restrito ao Administrador.' }, 403);
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
       const tmdbKey = getTmdbAuthEnv(env);
       const cat = await getCatalog(env, request.url, { bypassMemoryCache: true });
@@ -2517,7 +2531,7 @@ export default {
     const identifySingleMatch = path.match(/^\/api\/admin\/movie-identification\/identify\/([^/]+)$/);
     if (identifySingleMatch && request.method === 'POST') {
       if (!(await verifyAdminRequest(request, env))) {
-        return jsonResponse({ error: 'Acesso negado: restrito ao Administrador.' }, 403);
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
       const tmdbKey = getTmdbAuthEnv(env);
       const cat = await getCatalog(env, request.url);
@@ -2537,7 +2551,7 @@ export default {
 
     if (path === '/api/admin/movie-identification/search' && request.method === 'GET') {
       if (!(await verifyAdminRequest(request, env))) {
-        return jsonResponse({ error: 'Acesso negado: restrito ao Administrador.' }, 403);
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
       const tmdbKey = getTmdbAuthEnv(env);
       const query = String(url.searchParams.get('query') || '').trim();
@@ -2570,7 +2584,7 @@ export default {
     const selectMatch = path.match(/^\/api\/admin\/movie-identification\/select\/([^/]+)$/);
     if (selectMatch && request.method === 'POST') {
       if (!(await verifyAdminRequest(request, env))) {
-        return jsonResponse({ error: 'Acesso negado: restrito ao Administrador.' }, 403);
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
       const cat = await getCatalog(env, request.url);
       const targetId = decodeURIComponent(selectMatch[1]);
@@ -2594,7 +2608,7 @@ export default {
 
     if (path === '/api/drive/sync-folder' && request.method === 'POST') {
       if (!(await verifyAdminRequest(request, env))) {
-        return jsonResponse({ error: 'Acesso negado: esta operação é restrita ao Administrador.' }, 403);
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
       try {
         let body = {};
@@ -2626,7 +2640,7 @@ export default {
 
     if (path === '/api/drive/reconcile' && request.method === 'POST') {
       if (!(await verifyAdminRequest(request, env))) {
-        return jsonResponse({ error: 'Acesso negado: esta operação é restrita ao Administrador.' }, 403);
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
       const cat = await getCatalog(env, request.url);
       let body = {};

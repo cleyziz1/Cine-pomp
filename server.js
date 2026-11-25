@@ -193,9 +193,8 @@ app.use((req, res, next) => {
 // FASE 1 — CONTROLE DE ACESSO BASEADO EM PAPÉIS (RBAC: ADMIN vs USUÁRIO COMUM)
 // ==========================================
 const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || '').trim();
-const ADMIN_TOKEN_SECRET =
-  (process.env.ADMIN_TOKEN_SECRET || '').trim() ||
-  crypto.createHash('sha256').update(`${ADMIN_PASSWORD}::cine_pompeia_rbac_v1`).digest('hex');
+const ADMIN_TOKEN_SECRET = String(process.env.ADMIN_TOKEN_SECRET || '').trim();
+const IS_ADMIN_CONFIGURED = Boolean(ADMIN_PASSWORD && ADMIN_TOKEN_SECRET);
 const revokedTokens = new Set();
 
 function createAdminToken() {
@@ -211,7 +210,7 @@ function createAdminToken() {
 }
 
 function verifyAdminToken(token) {
-  if (!ADMIN_PASSWORD || !token || typeof token !== 'string' || revokedTokens.has(token)) return null;
+  if (!IS_ADMIN_CONFIGURED || !token || typeof token !== 'string' || revokedTokens.has(token)) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payloadB64, sig] = parts;
@@ -252,8 +251,9 @@ function isRequestAdmin(req) {
 function requireAdmin(req, res, next) {
   if (!isRequestAdmin(req)) {
     console.warn(`[RBAC Block] Tentativa de acesso não autorizado a ${req.method} ${req.originalUrl}`);
-    return res.status(403).json({
-      error: 'Acesso negado: esta operação é restrita ao Administrador.',
+    return res.status(401).json({
+      error: 'Autenticação de administrador necessária.',
+      code: 'unauthorized',
       roleRequired: 'admin'
     });
   }
@@ -265,7 +265,12 @@ const LOCAL_LOGIN_RATE_LIMIT_MAX = 8;
 const LOCAL_LOGIN_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 
 app.post('/api/auth/login', (req, res) => {
-  if (!ADMIN_PASSWORD) return res.status(503).json({ error: 'Administração indisponível.' });
+  if (!IS_ADMIN_CONFIGURED) {
+    return res.status(503).json({
+      error: 'Administração não configurada no servidor.',
+      code: 'admin_not_configured'
+    });
+  }
   const clientIp =
     (req.headers['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0].trim() : '') ||
     req.socket.remoteAddress ||
@@ -275,7 +280,10 @@ app.post('/api/auth/login', (req, res) => {
   if (rec && now - rec.firstAt <= LOCAL_LOGIN_RATE_LIMIT_WINDOW_MS && rec.count >= LOCAL_LOGIN_RATE_LIMIT_MAX) {
     const retryAfterSec = Math.max(1, Math.ceil((LOCAL_LOGIN_RATE_LIMIT_WINDOW_MS - (now - rec.firstAt)) / 1000));
     res.setHeader('Retry-After', String(retryAfterSec));
-    return res.status(429).json({ error: 'Muitas tentativas de login. Aguarde antes de tentar novamente.' });
+    return res.status(429).json({
+      error: 'Muitas tentativas. Aguarde e tente de novo.',
+      code: 'rate_limited'
+    });
   }
 
   const password = String((req.body && req.body.password) || '').trim();
@@ -291,7 +299,7 @@ app.post('/api/auth/login', (req, res) => {
       rec.count += 1;
     }
     console.warn('[RBAC Auth] Falha de login administrativo (senha incorreta).');
-    return res.status(401).json({ error: 'Senha de administrador incorreta.' });
+    return res.status(401).json({ error: 'Senha incorreta.', code: 'invalid_credentials' });
   }
   localLoginAttemptsByIp.delete(clientIp);
   const token = createAdminToken();
@@ -319,6 +327,7 @@ app.get('/api/health', (_req, res) => {
       audiovisualAudit: true
     },
     environment: process.env.NODE_ENV || 'development',
+    adminConfigured: IS_ADMIN_CONFIGURED,
     officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
     totalMovies: Array.isArray(driveCatalog.movies) ? driveCatalog.movies.length : 0,
     timestamp: new Date().toISOString()

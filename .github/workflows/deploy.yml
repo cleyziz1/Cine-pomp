@@ -1,0 +1,59 @@
+name: Deploy Worker Seguro
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: 'Ambiente do Cloudflare Worker (staging ou production)'
+        required: true
+        default: 'staging'
+        type: choice
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-worker:
+    name: Preflight Secrets & Deploy Worker
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target_env == 'production' && 'cloudflare-production' || 'cloudflare-staging' }}
+    steps:
+      - name: Bloquear deploy de produção fora da branch main
+        if: inputs.target_env == 'production' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Deploy de produção do Worker só é permitido a partir de refs/heads/main (atual: $GITHUB_REF)."
+          exit 1
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - name: Instalar dependências
+        run: npm ci
+      - name: Lint e suíte de testes antes do deploy
+        run: npm run lint && npm test
+      - name: Pré-voo obrigatório de secrets no Worker alvo
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ "${{ inputs.target_env }}" = "production" ]; then
+            node scripts/preflight-secrets.mjs --name cine-pomp
+          else
+            node scripts/preflight-secrets.mjs --env staging
+          fi
+      - name: Publicar Cloudflare Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ "${{ inputs.target_env }}" = "production" ]; then
+            npx wrangler deploy --keep-vars
+          else
+            npx wrangler deploy --env staging --keep-vars
+          fi
