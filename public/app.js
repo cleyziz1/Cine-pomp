@@ -4326,10 +4326,18 @@
     if (!movie) return;
     switchAdminCatalogTab('upload');
     if (activeUploadSession || uploadRequestInFlight) return;
+    clearReplaceMovieUploadMode();
     if (uploadReplaceMovieIdInput) uploadReplaceMovieIdInput.value = movie.id;
     if (uploadVideoTitleInput) uploadVideoTitleInput.value = movie.title || '';
     if (uploadVideoYearInput) uploadVideoYearInput.value = movie.year || '';
-    if (uploadVideoCategorySelect && movie.category) uploadVideoCategorySelect.value = movie.category;
+    if (uploadVideoCategorySelect && movie.category) {
+      if (!Array.from(uploadVideoCategorySelect.options).some((option) => option.value === movie.category)) {
+        const option = new Option(movie.category, movie.category);
+        option.dataset.replacementCategory = 'true';
+        uploadVideoCategorySelect.add(option);
+      }
+      uploadVideoCategorySelect.value = movie.category;
+    }
     if (uploadReplaceContextBanner) uploadReplaceContextBanner.classList.remove('hidden');
     if (uploadReplaceContextText) {
       uploadReplaceContextText.textContent = `🔄 Substituindo arquivo de "${movie.title}" — título e capa serão preservados e o arquivo antigo irá para a lixeira do Drive.`;
@@ -4339,6 +4347,7 @@
 
   function clearReplaceMovieUploadMode() {
     if (uploadReplaceMovieIdInput) uploadReplaceMovieIdInput.value = '';
+    uploadVideoCategorySelect?.querySelectorAll('[data-replacement-category]').forEach((option) => option.remove());
     if (uploadReplaceContextBanner) uploadReplaceContextBanner.classList.add('hidden');
     if (startResumableUploadBtn) startResumableUploadBtn.textContent = '☁️ Enviar filme';
   }

@@ -501,7 +501,7 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
       data: {
         title: `Filme Edição Capa ${uniqueSuffix}`,
         year: '2025',
-        category: 'Drama',
+        category: 'Séries & Episódios',
         poster: '/assets/poster-placeholder.svg',
         rawUrl: `https://drive.google.com/file/d/${driveId}/view`
       }
@@ -561,6 +561,7 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
     let sessions = 0;
     await page.route('**/api/admin/drive/uploads/session', async (route) => {
       sessions++;
+      expect(route.request().postDataJSON().category).toBe('Séries & Episódios');
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -593,6 +594,7 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
       const reqBody = JSON.parse(route.request().postData() || '{}');
       expect(reqBody.replaceMovieId).toBe(movie.id);
       expect(reqBody.trashOldFile).toBe(true);
+      expect(reqBody.category).toBe('Séries & Episódios');
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -612,6 +614,7 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
     await expect(page.locator('#adminUploadPanel')).toBeVisible();
     await expect(page.locator('#uploadReplaceContextBanner')).toBeVisible();
     await expect(page.locator('#uploadReplaceContextText')).toContainText('título e capa serão preservados');
+    await expect(page.locator('#uploadVideoCategorySelect')).toHaveValue('Séries & Episódios');
 
     await page.setInputFiles('#uploadVideoFileInput', {
       name: 'novo-encode-aac.mp4',
