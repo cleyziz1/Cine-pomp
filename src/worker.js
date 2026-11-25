@@ -13,6 +13,7 @@ import {
   extractDriveFolderId,
   getStreamMimeType,
   parseHttpByteRange,
+  serveMediaAsset,
   patchEbmlHeaderForUnsupportedAudio,
   parseMovieFilename
 } from './shared/media-utils.mjs';
@@ -768,7 +769,7 @@ async function handleStream(request, env, fileId) {
   // Se for o arquivo AVI com versão MP4 compatível em /media_cache/<fileId>/compat.mp4, serve diretamente dos ASSETS
   if (regEntry && regEntry.hasCompatMp4 && env && env.ASSETS) {
     const compatAssetUrl = new URL(regEntry.compatMp4Url || `/media_cache/${fileId}/compat.mp4`, request.url);
-    return env.ASSETS.fetch(new Request(compatAssetUrl.toString(), { headers: request.headers }));
+    return serveMediaAsset(env.ASSETS, new Request(compatAssetUrl, request));
   }
 
   const meta = await getDriveFileMetadata(fileId, env, { requestUrl: request.url });
@@ -2957,6 +2958,9 @@ export default {
 
     // Demais rotas estáticas servidas pelos ASSETS (./public)
     if (env && env.ASSETS) {
+      if (path.startsWith('/media_cache/') && /\.(mp4|m4a|webm|mp3|ogg|ts|m4s)$/i.test(path)) {
+        return serveMediaAsset(env.ASSETS, request);
+      }
       return env.ASSETS.fetch(request);
     }
 
