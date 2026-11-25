@@ -102,3 +102,9 @@ O smoke pós-merge confirmou que a Vercel dava precedência ao arquivo estático
   - `390px` (mobile): grade responsiva 2 colunas preservando proporção `2:3` sem deslocamento de layout, exibindo capas reais com nota verificada ao lado de placeholders determinísticos sem estrela falsa.
   - `834px` (tablet) e `1440px` (desktop): fileira principal com os 6 primeiros pôsteres prioritários (`fetchpriority="high"`), recorte central `2:3` de `backdrop`, gradientes determinísticos com título/ano/`"Capa pendente"` e rodapé TMDB visível.
   - Painel Admin (`Capas e identificação`): contadores exclusivos, filtros por estado, faixa de candidatos em 1 clique, selo `🔒 Travada` e auditoria por etapa com `"Desconhecido"` para itens não sondados.
+
+## 2026-11-25 — Trailers nos cards
+
+- Fila de trailers persistente, busca em background, seleção manual protegida e backup antes de reparar o catálogo.
+- Prévia independente no catálogo estável e experimental, com um player compartilhado e carregamento após interação.
+- Bateria de regressão no Chrome cobre hover, toque, economia de dados e quadros de fallback.

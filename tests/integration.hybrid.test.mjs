@@ -59,12 +59,13 @@ test('Vercel & Cloudflare hybrid configs are valid and prevent media_cache dupli
   });
   const envDefaultJs = fs.readFileSync(path.join(process.cwd(), 'public/env-config.js'), 'utf8');
   assert.ok(envDefaultJs.includes('hybrid-vercel-cloudflare'));
-  assert.ok(envDefaultJs.includes('cine-pomp.cz-santosf.workers.dev'));
+  assert.ok(envDefaultJs.includes('backendOrigin: ""'));
+  assert.ok(!envDefaultJs.includes('cine-pomp.cz-santosf.workers.dev'));
   assert.ok(!envDefaultJs.includes('ADMIN_PASSWORD') && !envDefaultJs.includes('TMDB_API_KEY'));
 
   // Override explícito para Worker de staging quando implantado
   execFileSync(process.execPath, [path.join(process.cwd(), 'scripts/prepare-vercel.js')], {
-    env: { ...process.env, VERCEL_ENV: 'preview', CLOUDFLARE_BACKEND_URL: 'https://cine-pomp-staging.cz-santosf.workers.dev' }
+    env: { ...process.env, VERCEL_ENV: 'preview', CINE_ISOLATED_PREVIEW_WORKER: 'https://cine-pomp-staging.cz-santosf.workers.dev' }
   });
   const envStagingJs = fs.readFileSync(path.join(process.cwd(), 'public/env-config.js'), 'utf8');
   assert.ok(envStagingJs.includes('cine-pomp-staging.cz-santosf.workers.dev'));

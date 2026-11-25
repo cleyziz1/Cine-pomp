@@ -14,3 +14,13 @@ As rotas de exclusão, listagem de removidos, restauração e adição exigem Be
 `GET /drive_catalog.json` é o fallback público da SPA. O Node e o Worker retornam `{folders,movies}` do catálogo efetivo, sem histórico de remoção. O build da Vercel exclui a semente do diretório de publicação para que o rewrite sirva o Worker com `Cache-Control: no-store`. O build do Cloudflare preserva a semente inicial.
 
 A Fase 1 retorna `drive.status: "skipped_no_credentials"` com detalhe indicando o comportamento apenas local do catálogo. O arquivo remoto permanece na pasta. Uma solicitação que disputa o mesmo snapshot no Worker pode retornar 409 com `code: "catalog_conflict"` e aceita repetição. Falha de persistência retorna 503. O corpo do DELETE mantém o contrato anterior de `success` e `removedId`. A Fase 1 não habilita exclusão permanente.
+
+## Trailers nos cards
+
+O catálogo inclui `trailer: {youtubeId,durationSec,language,start,end}` para um trailer selecionado. O card continua funcional quando o campo estiver ausente. Fila, candidatos e origem ficam nas rotas administrativas. `GET /api/health` inclui `trailerFinder: {enabled,sources,quotaUsedToday}`.
+
+- `POST /api/admin/trailers/find/:id` enfileira a busca e retorna 202. Aceita `{"refresh":true}` para reavaliar trailers automáticos. Um trailer manual bloqueado retorna 409.
+- `POST /api/admin/trailers/fill` guarda um backup privado e retorna `{ok:true,queued}` com 202.
+- `POST /api/admin/movies/:id/trailer` aceita `{"youtubeId":"<id>"}` ou `{"url":"https://www.youtube.com/watch?v=<id>"}`. Valida o vídeo no YouTube e bloqueia a seleção manual. Um vídeo inválido retorna 422.
+- `GET /api/admin/trailers/status` retorna contagens, cota e fichas com estado e candidatos. As quatro rotas acima exigem autenticação administrativa.
+- `POST /api/trailers/report-bad` aceita `{"movieId":"<id>"}`, retorna 202 e sinaliza revalidação limitada por origem da requisição. O trailer atual continua no catálogo até existir substituto. A rota não altera trailers bloqueados.
