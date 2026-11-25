@@ -13,3 +13,7 @@ Todos os caminhos desta tabela exigem Bearer administrativo no Node e no Worker.
 `GET /drive_catalog.json` é o fallback público da SPA. O Node e o Worker retornam `{folders,movies}` do catálogo efetivo, sem histórico de remoção. A Vercel encaminha o caminho ao Worker para evitar exposição de um snapshot defasado durante falhas parciais.
 
 A Fase 1 retorna `drive.status: "skipped_no_credentials"` com detalhe indicando o comportamento apenas local do catálogo. O arquivo remoto permanece na pasta. Uma solicitação que disputa o mesmo snapshot no Worker pode retornar 409 com `code: "catalog_conflict"` e aceita repetição. Falha de persistência retorna 503. O corpo do DELETE mantém o contrato anterior de `success` e `removedId`. A Fase 1 não habilita exclusão permanente.
+
+## Diagnóstico de credenciais
+
+`GET /api/admin/drive/status` exige Bearer administrativo. Responde `{read, write, mode, folderAccessible, canTrashSample, detail}`. A verificação consulta apenas metadados de pasta e de um vídeo de amostra. A API não retorna tokens, e-mails ou detalhes do Google. `adminDriveWrite` em `GET /api/health` indica se rotas de escrita remota no Google estão habilitadas.
