@@ -2375,10 +2375,16 @@
     if (idx >= 0) {
       const prev = allDriveMovies[idx];
       const catChanged = String(prev.category || '') !== String(updatedMovie.category || '');
+      const activeQuery = globalSearchInput ? globalSearchInput.value.trim() : '';
       allDriveMovies[idx] = { ...prev, ...updatedMovie };
+      const searchAffected = Boolean(
+        activeQuery &&
+          (String(prev.title || '') !== String(allDriveMovies[idx].title || '') ||
+            String(prev.year || '') !== String(allDriveMovies[idx].year || ''))
+      );
       saveLocalMoviesBackup(allDriveMovies);
-      if (catChanged) {
-        renderCatalogFromMoviesList(allDriveMovies, currentCategory, globalSearchInput ? globalSearchInput.value.trim() : '');
+      if (catChanged || searchAffected) {
+        renderCatalogFromMoviesList(allDriveMovies, currentCategory, activeQuery);
       } else {
         updateMovieCardInCatalogDomInPlace(allDriveMovies[idx], prev);
         if (currentHeroMovie && currentHeroMovie.id === updatedMovie.id) {
@@ -3822,13 +3828,22 @@
     }
   }
 
+  let coversStatusRouteSupported = null;
+
   async function loadMovieIdentificationSummary() {
     if (!movieIdentKpis || !isAdminUser()) return;
     try {
       const [coversRes, summaryRes] = await Promise.all([
-        fetch('/api/admin/covers/status', { headers: getAdminAuthHeaders(), cache: 'no-store' }).catch(() => null),
+        coversStatusRouteSupported === false
+          ? Promise.resolve(null)
+          : fetch('/api/admin/covers/status', { headers: getAdminAuthHeaders(), cache: 'no-store' }).catch(() => null),
         fetch('/api/admin/movie-identification/summary', { headers: getAdminAuthHeaders(), cache: 'no-store' }).catch(() => null)
       ]);
+      if (coversRes && (coversRes.status === 404 || coversRes.status === 501)) {
+        coversStatusRouteSupported = false;
+      } else if (coversRes && coversRes.ok) {
+        coversStatusRouteSupported = true;
+      }
       const coversData = coversRes && coversRes.ok ? await coversRes.json().catch(() => null) : null;
       const summaryData = summaryRes && summaryRes.ok ? await summaryRes.json().catch(() => null) : null;
       const data =
