@@ -73,8 +73,8 @@ export function restoreDriveMovie(catalog, id) {
       id: removed.id || 'drive_' + driveFileId, title: removed.title || 'Filme do Google Drive', driveFileId,
       rawUrl: 'https://drive.google.com/file/d/' + driveFileId + '/view',
       streamUrl: '/api/gdrive/stream/' + driveFileId,
-      poster: '/media_cache/' + driveFileId + '/poster_fallback.jpg',
-      posterFallbackUrl: '/media_cache/' + driveFileId + '/poster_fallback.jpg', addedAt: Date.now()
+      poster: '', posterStatus: 'missing', posterFallbackUrl: '/assets/poster-placeholder.svg',
+      rating: null, overview: '', needsReview: true, addedAt: Date.now()
     };
     return { ...addDriveMovie(next, { ...seed, ...removed.snapshot, unavailable: false, trashed: false }), changed: true };
   }

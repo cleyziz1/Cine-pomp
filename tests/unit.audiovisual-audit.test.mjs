@@ -40,13 +40,16 @@ test('registry inventory never substitutes for verified playback', () => {
 });
 
 test('short valid clips, missing evidence and confirmed critical results remain distinct', () => {
-  const movie = { driveFileId: 'synthetic', title: 'Clipe autorizado', duration: 12 };
+  const movie = { driveFileId: 'synthetic', title: 'Clipe autorizado', duration: 12, poster: 'https://example.test/still.jpg',
+    posterStatus: 'ok', posterCheckedAt: '2026-11-25T12:00:00Z', identificationStatus: 'manual_locked', overview: 'Clipe de duas faixas.' };
   const registry = { size: 2048, container: 'mp4', durationSec: 12, videoCodecs: ['h264'], audioCodecs: ['aac'] };
   const absent = auditSingleMovieRecord(movie, null);
   assert.equal(absent.overallStatus, 'Aguardando análise');
   assert.equal(absent.seekAudioFailure, false);
   assert.equal(absent.seekAudioCheckpoints[0].audioOk, null);
   assert.equal(absent.audioTrackCount, 0);
+  assert.equal(absent.audioCodec, 'Desconhecido');
+  assert.equal(absent.videoCodec, 'Desconhecido');
   const versionHash = computeFileVersionHash(movie.driveFileId, registry, movie);
   const evidence = {
     versionHash, checkedAt: '2026-11-25T12:00:00Z', source: { status: 'verified' }, video: { decoded: true },
@@ -55,6 +58,10 @@ test('short valid clips, missing evidence and confirmed critical results remain 
   };
   const thumbs = { available: true, cols: 2, rows: 2 };
   assert.equal(auditSingleMovieRecord(movie, { ...registry, auditEvidence: evidence }, thumbs).overallStatus, 'Aprovado');
+  const missing = auditSingleMovieRecord({ ...movie, posterStatus: 'missing', poster: '' },
+    { ...registry, auditEvidence: evidence }, thumbs);
+  assert.equal(missing.posterStatus, 'missing');
+  assert.notEqual(missing.overallStatus, 'Aprovado');
   assert.equal(auditSingleMovieRecord(movie, { ...registry, size: 4096, auditEvidence: evidence }, thumbs).overallStatus, 'Aguardando análise');
   assert.equal(auditSingleMovieRecord(movie, { ...registry, auditEvidence: {
     ...evidence, source: { status: 'failed', code: 'corrupt_confirmed' }
