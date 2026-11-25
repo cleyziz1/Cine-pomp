@@ -52,7 +52,7 @@ export function normalizeTitleForMatch(text) {
 export function isFallbackOrMissingPoster(movie) {
   if (!movie || !movie.poster) return true;
   const poster = String(movie.poster).trim();
-  if (!poster) return true;
+  if (!poster || poster === '/assets/poster-placeholder.svg') return true;
   if (poster.includes('placehold.co')) return true;
   if (poster.includes('poster_fallback.jpg')) return true;
   if (poster.startsWith('data:image/svg+xml')) return true;
@@ -83,13 +83,13 @@ export function buildSearchQueries(movie) {
   const candidates = [];
   const pushQuery = (q) => {
     const clean = String(q || '').replace(/\s+/g, ' ').trim();
-    if (clean && clean.length >= 2 && !candidates.some((c) => normalizeTitleForMatch(c) === normalizeTitleForMatch(clean))) {
+    if (clean && clean.length >= 2 && !candidates.some((c) => c.toLowerCase() === clean.toLowerCase())) {
       candidates.push(clean);
     }
   };
 
-  pushQuery(parsedFromTitle.title || rawTitle);
   pushQuery(parsedFromFile.title);
+  pushQuery(parsedFromTitle.title || rawTitle);
 
   // Variantes sem sufixos comuns de tradução ou divisão em partes apenas como consulta secundária
   for (const base of [...candidates]) {
@@ -101,12 +101,17 @@ export function buildSearchQueries(movie) {
 
     const beforeColon = base.split(/[:\-–—]/)[0].trim();
     if (beforeColon !== base && beforeColon.length >= 5) pushQuery(beforeColon);
+    pushQuery(base.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+    pushQuery(base.replace(/^(?:o|a|os|as|um|uma|the|an)\s+/i, ''));
+    const words = base.split(' ');
+    if (words.length >= 3 && !/\d$/.test(base)) pushQuery(words.slice(0, -1).join(' '));
+    if (words.length >= 4 && !/\d$/.test(base)) pushQuery(words.slice(0, -2).join(' '));
   }
 
   return {
     primaryTitle: candidates[0] || rawTitle || parsedFromFile.title || 'Filme',
     year: validYear,
-    queries: candidates.slice(0, 4)
+    queries: candidates.slice(0, 5)
   };
 }
 
@@ -189,9 +194,8 @@ export async function tmdbFetchJson(path, params, tmdbInput, options = {}) {
         headers: auth.headers,
         signal: controller ? controller.signal : undefined
       });
-      if (timer) clearTimeout(timer);
-
       if (res.status === 429 || res.status >= 500) {
+        await res.body?.cancel();
         const retryAfterSec = Number(res.headers.get('retry-after') || 0);
         const waitMs = retryAfterSec > 0 ? Math.min(4000, retryAfterSec * 1000) : 300 * Math.pow(2, attempt);
         if (attempt < maxRetries) {
@@ -204,6 +208,7 @@ export async function tmdbFetchJson(path, params, tmdbInput, options = {}) {
       }
 
       if (!res.ok) {
+        await res.body?.cancel();
         const err = new Error(`TMDB HTTP ${res.status}`);
         err.status = res.status;
         throw err;
@@ -218,6 +223,8 @@ export async function tmdbFetchJson(path, params, tmdbInput, options = {}) {
         continue;
       }
       throw lastErr;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
   throw lastErr || new Error('Falha ao consultar TMDB');
@@ -336,8 +343,8 @@ export function scoreTmdbCandidate(input, details) {
   const actualRuntimeMin = details && Number(details.runtime) > 15 ? Number(details.runtime) : 0;
   if (expectedRuntimeMin > 0 && actualRuntimeMin > 0) {
     const runtimeDiff = Math.abs(expectedRuntimeMin - actualRuntimeMin);
-    if (runtimeDiff <= 8) runtimeFactor = 0.06;
-    else if (runtimeDiff <= 20) runtimeFactor = 0.02;
+    if (runtimeDiff <= expectedRuntimeMin * 0.10) runtimeFactor = 0.06;
+    else if (runtimeDiff <= expectedRuntimeMin * 0.20) runtimeFactor = 0.02;
     else runtimeFactor = -0.08;
   }
 
@@ -372,18 +379,19 @@ function mapGenresToCategory(genres, mediaType) {
 }
 
 export async function searchTmdbCandidates(query, year, tmdbKey, options = {}) {
-  const { mediaType = 'movie', includeDetails = true, maxCandidates = 5, fetchImpl = fetch } = options;
+  const { mediaType = 'movie', includeDetails = true, maxCandidates = 5, maxSearchRuns = 5, maxRetries, fetchImpl = fetch } = options;
   const searchPath = mediaType === 'tv' ? '/search/tv' : '/search/movie';
 
-  const searchRuns = [];
-  if (year) {
-    searchRuns.push({ query, year, language: 'pt-BR', include_adult: 'false' });
-  }
-  searchRuns.push({ query, language: 'pt-BR', include_adult: 'false' });
+  const yearParam = mediaType === 'tv' ? 'first_air_date_year' : 'primary_release_year';
+  const searchRuns = [year && { [yearParam]: year }, {},
+    year && { [yearParam]: String(Number(year) - 1) },
+    year && { [yearParam]: String(Number(year) + 1) }].filter(Boolean)
+    .map(params => ({ query, ...params, language: 'pt-BR', include_adult: 'false' }));
+  searchRuns.push({ query, language: 'en-US', include_adult: 'false' });
 
   const rawMap = new Map();
-  for (const params of searchRuns) {
-    const data = await tmdbFetchJson(searchPath, params, tmdbKey, { fetchImpl });
+  for (const params of searchRuns.slice(0, maxSearchRuns)) {
+    const data = await tmdbFetchJson(searchPath, params, tmdbKey, { fetchImpl, maxRetries });
     const list = Array.isArray(data && data.results) ? data.results : [];
     for (const item of list.slice(0, 8)) {
       if (item && item.id && !rawMap.has(item.id)) {
@@ -408,10 +416,11 @@ export async function searchTmdbCandidates(query, year, tmdbKey, options = {}) {
           include_image_language: 'pt,pt-BR,en,null'
         },
         tmdbKey,
-        { fetchImpl, maxRetries: 2 }
+        { fetchImpl, maxRetries: maxRetries ?? 2 }
       );
       detailed.push({ ...det, media_type: mediaType });
-    } catch (_) {
+    } catch (error) {
+      if ([401, 403, 429].includes(error.status) || error.status >= 500) throw error;
       detailed.push(hit);
     }
   }
@@ -509,7 +518,7 @@ async function searchItunesBrCandidates(primaryTitle, year, fetchImpl = fetch) {
 }
 
 export async function identifyMovieWithTmdb(movie, options = {}) {
-  const { tmdbKey, fetchImpl = fetch, force = false, useStoreArtwork = false } = options;
+  const { tmdbKey, fetchImpl = fetch, force = false, useStoreArtwork = false, maxRetries } = options;
 
   if (!force && (movie.manualOverride || movie.posterLocked)) {
     return {
@@ -521,7 +530,7 @@ export async function identifyMovieWithTmdb(movie, options = {}) {
 
   const { primaryTitle, year, queries } = buildSearchQueries(movie);
   const runtimeMinutes =
-    Number(movie.runtimeMinutes || 0) ||
+    (Number(movie.videoMediaMetadata?.durationMillis || movie.durationMillis) / 60000) ||
     (Number(movie.duration || 0) > 60 ? Math.round(Number(movie.duration) / 60) : 0);
 
   const scoringInput = {
@@ -546,17 +555,19 @@ export async function identifyMovieWithTmdb(movie, options = {}) {
         const details = await tmdbFetchJson(`/${confirmedType}/${confirmedId}`, {
           language: 'pt-BR', append_to_response: 'alternative_titles,images,translations',
           include_image_language: 'pt,pt-BR,en,null'
-        }, tmdbKey, { fetchImpl });
+        }, tmdbKey, { fetchImpl, maxRetries });
         if (String(details?.id) !== confirmedId) throw new Error('TMDB retornou um identificador diferente.');
         const match = formatCandidateSummary({ ...details, media_type: confirmedType }, { confidence: 1, bestTitleScore: 1 });
         return { status: match.poster ? IDENTIFICATION_STATUS.AUTO_MATCHED : IDENTIFICATION_STATUS.PENDING,
           confidence: 1, match: match.poster ? match : null, candidates: [match], parsedQuery: { primaryTitle, year } };
       }
-      for (const q of queries) {
+      for (const [index, q] of queries.entries()) {
         const results = await searchTmdbCandidates(q, year, tmdbKey, {
           mediaType: 'movie',
-          includeDetails: true,
+          includeDetails: index === 0,
           maxCandidates: 5,
+          maxSearchRuns: index === 0 ? 5 : 2,
+          maxRetries,
           fetchImpl
         });
         for (const det of results) {
@@ -572,6 +583,8 @@ export async function identifyMovieWithTmdb(movie, options = {}) {
           mediaType: 'tv',
           includeDetails: true,
           maxCandidates: 3,
+          maxSearchRuns: 2,
+          maxRetries,
           fetchImpl
         });
         for (const det of tvResults) {
@@ -684,13 +697,13 @@ export function applyIdentificationResultToMovie(movie, result) {
     if (m.runtimeMinutes) next.runtimeMinutes = m.runtimeMinutes;
     if (Array.isArray(m.genres) && m.genres.length > 0) next.genres = m.genres;
     if (m.originalLanguage) next.originalLanguage = m.originalLanguage;
-    if (m.rating) next.rating = m.rating;
+    next.rating = m.rating ?? null;
     if (!next.category || next.category === 'Filmes do Google Drive' || next.category === 'Auto') {
       next.category = m.category || 'Lançamentos & Destaques';
     }
     if (m.poster) next.poster = m.poster;
     if (m.backdrop) next.backdrop = m.backdrop;
-    if (m.overview) next.overview = m.overview;
+    next.overview = m.overview || '';
     next.metadataSource = m.source === 'itunes_br' ? 'itunes_br' : 'tmdb_api';
     next.posterSource = m.source === 'itunes_br' ? 'itunes_br' : (m.posterLang === 'pt-BR' ? 'tmdb_pt_br' : `tmdb_${m.posterLang || 'api'}`);
     next.matchConfidence = m.confidence;
@@ -755,7 +768,13 @@ export function applyManualSelectionToMovie(movie, selection) {
   if (selection.originalLanguage) next.originalLanguage = selection.originalLanguage;
   if (selection.rating) next.rating = String(selection.rating);
   if (selection.category) next.category = selection.category;
-  if (selection.poster) next.poster = selection.poster;
+  if (selection.poster && selection.poster !== movie.poster) {
+    next.poster = selection.poster;
+    next.posterStatus = 'review';
+    next.posterCheckedAt = null;
+    next.posterLocal = null;
+    next.posterVariants = null;
+  }
   if (selection.backdrop) next.backdrop = selection.backdrop;
   else if (selection.poster && !next.backdrop) next.backdrop = selection.poster;
   if (selection.overview !== undefined && selection.overview !== null && String(selection.overview).trim() !== '') {
@@ -892,7 +911,8 @@ export async function runBatchIdentificationJob(manager, getMovies, applyUpdates
     concurrency = 2,
     fetchImpl = fetch,
     reason = 'manual_batch',
-    onProgress = null
+    onProgress = null,
+    resolveTarget = null
   } = options;
 
   const dedupeKey = Array.isArray(movieIds) && movieIds.length > 0
@@ -931,7 +951,11 @@ export async function runBatchIdentificationJob(manager, getMovies, applyUpdates
   for (const m of allMovies) {
     if (!m || !m.id) continue;
     if (Array.isArray(movieIds) && movieIds.length > 0 && !movieIds.includes(m.id)) continue;
-    if (!force && (m.manualOverride || m.posterLocked)) continue;
+    if (m.manualOverride || m.posterLocked || m.customEdited) continue;
+    if (resolveTarget) {
+      targets.push(m);
+      continue;
+    }
 
     let brokenPoster = false;
     if (checkBrokenImages && !isFallbackOrMissingPoster(m) && String(m.poster || '').startsWith('http')) {
@@ -961,12 +985,20 @@ export async function runBatchIdentificationJob(manager, getMovies, applyUpdates
     while (cursor < targets.length) {
       const idx = cursor++;
       const target = targets[idx];
-      const result = await identifyMovieWithTmdb(target, { tmdbKey, fetchImpl, force });
+      let resolution;
+      try {
+        resolution = resolveTarget ? await resolveTarget(target) : null;
+      } catch {
+        job.errors++;
+        job.processed++;
+        continue;
+      }
+      const result = resolution?.result || await identifyMovieWithTmdb(target, { tmdbKey, fetchImpl, force });
 
       if (result.skipped) {
         job.skipped++;
       } else {
-        const updated = applyIdentificationResultToMovie(target, result);
+        const updated = resolution?.movie || applyIdentificationResultToMovie(target, result);
         updatedMoviesMap.set(updated.id, updated);
         job.updatedIds.push(updated.id);
 

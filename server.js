@@ -11,7 +11,8 @@ const { Server } = require('socket.io');
 const { CatalogError, catalogOnlyDrive, catalogRevision, normalizeTombstones, hiddenDriveIds,
   listTombstones, addDriveMovie, removeDriveMovie, restoreDriveMovie } = require('./src/shared/catalog-tombstones.mjs');
 const { CINE_POSTER, initialCoverMetadata, queueCatalogCover, resolveCatalogMetadata,
-  applyDueCatalogCoverJobs } = require('./src/shared/catalog-cover-jobs.mjs');
+  applyDueCatalogCoverJobs, coverEvidence, coverCounts, coverLocked, coverRepairCandidates,
+  publicCoverFields, queueDailyCoverRepairs, resolveVerifiedCover, storeVerifiedCover, POSTER_CACHE_CONTROL } = require('./src/shared/catalog-cover-jobs.mjs');
 const {
   SECURITY_HEADERS,
   generateRequestId,
@@ -34,11 +35,9 @@ const {
 } = require('./src/shared/watch-together-engine.mjs');
 const {
   IDENTIFICATION_STATUS,
-  identifyMovieWithTmdb,
   searchTmdbCandidates,
   scoreTmdbCandidate,
   selectBestPosterAndBackdrop,
-  applyIdentificationResultToMovie,
   applyManualSelectionToMovie,
   analyzeCatalogIdentification,
   createIdentificationBatchManager,
@@ -319,6 +318,39 @@ app.post('/api/auth/login', (req, res) => {
   });
 });
 
+const coverDirectory = process.env.CINE_POSTER_DIRECTORY ? path.resolve(process.env.CINE_POSTER_DIRECTORY) : null;
+
+function localCoverOptions() {
+  return {
+    tmdbKey: getLocalTmdbAuth(),
+    omdbKey: process.env.CINE_OMDB_ARTWORK_ALLOWED === '1' ? process.env.OMDB_API_KEY : null,
+    driveAllowed: Boolean(coverDirectory && process.env.CINE_PUBLIC_DRIVE_THUMBNAILS === '1'),
+    savePoster: coverDirectory ? image => storeVerifiedCover(async (digest, value) => {
+      await fs.promises.mkdir(coverDirectory, { recursive: true });
+      const filename = path.join(coverDirectory, digest);
+      const temporary = filename + '.' + crypto.randomUUID() + '.tmp';
+      await fs.promises.writeFile(temporary, value.bytes);
+      await fs.promises.rename(temporary, filename);
+      await fs.promises.writeFile(filename + '.type', value.type);
+    }, image) : undefined
+  };
+}
+
+app.get('/api/posters/:digest', async (req, res) => {
+  if (!coverDirectory || !/^[a-f0-9]{64}$/.test(req.params.digest)) return res.sendStatus(404);
+  const filename = path.join(coverDirectory, req.params.digest);
+  try {
+    const type = await fs.promises.readFile(filename + '.type', 'utf8');
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(type)) return res.sendStatus(404);
+    res.set('Content-Type', type);
+    res.set('Cache-Control', POSTER_CACHE_CONTROL);
+    res.set('ETag', '"' + req.params.digest + '"');
+    return res.sendFile(filename, { cacheControl: false });
+  } catch {
+    return res.sendStatus(404);
+  }
+});
+
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
@@ -336,6 +368,7 @@ app.get('/api/health', (_req, res) => {
     },
     environment: process.env.NODE_ENV || 'development',
     adminConfigured: IS_ADMIN_CONFIGURED,
+    tmdbConfigured: resolveTmdbAuth(getLocalTmdbAuth()).hasAuth,
     officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
     totalMovies: Array.isArray(driveCatalog.movies) ? driveCatalog.movies.length : 0,
     timestamp: new Date().toISOString()
@@ -599,15 +632,10 @@ function enrichMovieWithPlaybackInfo(movie) {
   if (!movie || !movie.driveFileId) return movie;
   const fileId = movie.driveFileId;
   const cachedDiag = codecProbeCache.get(fileId) || (mediaRegistry && mediaRegistry.files && mediaRegistry.files[fileId]);
-  const posterFallbackUrl = `/media_cache/${fileId}/poster_fallback.jpg`;
-  const cleanPoster =
-    movie.poster && !movie.poster.includes('placehold.co') ? movie.poster : posterFallbackUrl;
-
   if (!cachedDiag) {
     return {
       ...movie,
-      poster: cleanPoster,
-      posterFallbackUrl,
+      ...publicCoverFields(movie),
       duration: Number(movie.duration) || 0,
       container: /\.mkv$/i.test(movie.driveFileName || movie.fileName || '') ? 'mkv' : 'mp4',
       requiresAudioFallbackOrRemux: false,
@@ -649,12 +677,11 @@ function enrichMovieWithPlaybackInfo(movie) {
 
   return {
     ...movie,
-    poster: cleanPoster,
-    posterFallbackUrl,
+    ...publicCoverFields(movie),
     duration: duration > 0 ? duration : movie.duration || 0,
     container: cachedDiag.container || movie.container || 'mp4',
-    videoCodecs: cachedDiag.videoCodecs || ['H.264 (AVC)'],
-    audioCodecs: cachedDiag.audioCodecs || ['AAC'],
+    videoCodecs: cachedDiag.videoCodecs || [],
+    audioCodecs: cachedDiag.audioCodecs || [],
     hasSidecarAudio0,
     sidecarAudioHlsUrl,
     sidecarAudioUrl,
@@ -763,7 +790,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       rawUrl,
       category = 'Lançamentos & Destaques',
       year = '',
-      rating = '8.5',
+      rating = null,
       poster = '',
       backdrop = '',
       overview = '',
@@ -807,14 +834,8 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
     }
 
     const manualPosterProvided = Boolean(String(poster || '').trim());
-    if (!finalPoster) {
-      finalPoster = CINE_POSTER;
-    }
     if (!finalBackdrop) {
       finalBackdrop = finalPoster;
-    }
-    if (!finalOverview) {
-      finalOverview = 'Filme armazenado no seu Google Drive pessoal pronto para reprodução sincronizada.';
     }
 
     const movieObj = {
@@ -829,7 +850,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       originalLanguage: (autoMeta && autoMeta.originalLanguage) || '',
       tmdbId: (autoMeta && autoMeta.tmdbId) || null,
       mediaType: (autoMeta && autoMeta.mediaType) || 'movie',
-      rating: finalRating,
+      rating: finalRating || null,
       category: finalCategory === 'Auto' ? 'Lançamentos & Destaques' : finalCategory,
       featured: Boolean(featured),
       driveFileId,
@@ -839,7 +860,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       backdrop: finalBackdrop,
       overview: finalOverview,
       metadataSource: manualPosterProvided ? 'manual_custom' : (autoMeta && autoMeta.metadataSource) || 'pending_review',
-      posterSource: manualPosterProvided ? 'manual_custom' : (autoMeta && autoMeta.posterSource) || 'ffmpeg_frame_fallback',
+      posterSource: manualPosterProvided ? 'manual_custom' : (autoMeta && autoMeta.posterSource) || 'pending_placeholder',
       matchScore: manualPosterProvided ? 1.0 : (autoMeta && autoMeta.matchScore) || 0,
       matchConfidence: manualPosterProvided ? 1.0 : (autoMeta && autoMeta.matchConfidence) || 0,
       identificationStatus: manualPosterProvided
@@ -857,7 +878,8 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
     saveDriveCatalog(added.catalog);
     driveCatalog = added.catalog;
     io.emit('catalog_synced', { movies: driveCatalog.movies });
-    res.json({ success: true, movie: added.movie });
+    res.json({ success: true, movie: enrichMovieWithPlaybackInfo(added.movie) });
+    void runLocalCoverQueue().catch(() => {});
   } catch (err) {
     res.status(err instanceof CatalogError ? err.status : 500).json({ error: err.message, code: err.code });
   }
@@ -885,6 +907,9 @@ app.put('/api/drive/movies/:id', requireAdmin, (req, res) => {
     overview: overview !== undefined ? String(overview).trim() : existing.overview,
     featured: featured !== undefined ? Boolean(featured) : existing.featured,
     customEdited: true,
+    ...(poster !== undefined && String(poster).trim() !== existing.poster ? {
+      posterStatus: posterEdited ? 'review' : 'missing', posterLocal: null, posterCheckedAt: null, posterVariants: null
+    } : {}),
     manualOverride: posterEdited ? true : (manualOverride !== undefined ? Boolean(manualOverride) : Boolean(existing.manualOverride)),
     posterLocked: posterEdited ? true : (posterLocked !== undefined ? Boolean(posterLocked) : Boolean(existing.posterLocked)),
     identificationStatus: posterEdited ? IDENTIFICATION_STATUS.MANUAL_LOCKED : existing.identificationStatus,
@@ -1203,7 +1228,7 @@ async function syncDriveFolderById(folderId, options = {}) {
         originalLanguage: (meta && meta.originalLanguage) || '',
         tmdbId: (meta && meta.tmdbId) || null,
         mediaType: (meta && meta.mediaType) || 'movie',
-        rating: '',
+        rating: null,
         category:
           defaultCategory !== 'Auto'
             ? defaultCategory
@@ -1217,14 +1242,14 @@ async function syncDriveFolderById(folderId, options = {}) {
         rawUrl: `https://drive.google.com/file/d/${file.fileId}/view`,
         streamUrl: `/api/gdrive/stream/${file.fileId}`,
         poster:
-          (meta && meta.poster) || `/media_cache/${file.fileId}/poster_fallback.jpg`,
+          (meta && meta.poster) || CINE_POSTER,
         backdrop:
           (meta && meta.backdrop) ||
           (meta && meta.poster) ||
-          `/media_cache/${file.fileId}/poster_fallback.jpg`,
+          CINE_POSTER,
         posterFallbackUrl: CINE_POSTER,
         metadataSource: (meta && meta.metadataSource) || 'pending_review',
-        posterSource: (meta && meta.posterSource) || 'ffmpeg_frame_fallback',
+        posterSource: (meta && meta.posterSource) || 'pending_placeholder',
         matchScore: (meta && meta.matchScore) || 0,
         matchConfidence: (meta && meta.matchConfidence) || 0,
         identificationStatus: (meta && meta.identificationStatus) || IDENTIFICATION_STATUS.PENDING,
@@ -1235,7 +1260,7 @@ async function syncDriveFolderById(folderId, options = {}) {
         lastMetadataUpdatedAt: new Date().toISOString(),
         overview:
           (meta && meta.overview) ||
-          `Arquivo sincronizado da pasta oficial do Google Drive (${file.fileName}).`,
+          '',
         stages: {
           imported: true,
           metadata: false,
@@ -1358,14 +1383,7 @@ async function runAutomaticDriveFolderSync(trigger = 'scheduler') {
       durationMs: result.durationMs || 0,
       error: result.error || null
     };
-    const changes = await applyDueCatalogCoverJobs(driveCatalog.movies, { tmdbKey: getLocalTmdbAuth() });
-    if (changes.size) {
-      driveCatalog.movies = driveCatalog.movies.map(movie => {
-        const entry = changes.get(movie.id);
-        return entry?.original === movie ? entry.movie : movie;
-      });
-      saveDriveCatalog(driveCatalog);
-    }
+    await runLocalCoverQueue();
     buildLocalAudiovisualAuditReport('scheduler');
     return result;
   } catch (err) {
@@ -1376,6 +1394,31 @@ async function runAutomaticDriveFolderSync(trigger = 'scheduler') {
   } finally {
     isAutoSyncRunning = false;
   }
+}
+
+let localCoverDrain = null;
+function runLocalCoverQueue() {
+  if (!localCoverDrain) {
+    localCoverDrain = (async () => {
+      const queued = queueDailyCoverRepairs(driveCatalog.movies);
+      if (queued !== driveCatalog.movies) {
+        const pending = { ...driveCatalog, movies: queued };
+        saveDriveCatalog(pending);
+        driveCatalog = pending;
+      }
+      const changes = await applyDueCatalogCoverJobs(driveCatalog.movies, localCoverOptions());
+      if (!changes.size) return;
+      const movies = driveCatalog.movies.map(movie => {
+        const entry = changes.get(movie.id);
+        return entry?.original === movie ? entry.movie : movie;
+      });
+      const updatedCatalog = { ...driveCatalog, movies, lastMetadataSyncAt: new Date().toISOString() };
+      saveDriveCatalog(updatedCatalog);
+      driveCatalog = updatedCatalog;
+      io.emit('catalog_synced', { movies: movies.map(enrichMovieWithPlaybackInfo) });
+    })().finally(() => { localCoverDrain = null; });
+  }
+  return localCoverDrain;
 }
 
 // Sincronizar uma PASTA INTEIRA compartilhada do Google Drive (PROTEGIDO POR RBAC: APENAS ADMINISTRADOR)
@@ -1406,6 +1449,7 @@ app.post('/api/drive/sync-folder', requireAdmin, async (req, res) => {
     }
 
     res.json(result);
+    void runLocalCoverQueue().catch(() => {});
   } catch (err) {
     res.status(500).json({ error: 'Erro ao sincronizar pasta do Drive: ' + err.message });
   }
@@ -1561,61 +1605,17 @@ app.get('/api/admin/movies-health', requireAdmin, (req, res) => {
       (mediaRegistry && mediaRegistry.files && mediaRegistry.files[fileId]) ||
       codecProbeCache.get(fileId) ||
       null;
-    const hasOriginal = Boolean(fileId && (!regEntry || (regEntry.size || (regEntry.driveMeta && regEntry.driveMeta.size) || 0) > 0));
-    const hasMeta = Boolean(m.title && m.year && m.overview);
-    const hasPoster = Boolean(m.poster && !m.poster.includes('placehold.co'));
-    const vCodec =
-      (regEntry && regEntry.videoCodecs && regEntry.videoCodecs.join(', ')) || 'H.264 (AVC)';
-    const aCodec =
-      (regEntry && regEntry.audioCodecs && regEntry.audioCodecs.join(', ')) || 'AAC';
-    const hasSidecar = Boolean(
-      (regEntry && regEntry.hasSidecarAudio0) ||
-        fs.existsSync(path.join(PUBLIC_MEDIA_CACHE_DIR, fileId || '', 'audio_0.m4a'))
-    );
-    const hasCompatMp4 = Boolean(
-      (regEntry && regEntry.hasCompatMp4) ||
-        fs.existsSync(path.join(PUBLIC_MEDIA_CACHE_DIR, fileId || '', 'compat.mp4')) ||
-        getPreparedMp4Path(fileId, 0)
-    );
-    const primaryCompat = Boolean(
-      !regEntry ||
-        regEntry.primaryTrackCompat ||
-        regEntry.browserAudioSupported ||
-        (regEntry.audioTracks && regEntry.audioTracks[0] && regEntry.audioTracks[0].browserSupported)
-    );
-    const compatAvailable = Boolean(
-      primaryCompat ||
-        (regEntry && regEntry.isEbmlRemappableDual) ||
-        hasSidecar ||
-        hasCompatMp4
-    );
-    const compatMode = primaryCompat
-      ? 'native_aac_opus_mp3'
-      : regEntry && regEntry.isEbmlRemappableDual
-      ? 'ebml_dual_aac_plus_sidecar_ptbr'
-      : hasSidecar
-      ? 'sidecar_aac_m4a'
-      : hasCompatMp4
-      ? 'compat_mp4_h264_aac'
-      : 'on_demand_ffmpeg_aac';
-    const hasThumbs = Boolean(
-      fs.existsSync(path.join(PUBLIC_MEDIA_CACHE_DIR, fileId || '', 'sprite.jpg')) ||
-        (regEntry && regEntry.hasThumbnailsSprite)
-    );
-
-    const errors = [];
-    if (!hasOriginal) errors.push('Arquivo original ausente ou inacessível.');
-    if (!compatAvailable) errors.push('Versão compatível de áudio pendente.');
-
-    const overallStatus =
-      errors.length > 0
-        ? 'Erro'
-        : hasOriginal && hasMeta && hasPoster && compatAvailable && hasThumbs
-        ? 'Pronto'
-        : 'Parcialmente disponível';
-
-    const fileSize =
-      (regEntry && (regEntry.size || (regEntry.driveMeta && regEntry.driveMeta.size))) || m.size || 0;
+    const audit = auditSingleMovieRecord(m, regEntry);
+    const { hasMeta, hasPoster } = coverEvidence(m);
+    const hasOriginal = audit.sourceConfirmed;
+    const vCodec = audit.videoCodec;
+    const aCodec = audit.audioCodec;
+    const compatAvailable = audit.audioVerified;
+    const compatMode = compatAvailable ? 'verified' : 'unknown';
+    const hasThumbs = audit.previewVerified;
+    const errors = audit.evidenceMissing;
+    const overallStatus = audit.overallStatus === 'Aprovado' ? 'Pronto' : 'Parcialmente disponível';
+    const fileSize = Number(regEntry?.size || regEntry?.driveMeta?.size || m.size) || 0;
 
     return {
       id: m.id,
@@ -1624,11 +1624,11 @@ app.get('/api/admin/movies-health', requireAdmin, (req, res) => {
       year: m.year,
       fileName: m.fileName || (regEntry && regEntry.fileName) || `${fileId}.mp4`,
       overallStatus,
-      stages: m.stages || {
+      stages: {
         imported: true,
         metadata: hasMeta,
         poster: hasPoster,
-        codecs: Boolean(regEntry),
+        codecs: audit.videoCodecs.length > 0 && audit.audioCodecs.length > 0,
         audio_compat: compatAvailable,
         thumbnails: hasThumbs,
         ready: overallStatus === 'Pronto'
@@ -1636,24 +1636,26 @@ app.get('/api/admin/movies-health', requireAdmin, (req, res) => {
       originalFileFound: hasOriginal,
       fileSizeMB: fileSize ? Number((fileSize / 1048576).toFixed(1)) : 0,
       metadataLoaded: hasMeta,
-      matchScore: m.matchScore || 0.98,
+      metadataStatus: audit.metadataStatus,
+      posterStatus: audit.posterStatus,
+      matchScore: m.matchScore ?? null,
       needsReview: Boolean(m.needsReview),
       posterFound: hasPoster,
-      posterSource: m.posterSource || 'tmdb_pt_br',
+      posterSource: m.posterSource || null,
       posterUrl: m.poster,
-      posterFallbackUrl: m.posterFallbackUrl || `/media_cache/${fileId}/poster_fallback.jpg`,
+      posterFallbackUrl: m.posterFallbackUrl || CINE_POSTER,
       container: (regEntry && regEntry.container) || m.container || 'mp4',
       durationSec: Math.round((regEntry && (regEntry.durationSec || regEntry.duration)) || m.duration || 0),
       videoCodec: vCodec,
       audioCodec: aCodec,
       compatibleVersionAvailable: compatAvailable,
       compatibleMode: compatMode,
-      streamUrlFunctional: true,
+      streamUrlFunctional: audit.streamVerified,
       streamUrl: m.recommendedCustomPlayerUrl || `/api/videos/${fileId}/stream`,
       thumbnailsGenerated: hasThumbs,
       spriteUrl: `/media_cache/${fileId}/sprite.jpg`,
       vttUrl: `/api/videos/${fileId}/thumbnails.vtt`,
-      lastPlaybackTest: (regEntry && regEntry.updatedAt) || driveCatalog.lastReconciledAt,
+      lastPlaybackTest: audit.evidenceAt,
       lastSyncAt: driveCatalog.lastReconciledAt || new Date().toISOString(),
       processingErrors: errors
     };
@@ -1702,14 +1704,24 @@ app.get('/api/admin/movie-identification/status', requireAdmin, (_req, res) => {
   });
 });
 
+app.get('/api/admin/covers/status', requireAdmin, (_req, res) => {
+  res.set('Cache-Control', 'no-store').json({ ok: true, counts: coverCounts(driveCatalog.movies) });
+});
+
 app.post('/api/admin/movie-identification/run-batch', requireAdmin, async (req, res) => {
   const tmdbKey = getLocalTmdbAuth();
-  const { movieIds = null, force = false, checkBrokenImages = false, wait = false } = req.body || {};
+  const { movieIds = null, wait = false, dryRun = false } = req.body || {};
+  const selected = coverRepairCandidates(driveCatalog.movies, movieIds);
+  if (dryRun === true) {
+    const movies = selected.map(m => ({ id: m.id, title: m.title, posterStatus: coverEvidence(m).posterStatus }));
+    return res.json({ ok: true, dryRun: true, total: movies.length, movies });
+  }
   const batchPromise = runBatchIdentificationJob(
     localIdentificationManager,
-    () => driveCatalog.movies,
+    () => selected,
     async (updatedMap) => {
-      driveCatalog.movies = driveCatalog.movies.map((m) => updatedMap.get(m.id) || m);
+      const original = new Map(selected.map(m => [m.id, m]));
+      driveCatalog.movies = driveCatalog.movies.map(m => original.get(m.id) === m ? updatedMap.get(m.id) || m : m);
       driveCatalog.lastMetadataSyncAt = new Date().toISOString();
       saveDriveCatalog(driveCatalog);
       io.emit('catalog_synced', {
@@ -1717,7 +1729,8 @@ app.post('/api/admin/movie-identification/run-batch', requireAdmin, async (req, 
         lastReconciledAt: driveCatalog.lastReconciledAt
       });
     },
-    { tmdbKey, movieIds, force, checkBrokenImages, concurrency: 2, reason: 'admin_batch' }
+    { tmdbKey, movieIds, concurrency: 1, reason: 'admin_batch',
+      resolveTarget: movie => resolveVerifiedCover(movie, localCoverOptions()) }
   );
 
   if (wait === true) {
@@ -1733,14 +1746,14 @@ app.post('/api/admin/movie-identification/run-batch', requireAdmin, async (req, 
 });
 
 app.post('/api/admin/movie-identification/identify/:movieId', requireAdmin, async (req, res) => {
-  const tmdbKey = getLocalTmdbAuth();
   const targetId = req.params.movieId;
   const idx = (driveCatalog.movies || []).findIndex((m) => m.id === targetId);
   if (idx === -1) return res.status(404).json({ error: 'Filme não encontrado.' });
-  const force = req.body && req.body.force !== undefined ? Boolean(req.body.force) : true;
-  const result = await identifyMovieWithTmdb(driveCatalog.movies[idx], { tmdbKey, force });
-  if (!result.skipped) {
-    driveCatalog.movies[idx] = applyIdentificationResultToMovie(driveCatalog.movies[idx], result);
+  const original = driveCatalog.movies[idx];
+  if (coverLocked(original)) return res.json({ ok: true, result: { skipped: true, reason: 'manual_locked' }, movie: original });
+  const { result, movie } = await resolveVerifiedCover(original, localCoverOptions());
+  if (driveCatalog.movies[idx] === original) {
+    driveCatalog.movies[idx] = movie;
     driveCatalog.lastMetadataSyncAt = new Date().toISOString();
     saveDriveCatalog(driveCatalog);
     io.emit('catalog_synced', {
@@ -2384,8 +2397,8 @@ function hydrateCachesFromMediaRegistry() {
         size,
         duration: Number(entry.durationSec) || 0,
         container: entry.container || 'mp4',
-        videoCodecs: entry.videoCodecs || ['H.264 (AVC)'],
-        audioCodecs: entry.audioCodecs || ['AAC'],
+        videoCodecs: entry.videoCodecs || [],
+        audioCodecs: entry.audioCodecs || [],
         audioTrackCount: audioTracks.length || 1,
         isDualAudio: audioTracks.length > 1,
         languages: audioTracks.map((t) => ({ code: t.language, label: t.languageLabel })),

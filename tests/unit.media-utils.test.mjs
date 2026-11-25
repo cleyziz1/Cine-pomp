@@ -157,3 +157,16 @@ test('Drive ID validators, security headers, request IDs, and constantTimeEqual 
   assert.equal(SECURITY_HEADERS['X-Content-Type-Options'], 'nosniff');
   assert.ok(generateRequestId().startsWith('cp_'));
 });
+
+test('cleans production release names while preserving movie and sequel titles', () => {
+  const fixtures = [
+    ['Carros 2 JohnL', 'Carros 2', ''],
+    ['Carros 2 (2011) 1080p Dublado JohnL.mp4', 'Carros 2', '2011'],
+    ['F1.O.Filme.2025.1080P.Web-Dl.Dual.5.1.mp4', 'F1 O Filme', '2025'],
+    ['Transformers.O.Inicio.2024.1080p.WEB-DL.DUAL.5.1.mkv', 'Transformers O Inicio', '2024'],
+    ['O.Corcunda.de.Notre.Dame.1996.720p.BluRay.x264.DUBLADO-WWW.BLUDV.TV.mp4', 'O Corcunda de Notre Dame', '1996'],
+    ['Carros 3 - Dublado (Series Zoiudo).mp4', 'Carros 3', ''],
+    ['Bambi.Dublado.720p.1942.WWW.DOWNLOADLIVRE.NET.mp4', 'Bambi', '1942']
+  ];
+  for (const [input, title, year] of fixtures) assert.deepEqual(parseMovieFilename(input), { title, year }, input);
+});

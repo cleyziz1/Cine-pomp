@@ -20,7 +20,8 @@ import {
 import { CatalogError, catalogOnlyDrive, catalogRevision, normalizeTombstones, hiddenDriveIds,
   listTombstones, addDriveMovie, removeDriveMovie, restoreDriveMovie } from './shared/catalog-tombstones.mjs';
 import { CINE_POSTER, initialCoverMetadata, queueCatalogCover, resolveCatalogMetadata,
-  applyDueCatalogCoverJobs } from './shared/catalog-cover-jobs.mjs';
+  applyDueCatalogCoverJobs, coverEvidence, coverCounts, coverLocked, coverRepairCandidates,
+  publicCoverFields, queueDailyCoverRepairs, resolveVerifiedCover, storeVerifiedCover, POSTER_CACHE_CONTROL } from './shared/catalog-cover-jobs.mjs';
 import {
   computeFileVersionHash,
   auditSingleMovieRecord,
@@ -39,25 +40,33 @@ import {
 } from './shared/watch-together-engine.mjs';
 import {
   IDENTIFICATION_STATUS,
-  identifyMovieWithTmdb,
   searchTmdbCandidates,
   scoreTmdbCandidate,
   selectBestPosterAndBackdrop,
-  applyIdentificationResultToMovie,
   applyManualSelectionToMovie,
   analyzeCatalogIdentification,
   createIdentificationBatchManager,
   runBatchIdentificationJob,
   resolveTmdbAuth,
-  diagnoseTmdbConnection,
-  isFallbackOrMissingPoster,
-  hasIncompleteMetadata
+  diagnoseTmdbConnection
 } from './shared/tmdb-catalog-engine.mjs';
 
 function getTmdbAuthEnv(env) {
   return {
     TMDB_READ_ACCESS_TOKEN: env && env.TMDB_READ_ACCESS_TOKEN ? String(env.TMDB_READ_ACCESS_TOKEN).trim() : '',
     TMDB_API_KEY: env && env.TMDB_API_KEY ? String(env.TMDB_API_KEY).trim() : ''
+  };
+}
+
+function workerCoverOptions(env) {
+  return {
+    tmdbKey: getTmdbAuthEnv(env),
+    omdbKey: env?.CINE_OMDB_ARTWORK_ALLOWED === '1' ? env.OMDB_API_KEY : null,
+    driveAllowed: Boolean(env?.CINE_POSTERS && env.CINE_PUBLIC_DRIVE_THUMBNAILS === '1'),
+    savePoster: env?.CINE_POSTERS ? image => storeVerifiedCover((digest, value) =>
+      env.CINE_POSTERS.put('posters/' + digest, value.bytes, {
+        httpMetadata: { contentType: value.type, cacheControl: POSTER_CACHE_CONTROL }
+      }), image) : undefined
   };
 }
 
@@ -641,8 +650,8 @@ async function probeMediaCodecsWorker(fileId, env, requestUrl) {
       size: regEntry.size,
       duration: regEntry.durationSec || 0,
       container: regEntry.container || 'mp4',
-      videoCodecs: regEntry.videoCodecs || ['H.264 (AVC)'],
-      audioCodecs: regEntry.audioCodecs || ['AAC'],
+      videoCodecs: regEntry.videoCodecs || [],
+      audioCodecs: regEntry.audioCodecs || [],
       audioTrackCount: Array.isArray(regEntry.audioTracks) ? regEntry.audioTracks.length : 1,
       isDualAudio: Array.isArray(regEntry.audioTracks) && regEntry.audioTracks.length > 1,
       languages: regEntry.languages || [{ code: 'pt-BR', label: 'Português (Brasil)' }],
@@ -1021,18 +1030,10 @@ function enrichMovieForWorkerCatalog(movie, reg) {
         : movie.category === 'Filmes do Google Drive' && curated
         ? curated.category
         : movie.category,
-    poster:
-      !movie.customEdited && curated
-        ? curated.poster
-        : movie.poster && !movie.poster.includes('placehold.co')
-        ? movie.poster
-        : `/media_cache/${fileId}/poster_fallback.jpg`,
-    backdrop:
-      !movie.customEdited && curated
-        ? curated.backdrop
-        : movie.backdrop || movie.poster || `/media_cache/${fileId}/poster_fallback.jpg`,
-    overview: !movie.customEdited && curated ? curated.overview : movie.overview,
-    posterFallbackUrl: `/media_cache/${fileId}/poster_fallback.jpg`
+    ...publicCoverFields(movie),
+    ...(!coverLocked(movie) && curated && !movie.posterStatus ? {
+      poster: curated.poster, backdrop: curated.backdrop, overview: curated.overview, rating: curated.rating || null
+    } : {})
   };
 
   if (regEntry) {
@@ -1045,8 +1046,8 @@ function enrichMovieForWorkerCatalog(movie, reg) {
     );
     enriched.duration = Math.round(regEntry.durationSec || movie.duration || 0);
     enriched.container = regEntry.container || movie.container || 'mp4';
-    enriched.videoCodecs = regEntry.videoCodecs || ['H.264 (AVC)'];
-    enriched.audioCodecs = regEntry.audioCodecs || ['AAC'];
+    enriched.videoCodecs = regEntry.videoCodecs || [];
+    enriched.audioCodecs = regEntry.audioCodecs || [];
     enriched.hasSidecarAudio0 = Boolean(regEntry.hasSidecarAudio0);
     enriched.sidecarAudioHlsUrl = regEntry.sidecarAudioHlsUrl || null;
     enriched.sidecarAudioUrl = regEntry.sidecarAudioHlsUrl || regEntry.sidecarAudioUrl || null;
@@ -1108,7 +1109,7 @@ async function discoverDriveFolderFilesWorker(folderId, env, options = {}) {
       pages++;
       const chUrl = `https://www.googleapis.com/drive/v3/changes?pageToken=${encodeURIComponent(
         pageToken
-      )}&includeRemoved=true&supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=200&fields=nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,mimeType,size,modifiedTime,trashed,parents))`;
+      )}&includeRemoved=true&supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=200&fields=nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,mimeType,size,modifiedTime,trashed,parents,videoMediaMetadata(durationMillis)))`;
       const res = await fetchWithRetry(chUrl, {
         headers: { Authorization: `Bearer ${oauthToken}` }
       });
@@ -1133,7 +1134,8 @@ async function discoverDriveFolderFilesWorker(folderId, env, options = {}) {
             fileId: fid,
             fileName: String(ch.file.name || '').trim(),
             size: Number(ch.file.size || 0),
-            modifiedTime: ch.file.modifiedTime || null
+            modifiedTime: ch.file.modifiedTime || null,
+            durationMillis: Number(ch.file.videoMediaMetadata?.durationMillis) || null
           });
         }
       }
@@ -1169,7 +1171,7 @@ async function discoverDriveFolderFilesWorker(folderId, env, options = {}) {
       const q = `'${folderId}' in parents and trashed = false`;
       let listUrl = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
         q
-      )}&pageSize=200&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=incompleteSearch,nextPageToken,files(id,name,mimeType,size,modifiedTime,trashed)`;
+      )}&pageSize=200&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=incompleteSearch,nextPageToken,files(id,name,mimeType,size,modifiedTime,trashed,videoMediaMetadata(durationMillis))`;
       if (pageToken) listUrl += `&pageToken=${encodeURIComponent(pageToken)}`;
       if (!oauthToken && apiKey) listUrl += `&key=${encodeURIComponent(apiKey)}`;
 
@@ -1188,7 +1190,8 @@ async function discoverDriveFolderFilesWorker(folderId, env, options = {}) {
           fileId: f.id,
           fileName: String(f.name || '').trim(),
           size: Number(f.size || 0),
-          modifiedTime: f.modifiedTime || null
+          modifiedTime: f.modifiedTime || null,
+          durationMillis: Number(f.videoMediaMetadata?.durationMillis) || null
         });
       }
       pageToken = data.nextPageToken || null;
@@ -1330,7 +1333,7 @@ async function reconcileDriveFolderWorker(env, requestUrl, options = {}) {
             originalLanguage: (autoMeta && autoMeta.originalLanguage) || '',
             tmdbId: (autoMeta && autoMeta.tmdbId) || null,
             mediaType: (autoMeta && autoMeta.mediaType) || 'movie',
-            rating: '',
+            rating: null,
             category:
               defaultCategory !== 'Auto'
                 ? defaultCategory
@@ -1341,13 +1344,13 @@ async function reconcileDriveFolderWorker(env, requestUrl, options = {}) {
             fileName: file.fileName,
             rawUrl: `https://drive.google.com/file/d/${file.fileId}/view`,
             streamUrl: `/api/videos/${file.fileId}/stream`,
-            poster: (autoMeta && autoMeta.poster) || `/media_cache/${file.fileId}/poster_fallback.jpg`,
-            backdrop: (autoMeta && autoMeta.backdrop) || `/media_cache/${file.fileId}/poster_fallback.jpg`,
+            poster: (autoMeta && autoMeta.poster) || CINE_POSTER,
+            backdrop: (autoMeta && autoMeta.backdrop) || CINE_POSTER,
             overview:
               (autoMeta && autoMeta.overview) ||
-              `Arquivo sincronizado automaticamente da pasta do Google Drive (${file.fileName}).`,
+              '',
             metadataSource: (autoMeta && autoMeta.metadataSource) || 'pending_review',
-            posterSource: (autoMeta && autoMeta.posterSource) || 'ffmpeg_frame_fallback',
+            posterSource: (autoMeta && autoMeta.posterSource) || 'pending_placeholder',
             matchScore: (autoMeta && autoMeta.matchScore) || 0,
             matchConfidence: (autoMeta && autoMeta.matchConfidence) || 0,
             identificationStatus: (autoMeta && autoMeta.identificationStatus) || IDENTIFICATION_STATUS.PENDING,
@@ -1444,7 +1447,7 @@ async function reconcileDriveFolderWorker(env, requestUrl, options = {}) {
             originalLanguage: (autoMeta && autoMeta.originalLanguage) || '',
             tmdbId: (autoMeta && autoMeta.tmdbId) || null,
             mediaType: (autoMeta && autoMeta.mediaType) || 'movie',
-            rating: '',
+            rating: null,
             category:
               defaultCategory !== 'Auto'
                 ? defaultCategory
@@ -1455,13 +1458,13 @@ async function reconcileDriveFolderWorker(env, requestUrl, options = {}) {
             fileName: file.fileName,
             rawUrl: `https://drive.google.com/file/d/${file.fileId}/view`,
             streamUrl: `/api/videos/${file.fileId}/stream`,
-            poster: (autoMeta && autoMeta.poster) || `/media_cache/${file.fileId}/poster_fallback.jpg`,
-            backdrop: (autoMeta && autoMeta.backdrop) || `/media_cache/${file.fileId}/poster_fallback.jpg`,
+            poster: (autoMeta && autoMeta.poster) || CINE_POSTER,
+            backdrop: (autoMeta && autoMeta.backdrop) || CINE_POSTER,
             overview:
               (autoMeta && autoMeta.overview) ||
-              `Arquivo sincronizado automaticamente da pasta do Google Drive (${file.fileName}).`,
+              '',
             metadataSource: (autoMeta && autoMeta.metadataSource) || 'pending_review',
-            posterSource: (autoMeta && autoMeta.posterSource) || 'ffmpeg_frame_fallback',
+            posterSource: (autoMeta && autoMeta.posterSource) || 'pending_placeholder',
             matchScore: (autoMeta && autoMeta.matchScore) || 0,
             matchConfidence: (autoMeta && autoMeta.matchConfidence) || 0,
             identificationStatus: (autoMeta && autoMeta.identificationStatus) || IDENTIFICATION_STATUS.PENDING,
@@ -1613,6 +1616,22 @@ async function executeWorkerAudiovisualAudit(env, requestUrl, reason = 'periodic
   };
 }
 
+async function runWorkerCoverQueue(env, requestUrl, daily = false) {
+  const cat = await getCatalog(env, requestUrl);
+  const now = Date.now();
+  if (daily) {
+    const movies = queueDailyCoverRepairs(cat.movies, now, { trackedOnly: env?.ENVIRONMENT === 'production' });
+    if (movies !== cat.movies) {
+      await persistCatalogToDO(env, { ...cat, movies });
+      return runWorkerCoverQueue(env, requestUrl);
+    }
+  }
+  const updates = await applyDueCatalogCoverJobs(cat.movies, { ...workerCoverOptions(env), limit: 1 });
+  if (!updates.size) return;
+  const movies = cat.movies.map(movie => updates.get(movie.id)?.movie || movie);
+  await persistCatalogToDO(env, { ...cat, movies, lastMetadataSyncAt: new Date().toISOString() });
+}
+
 export default {
   async scheduled(event, env, ctx) {
     if (env?.ENVIRONMENT === 'preview') return;
@@ -1623,15 +1642,7 @@ export default {
         trigger: `cron:${cronExpr}`
       }).catch(() => {});
 
-      const cat = await getCatalog(env, baseUrl).catch(() => null);
-      if (cat && Array.isArray(cat.movies)) {
-        const updates = await applyDueCatalogCoverJobs(cat.movies, { tmdbKey: getTmdbAuthEnv(env) });
-        if (updates.size) {
-          cat.movies = cat.movies.map((movie) => updates.get(movie.id)?.movie || movie);
-          cat.lastMetadataSyncAt = new Date().toISOString();
-          await persistCatalogToDO(env, cat).catch(() => {});
-        }
-      }
+      await runWorkerCoverQueue(env, baseUrl, cronExpr === '0 3 * * *').catch(() => {});
 
       await executeWorkerAudiovisualAudit(env, baseUrl, `cron:${cronExpr}`).catch(
         () => {}
@@ -1717,7 +1728,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     if (env?.ENVIRONMENT === 'preview' && path === '/api/health') {
-      return jsonResponse({ ok: true, environment: 'preview', adminConfigured: false, testDataReady: false });
+      return jsonResponse({ ok: true, environment: 'preview', adminConfigured: false, tmdbConfigured: false, testDataReady: false });
     }
     if (env?.ENVIRONMENT === 'preview' && path.startsWith('/api/admin/')) {
       return jsonResponse({ code: 'unauthorized', error: 'Autenticação de administrador necessária.' }, 401);
@@ -1729,6 +1740,23 @@ export default {
     }
 
     // Health-check leve para monitoramento da arquitetura híbrida (Vercel <-> Cloudflare)
+    const posterMatch = path.match(/^\/api\/posters\/([a-f0-9]{64})$/);
+    if (posterMatch && ['GET', 'HEAD'].includes(request.method)) {
+      const key = 'posters/' + posterMatch[1];
+      const object = request.method === 'HEAD' ? await env?.CINE_POSTERS?.head(key) : await env?.CINE_POSTERS?.get(key);
+      if (!object) return new Response(null, { status: 404 });
+      const headers = new Headers();
+      object.writeHttpMetadata(headers);
+      headers.set('Cache-Control', POSTER_CACHE_CONTROL);
+      headers.set('ETag', object.httpEtag);
+      headers.set('Content-Length', String(object.size));
+      if (request.headers.get('If-None-Match') === object.httpEtag) {
+        headers.delete('Content-Length');
+        await object.body?.cancel();
+        return new Response(null, { status: 304, headers });
+      }
+      return new Response(object.body || null, { headers });
+    }
     if (path === '/api/health' && (request.method === 'GET' || request.method === 'HEAD')) {
       return jsonResponse({
         ok: true,
@@ -1747,6 +1775,8 @@ export default {
         },
         environment: (env && env.ENVIRONMENT) || 'production',
         adminConfigured: isAdminAuthConfigured(env),
+        tmdbConfigured: resolveTmdbAuth(getTmdbAuthEnv(env)).hasAuth,
+        testDataReady: ['test', 'staging'].includes(env?.ENVIRONMENT) && env?.CINE_COVER_TEST_DATA === '1',
         releaseSha: /^[a-f0-9]{40}$/.test(env?.RELEASE_SHA || '') ? env.RELEASE_SHA : null,
         officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
         syncStatus: lastAutoSyncState.status,
@@ -2112,52 +2142,17 @@ export default {
       const items = movies.map((m) => {
         const fileId = m.driveFileId;
         const regEntry = (reg && reg.files && reg.files[fileId]) || null;
-        const hasOriginal = Boolean(fileId && (!regEntry || regEntry.size > 0));
-        const hasMeta = Boolean(m.title && m.year && m.overview);
-        const hasPoster = Boolean(m.poster && !m.poster.includes('placehold.co'));
-        const vCodec = (regEntry && regEntry.videoCodecs && regEntry.videoCodecs.join(', ')) || 'H.264 (AVC)';
-        const aCodec = (regEntry && regEntry.audioCodecs && regEntry.audioCodecs.join(', ')) || 'AAC';
-        const sidecarComplete = Boolean(!regEntry || regEntry.primaryTrackCompat || regEntry.sidecarAudioComplete !== false);
-        const compatComplete = Boolean(!regEntry || !regEntry.hasCompatMp4 || regEntry.compatComplete !== false);
-        const compatAvailable = Boolean(
-          !regEntry ||
-            regEntry.primaryTrackCompat ||
-            regEntry.isEbmlRemappableDual ||
-            (regEntry.hasSidecarAudio0 && sidecarComplete) ||
-            (regEntry.hasCompatMp4 && compatComplete)
-        );
-        const compatMode = !regEntry
-          ? 'native_stream'
-          : regEntry.primaryTrackCompat
-          ? 'native_aac_opus_mp3'
-          : regEntry.sidecarAudioHlsUrl
-          ? 'sidecar_aac_hls_full'
-          : regEntry.isEbmlRemappableDual
-          ? 'ebml_dual_aac_plus_sidecar_ptbr'
-          : regEntry.hasSidecarAudio0
-          ? sidecarComplete
-            ? 'sidecar_aac_m4a'
-            : 'sidecar_aac_truncated'
-          : regEntry.hasCompatMp4
-          ? compatComplete
-            ? 'compat_mp4_h264_aac'
-            : 'compat_mp4_truncated'
-          : 'native_stream';
-        const hasThumbs = Boolean(!regEntry || regEntry.hasThumbnailsSprite !== false);
-        const errors = [];
-        if (!hasOriginal) errors.push('Arquivo original ausente ou sem tamanho.');
-        if (!compatAvailable && !regEntry?.hasSidecarAudio0 && !regEntry?.hasCompatMp4) {
-          errors.push('Versão de áudio compatível pendente.');
-        }
-
-        const isFullyReady =
-          hasOriginal && hasMeta && hasPoster && compatAvailable && sidecarComplete && compatComplete && hasThumbs;
-        const overallStatus =
-          errors.length > 0
-            ? 'Erro'
-            : isFullyReady
-            ? 'Pronto'
-            : 'Parcialmente disponível';
+        const audit = auditSingleMovieRecord(m, regEntry);
+        const { hasMeta, hasPoster } = coverEvidence(m);
+        const hasOriginal = audit.sourceConfirmed;
+        const vCodec = audit.videoCodec;
+        const aCodec = audit.audioCodec;
+        const compatAvailable = audit.audioVerified;
+        const compatMode = compatAvailable ? 'verified' : 'unknown';
+        const hasThumbs = audit.previewVerified;
+        const errors = audit.evidenceMissing;
+        const overallStatus = audit.overallStatus === 'Aprovado' ? 'Pronto' : 'Parcialmente disponível';
+        const fileSize = Number(regEntry?.size || regEntry?.driveMeta?.size || m.size) || 0;
 
         return {
           id: m.id,
@@ -2166,36 +2161,38 @@ export default {
           year: m.year,
           fileName: m.fileName || (regEntry && regEntry.fileName) || `${fileId}.mp4`,
           overallStatus,
-          stages: m.stages || {
+          stages: {
             imported: true,
             metadata: hasMeta,
             poster: hasPoster,
-            codecs: Boolean(regEntry),
+            codecs: audit.videoCodecs.length > 0 && audit.audioCodecs.length > 0,
             audio_compat: compatAvailable,
             thumbnails: hasThumbs,
             ready: overallStatus === 'Pronto'
           },
           originalFileFound: hasOriginal,
-          fileSizeMB: regEntry && regEntry.size ? Number((regEntry.size / 1048576).toFixed(1)) : 0,
+          fileSizeMB: fileSize ? Number((fileSize / 1048576).toFixed(1)) : 0,
           metadataLoaded: hasMeta,
-          matchScore: m.matchScore || 0.98,
+          metadataStatus: audit.metadataStatus,
+          posterStatus: audit.posterStatus,
+          matchScore: m.matchScore ?? null,
           needsReview: Boolean(m.needsReview),
           posterFound: hasPoster,
-          posterSource: m.posterSource || 'tmdb_pt_br',
+          posterSource: m.posterSource || null,
           posterUrl: m.poster,
-          posterFallbackUrl: m.posterFallbackUrl || `/media_cache/${fileId}/poster_fallback.jpg`,
+          posterFallbackUrl: m.posterFallbackUrl || CINE_POSTER,
           container: (regEntry && regEntry.container) || m.container || 'mp4',
           durationSec: (regEntry && Math.round(regEntry.durationSec || 0)) || m.duration || 0,
           videoCodec: vCodec,
           audioCodec: aCodec,
           compatibleVersionAvailable: compatAvailable,
           compatibleMode: compatMode,
-          streamUrlFunctional: true,
+          streamUrlFunctional: audit.streamVerified,
           streamUrl: m.recommendedCustomPlayerUrl || `/api/videos/${fileId}/stream`,
           thumbnailsGenerated: hasThumbs,
           spriteUrl: `/media_cache/${fileId}/sprite.jpg`,
           vttUrl: `/api/videos/${fileId}/thumbnails.vtt`,
-          lastPlaybackTest: regEntry && regEntry.updatedAt ? regEntry.updatedAt : cat.lastReconciledAt,
+          lastPlaybackTest: audit.evidenceAt,
           lastSyncAt: cat.lastReconciledAt || new Date().toISOString(),
           processingErrors: errors
         };
@@ -2285,7 +2282,7 @@ export default {
         originalLanguage: (autoMeta && autoMeta.originalLanguage) || '',
         tmdbId: (autoMeta && autoMeta.tmdbId) || null,
         mediaType: (autoMeta && autoMeta.mediaType) || 'movie',
-        rating: String((body && body.rating) || (autoMeta && autoMeta.rating) || ''),
+        rating: String((body && body.rating) || (autoMeta && autoMeta.rating) || '') || null,
         category: String((body && body.category && body.category !== 'Auto' ? body.category : '') || (autoMeta && autoMeta.category) || 'Lançamentos & Destaques'),
         featured: Boolean(body && body.featured),
         driveFileId,
@@ -2293,17 +2290,16 @@ export default {
         streamUrl: driveFileId ? `/api/gdrive/stream/${driveFileId}` : rawUrl,
         poster:
           manualPoster ||
-          (autoMeta && autoMeta.poster) ||
-          (driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : ''),
+          (autoMeta && autoMeta.poster) || '',
         backdrop:
           (body && body.backdrop) ||
           (autoMeta && autoMeta.backdrop) ||
           manualPoster ||
           (autoMeta && autoMeta.poster) ||
           '',
-        overview: (body && body.overview) || (autoMeta && autoMeta.overview) || 'Filme armazenado no Google Drive.',
+        overview: (body && body.overview) || (autoMeta && autoMeta.overview) || '',
         metadataSource: manualPoster ? 'manual_custom' : (autoMeta && autoMeta.metadataSource) || 'pending_review',
-        posterSource: manualPoster ? 'manual_custom' : (autoMeta && autoMeta.posterSource) || 'ffmpeg_frame_fallback',
+        posterSource: manualPoster ? 'manual_custom' : (autoMeta && autoMeta.posterSource) || 'pending_placeholder',
         matchScore: manualPoster ? 1.0 : (autoMeta && autoMeta.matchScore) || 0,
         matchConfidence: manualPoster ? 1.0 : (autoMeta && autoMeta.matchConfidence) || 0,
         identificationStatus: manualPoster
@@ -2320,7 +2316,8 @@ export default {
       const cat = await getCatalog(env, request.url);
       const added = addDriveMovie(cat, queueCatalogCover(movieObj));
       await persistCatalogToDO(env, added.catalog);
-      return jsonResponse({ success: true, movie: added.movie });
+      if (ctx?.waitUntil) ctx.waitUntil(runWorkerCoverQueue(env, request.url).catch(() => {}));
+      return jsonResponse({ success: true, movie: { ...added.movie, ...publicCoverFields(added.movie) } });
     }
 
     const movieItemMatch = path.match(/^\/api\/drive\/movies\/([^/]+)$/);
@@ -2346,11 +2343,18 @@ export default {
       cat.movies[idx] = {
         ...prev,
         ...updates,
+        posterStatus: prev.posterStatus,
+        posterLocal: prev.posterLocal,
+        posterCheckedAt: prev.posterCheckedAt,
+        posterVariants: prev.posterVariants,
         id: prev.id,
         driveFileId: prev.driveFileId,
         rawUrl: prev.rawUrl,
         streamUrl: prev.streamUrl,
         customEdited: true,
+        ...(updates.poster !== undefined && updates.poster !== prev.poster ? {
+          posterStatus: manualPosterEdited ? 'review' : 'missing', posterLocal: null, posterCheckedAt: null, posterVariants: null
+        } : {}),
         manualOverride: manualPosterEdited ? true : Boolean(updates.manualOverride ?? prev.manualOverride),
         posterLocked: manualPosterEdited ? true : Boolean(updates.posterLocked ?? prev.posterLocked),
         identificationStatus: manualPosterEdited ? IDENTIFICATION_STATUS.MANUAL_LOCKED : prev.identificationStatus,
@@ -2396,26 +2400,63 @@ export default {
       });
     }
 
+    if (path === '/api/admin/covers/status' && request.method === 'GET') {
+      if (!(await verifyAdminRequest(request, env))) {
+        return jsonResponse({ code: 'unauthorized', error: 'Autenticação de administrador necessária.' }, 401);
+      }
+      const cat = await getCatalog(env, request.url);
+      return jsonResponse({ ok: true, counts: coverCounts(cat.movies) }, 200, { 'Cache-Control': 'no-store' });
+    }
+
     if (path === '/api/admin/movie-identification/run-batch' && request.method === 'POST') {
       if (!(await verifyAdminRequest(request, env))) {
         return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
       const tmdbKey = getTmdbAuthEnv(env);
-      const cat = await getCatalog(env, request.url, { bypassMemoryCache: true });
+      const cat = await getCatalog(env, request.url);
       const body = await request.json().catch(() => ({}));
       const movieIds = Array.isArray(body && body.movieIds) ? body.movieIds : null;
-      const force = Boolean(body && body.force);
-      const checkBrokenImages = Boolean(body && body.checkBrokenImages);
+      const selected = coverRepairCandidates(cat.movies, movieIds);
+      if (body.dryRun === true) {
+        const movies = selected.map(m => ({ id: m.id, title: m.title, posterStatus: coverEvidence(m).posterStatus }));
+        return jsonResponse({ ok: true, dryRun: true, total: movies.length, movies });
+      }
+
+      if (selected.length && env?.ENVIRONMENT === 'production') {
+        if (!env.CINE_POSTERS) {
+          return jsonResponse({ ok: false, code: 'cover_backup_unavailable' }, 503);
+        }
+        const fields = ['id', 'title', 'year', 'rating', 'overview', 'metadataSource', 'identificationStatus',
+          'poster', 'posterLocal', 'posterStatus', 'posterCheckedAt', 'posterSource', 'backdrop', 'needsReview', 'tmdbId'];
+        const previous = selected.map(movie => Object.fromEntries(fields.map(field => [field, movie[field]])));
+        const backup = { createdAt: new Date().toISOString(), catalogRevision: catalogRevision(cat), movies: previous };
+        try {
+          await env.CINE_POSTERS.put('backups/covers/' + crypto.randomUUID() + '.json', JSON.stringify(backup),
+            { httpMetadata: { cacheControl: 'private, no-store', contentType: 'application/json' } });
+        } catch {
+          return jsonResponse({ ok: false, code: 'cover_backup_unavailable' }, 503);
+        }
+      }
+
+      if (selected.length > 2) {
+        const ids = new Set(selected.map(movie => movie.id));
+        const movies = cat.movies.map(movie => ids.has(movie.id)
+          ? queueCatalogCover(movie, {}, Date.now(), { repair: true }) : movie);
+        await persistCatalogToDO(env, { ...cat, movies });
+        if (ctx?.waitUntil) ctx.waitUntil(runWorkerCoverQueue(env, request.url).catch(() => {}));
+        return jsonResponse({ ok: true, started: true, queued: ids.size }, 202);
+      }
 
       const batchPromise = runBatchIdentificationJob(
         workerIdentificationManager,
-        () => cat.movies,
+        () => selected,
         async (updatedMap) => {
           cat.movies = cat.movies.map((m) => updatedMap.get(m.id) || m);
           cat.lastMetadataSyncAt = new Date().toISOString();
           await persistCatalogToDO(env, cat);
         },
-        { tmdbKey, movieIds, force, checkBrokenImages, concurrency: 2, reason: 'admin_batch' }
+        { tmdbKey, movieIds, concurrency: 1, reason: 'admin_batch',
+          resolveTarget: movie => resolveVerifiedCover(movie, workerCoverOptions(env)) }
       );
 
       if (body && body.wait === true) {
@@ -2439,16 +2480,15 @@ export default {
       if (!(await verifyAdminRequest(request, env))) {
         return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
-      const tmdbKey = getTmdbAuthEnv(env);
       const cat = await getCatalog(env, request.url);
       const targetId = decodeURIComponent(identifySingleMatch[1]);
       const idx = (cat.movies || []).findIndex((m) => m.id === targetId);
       if (idx === -1) return jsonResponse({ error: 'Filme não encontrado.' }, 404);
-      const body = await request.json().catch(() => ({}));
-      const force = body && body.force !== undefined ? Boolean(body.force) : true;
-      const result = await identifyMovieWithTmdb(cat.movies[idx], { tmdbKey, force });
+      const original = cat.movies[idx];
+      if (coverLocked(original)) return jsonResponse({ ok: true, result: { skipped: true, reason: 'manual_locked' }, movie: original });
+      const { result, movie } = await resolveVerifiedCover(original, workerCoverOptions(env));
       if (!result.skipped) {
-        cat.movies[idx] = applyIdentificationResultToMovie(cat.movies[idx], result);
+        cat.movies[idx] = movie;
         cat.lastMetadataSyncAt = new Date().toISOString();
         await persistCatalogToDO(env, cat);
       }
@@ -2529,6 +2569,7 @@ export default {
           trigger: 'manual',
           forceFull: true
         });
+        if (ctx?.waitUntil) ctx.waitUntil(runWorkerCoverQueue(env, request.url).catch(() => {}));
         const cat = await getCatalog(env, request.url);
         const reg = await getMediaRegistry(env, request.url);
         return jsonResponse({

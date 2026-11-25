@@ -310,7 +310,7 @@ export function parseMovieFilename(filename) {
     .replace(/&quot;/g, '"')
     .replace(/\.(mp4|mkv|webm|avi|mov|m4v|ts)$/i, '')
     .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/\(\s*(?:SeriesZoiudo|Dublado|Legendado|Dual|1080p|720p|2160p|4k|WEB-?DL|BluRay)[^)]*\)/gi, ' ')
+    .replace(/\(\s*(?:Series\s*Zoiudo|Dublado|Legendado|Dual|1080p|720p|2160p|4k|WEB-?DL|BluRay)[^)]*\)/gi, ' ')
     .replace(/www\.[a-z0-9.-]+\.[a-z]{2,}/gi, ' ')
     .replace(/[._]/g, ' ')
     .replace(/^\s*\d{1,3}\s*[-.]\s*/, '');
@@ -351,10 +351,12 @@ export function parseMovieFilename(filename) {
   }
 
   if (yearTokenToStrip) {
-    clean = clean
-      .replace(new RegExp(`\\(\\s*${yearTokenToStrip}\\s*\\)`, 'g'), ' ')
-      .replace(new RegExp(`\\b${yearTokenToStrip}\\b(?=\\s|$)`, 'g'), ' ');
+    const candidate = allYears[allYears.length - 1];
+    clean = clean.slice(0, candidate.index).replace(/\(\s*$/, '').trim();
   }
+
+  const technicalTail = /\b(?:\d{3,4}p|4k|uhd|web[- ]?dl|webrip|blu[- ]?ray|[xh]26[45]|dublado|legendado|dual|aac|eac3|hevc)\b/i.exec(clean);
+  if (technicalTail?.index > 0) clean = clean.slice(0, technicalTail.index);
 
   clean = clean
     .replace(/\b(full\s*hd|web\s*dl|blu\s*ray|ddp?\s*5\s*1|5\s*1|7\s*1)\b/gi, ' ')
@@ -365,6 +367,7 @@ export function parseMovieFilename(filename) {
     .replace(/\s*[-–—]+\s*$/g, ' ')
     .replace(/^\s*[-–—]+\s*/g, ' ')
     .replace(/\s*[-–—]\s*[-–—]+\s*/g, ' - ')
+    .replace(/\s+\p{Lu}\p{Ll}+\p{Lu}[\p{L}\d]*$/u, '')
     .replace(/\s+/g, ' ')
     .trim();
 

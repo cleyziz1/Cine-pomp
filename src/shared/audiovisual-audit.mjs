@@ -1,3 +1,4 @@
+import { coverEvidence } from './catalog-cover-jobs.mjs';
 // ============================================================================
 // CINE POMPEIA — MOTOR DE AUDITORIA AUDIOVISUAL & FILA IDEMPOTENTE PERMANENTE
 // Compartilhado entre Cloudflare Workers (Cron / Upload Hook), server.js e CLI
@@ -76,6 +77,7 @@ export function auditSingleMovieRecord(movie, regEntry, thumbMeta = null) {
   const subtitleTracks = (regEntry && regEntry.subtitleTracks) || [];
   const versionHash = computeFileVersionHash(fileId, regEntry || {}, movie || {});
   const probe = regEntry?.auditEvidence?.versionHash === versionHash ? regEntry.auditEvidence : null;
+  const cover = coverEvidence(movie || {});
   const sourceConfirmed = probe?.source?.status === 'verified';
   const critical = probe?.source?.status === 'failed' &&
     ['missing_confirmed', 'corrupt_confirmed'].includes(probe.source.code);
@@ -186,7 +188,7 @@ export function auditSingleMovieRecord(movie, regEntry, thumbMeta = null) {
   let overallStatus = 'Aguardando análise';
   let reason = 'Faltam medições do original, da reprodução ou dos derivados.';
   let nextAction = 'Executar a inspeção com mídia autorizada.';
-  if (sourceConfirmed && durationKnown && rangeVerified && seekAudioOk && previewVerified && probe?.video?.decoded === true) {
+  if (sourceConfirmed && durationKnown && rangeVerified && seekAudioOk && previewVerified && probe?.video?.decoded === true && cover.hasPoster && cover.hasMeta) {
     overallStatus = 'Aprovado';
     reason = 'Medições de acesso, vídeo, áudio, Range e preview vinculadas à versão.';
     nextAction = 'Reauditar quando a versão mudar.';
@@ -216,6 +218,24 @@ export function auditSingleMovieRecord(movie, regEntry, thumbMeta = null) {
     container,
     videoCodecs,
     audioCodecs,
+    videoCodec: videoCodecs.join(', ') || 'Desconhecido',
+    audioCodec: audioCodecs.join(', ') || 'Desconhecido',
+    metadataStatus: cover.metadataStatus,
+    posterStatus: cover.posterStatus,
+    streamVerified: rangeVerified,
+    audioVerified: seekAudioOk,
+    previewVerified,
+    sourceConfirmed,
+    evidenceMissing: [
+      !cover.hasMeta && 'Metadados sem confirmação.',
+      !cover.hasPoster && 'Capa sem verificação.',
+      !sourceConfirmed && 'Acesso ao original sem verificação.',
+      !videoCodecs.length && 'Codec de vídeo desconhecido.',
+      !audioCodecs.length && 'Codec de áudio desconhecido.',
+      !seekAudioOk && 'Áudio após seek sem verificação completa.',
+      !rangeVerified && 'HTTP Range sem verificação.',
+      !previewVerified && 'Sprite ou VTT sem verificação.'
+    ].filter(Boolean),
     audioTrackCount: audioTracks.length,
     subtitleTrackCount: subtitleTracks.length || 0,
     durationCatalogSec: Math.round(durationCatalog),
