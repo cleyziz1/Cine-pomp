@@ -63,3 +63,7 @@
   - Exigência explícita de `ADMIN_PASSWORD` e `ADMIN_TOKEN_SECRET` nos dois runtimes (`src/worker.js` e `server.js`), expondo `adminConfigured: true|false` em `GET /api/health` e padronizando respostas: `401` (`"Senha incorreta."` no login e `401` em rotas admin sem token), `429` (`"Muitas tentativas. Aguarde e tente de novo."`), `503` (`code: "admin_not_configured"`, `"Administração não configurada no servidor."`) e tratamento de erro de rede/`5xx` no front (`"Não foi possível falar com o servidor."`).
   - Removidas referências à antiga senha padrão das fixtures de teste.
   - Adicionados `"keep_vars": true` em `wrangler.jsonc`, script de pré-voo `scripts/preflight-secrets.mjs`, gerador local `scripts/setup-admin.mjs` (`npm run setup:admin`), workflows `.github/workflows/ci.yml` e `.github/workflows/deploy.yml`, e testes automatizados completos nos dois runtimes (`tests/integration.release-admin.test.mjs`).
+
+## 2026-11-25 · Admin e Google Drive, Fase 1
+
+O catálogo aplicava descobertas antigas após uma exclusão e o Worker recompunha o estado pela semente. A exclusão agora grava uma lápide por ID, inclusive no histórico legado normalizado. O Durable Object usa revisão de snapshot. O fallback da SPA também lê o catálogo efetivo. A lista administrativa e a restauração estão em API_CONTRACT.md. A escrita no Google Drive depende da próxima fase e de teste em pasta isolada.

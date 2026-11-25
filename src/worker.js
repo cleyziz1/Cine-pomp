@@ -17,6 +17,8 @@ import {
   parseMovieFilename,
   computeTitleSimilarity
 } from './shared/media-utils.mjs';
+import { CatalogError, catalogOnlyDrive, catalogRevision, normalizeTombstones, hiddenDriveIds,
+  listTombstones, addDriveMovie, removeDriveMovie, restoreDriveMovie } from './shared/catalog-tombstones.mjs';
 import {
   computeFileVersionHash,
   auditSingleMovieRecord,
@@ -397,25 +399,37 @@ async function loadPersistedCatalogFromDO(env) {
   if (!stub) return null;
   try {
     const res = await stub.fetch('https://do.internal/internal/catalog-state', { method: 'GET' });
-    if (!res.ok) return null;
+    if (!res.ok) throw new Error('catalog state read');
     const data = await res.json();
+    if (data?.ok && data.state === null) return null;
     if (data && data.ok && data.state && Array.isArray(data.state.movies)) {
       return data.state;
     }
   } catch (_) {}
-  return null;
+  throw new CatalogError(503, 'catalog_unavailable', 'Estado persistente do catálogo indisponível.');
 }
 
 async function persistCatalogToDO(env, catalog) {
   const stub = getCatalogStateStub(env);
-  if (!stub || !catalog) return false;
+  const snapshot = normalizeTombstones(catalog);
+  if (!stub) {
+    // Runner local sem binding. Um Worker configurado não substitui falhas do DO por memória.
+    if (env?.ENVIRONMENT === 'production' || env?.ENVIRONMENT === 'preview' || env?.ENVIRONMENT === 'staging') {
+      throw new CatalogError(503, 'catalog_unavailable', 'Armazenamento do catálogo indisponível.');
+    }
+    runtimeCatalog = snapshot;
+    runtimeCatalogLoadedAt = Date.now();
+    return;
+  }
   try {
     const payload = {
       folders: Array.isArray(catalog.folders) ? catalog.folders : [],
-      removedMovies: Array.isArray(catalog.removedMovies) ? catalog.removedMovies.slice(0, 100) : [],
+      catalogRevision: catalogRevision(catalog),
+      removedMovies: snapshot.removedMovies,
+      tombstones: snapshot.tombstones,
       lastReconciledAt: catalog.lastReconciledAt || null,
       lastMetadataSyncAt: catalog.lastMetadataSyncAt || null,
-      movies: Array.isArray(catalog.movies) ? catalog.movies : [],
+      movies: snapshot.movies,
       identificationHistory: workerIdentificationManager.history.slice(0, 30)
     };
     const res = await stub.fetch('https://do.internal/internal/catalog-state', {
@@ -423,9 +437,11 @@ async function persistCatalogToDO(env, catalog) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    return res.ok;
-  } catch (_) {
-    return false;
+    if (res.status === 409) throw new CatalogError(409, 'catalog_conflict', 'O catálogo mudou durante a operação. Repita a solicitação.');
+    if (!res.ok) throw new Error('catalog state write');
+  } catch (error) {
+    if (error instanceof CatalogError) throw error;
+    throw new CatalogError(503, 'catalog_unavailable', 'Não foi possível salvar o catálogo.');
   }
 }
 
@@ -433,7 +449,7 @@ let runtimeCatalogLoadedAt = 0;
 
 async function getCatalog(env, requestUrl, options = {}) {
   const { bypassMemoryCache = false } = options || {};
-  if (!bypassMemoryCache && runtimeCatalog && Array.isArray(runtimeCatalog.movies) && Date.now() - runtimeCatalogLoadedAt < 3000) {
+  if (!getCatalogStateStub(env) && !bypassMemoryCache && runtimeCatalog && Array.isArray(runtimeCatalog.movies) && Date.now() - runtimeCatalogLoadedAt < 3000) {
     return runtimeCatalog;
   }
 
@@ -447,6 +463,7 @@ async function getCatalog(env, requestUrl, options = {}) {
         staticCatalog = {
           folders: Array.isArray(parsed.folders) ? parsed.folders : [],
           removedMovies: Array.isArray(parsed.removedMovies) ? parsed.removedMovies : [],
+          tombstones: Array.isArray(parsed.tombstones) ? parsed.tombstones : undefined,
           lastReconciledAt: parsed.lastReconciledAt || null,
           lastMetadataSyncAt: parsed.lastMetadataSyncAt || null,
           movies: Array.isArray(parsed.movies) ? parsed.movies : []
@@ -456,39 +473,44 @@ async function getCatalog(env, requestUrl, options = {}) {
   } catch (_) {}
 
   const persisted = await loadPersistedCatalogFromDO(env);
-  if (persisted && Array.isArray(persisted.movies) && persisted.movies.length > 0) {
+  if (persisted && Array.isArray(persisted.movies)) {
     if (Array.isArray(persisted.identificationHistory) && workerIdentificationManager.history.length === 0) {
       workerIdentificationManager.history = persisted.identificationHistory;
     }
     const mergedMap = new Map();
-    for (const m of persisted.movies) {
-      if (m && m.id) mergedMap.set(m.id, m);
+    for (const m of normalizeTombstones(persisted).movies) {
+      if (m && m.id) mergedMap.set(m.driveFileId || m.id, m);
     }
     // Mescla filmes novos do asset estático sem sobrescrever edições manuais ou identificações já persistidas no DO
     if (staticCatalog && Array.isArray(staticCatalog.movies)) {
       for (const sm of staticCatalog.movies) {
         if (!sm || !sm.id) continue;
-        const existing = mergedMap.get(sm.id);
+        const key = sm.driveFileId || sm.id;
+        const existing = mergedMap.get(key);
         if (!existing) {
-          mergedMap.set(sm.id, sm);
+          mergedMap.set(key, sm);
         } else if (!existing.manualOverride && !existing.posterLocked && !existing.tmdbId && sm.tmdbId) {
-          mergedMap.set(sm.id, { ...existing, ...sm });
+          mergedMap.set(key, { ...existing, ...sm, id: existing.id });
         }
       }
     }
-    runtimeCatalog = {
+    runtimeCatalog = normalizeTombstones({
       folders: persisted.folders || (staticCatalog && staticCatalog.folders) || [],
       removedMovies: persisted.removedMovies || [],
+      tombstones: Array.isArray(persisted.tombstones) ? persisted.tombstones : [
+        ...normalizeTombstones(staticCatalog || {}).tombstones, ...normalizeTombstones(persisted).tombstones
+      ],
+      catalogRevision: catalogRevision(persisted),
       lastReconciledAt: persisted.lastReconciledAt || (staticCatalog && staticCatalog.lastReconciledAt) || null,
       lastMetadataSyncAt: persisted.lastMetadataSyncAt || (staticCatalog && staticCatalog.lastMetadataSyncAt) || null,
       movies: Array.from(mergedMap.values())
-    };
+    });
     runtimeCatalogLoadedAt = Date.now();
     return runtimeCatalog;
   }
 
   if (staticCatalog) {
-    runtimeCatalog = staticCatalog;
+    runtimeCatalog = normalizeTombstones(staticCatalog);
     runtimeCatalogLoadedAt = Date.now();
     return runtimeCatalog;
   }
@@ -1365,10 +1387,11 @@ async function reconcileDriveFolderWorker(env, requestUrl, options = {}) {
     };
 
     try {
-      const cat = await getCatalog(env, requestUrl);
       const discovery = await discoverDriveFolderFilesWorker(folderId, env, {
         forceFull: Boolean(options.forceFull)
       });
+      const cat = await getCatalog(env, requestUrl);
+      const excluded = hiddenDriveIds(cat);
 
       let addedCount = 0;
       let renamedCount = 0;
@@ -1401,6 +1424,7 @@ async function reconcileDriveFolderWorker(env, requestUrl, options = {}) {
           });
         }
         for (const file of discovery.addedOrUpdated || []) {
+          if (excluded.has(file.fileId)) continue;
           const detectedAt = new Date().toISOString();
           const existing = existingByFileId.get(file.fileId);
           if (existing) {
@@ -1513,6 +1537,7 @@ async function reconcileDriveFolderWorker(env, requestUrl, options = {}) {
         // 2. Adições e Renomeações (com proteção contra duplicação por driveFileId)
         for (let idx = 0; idx < discoveredFiles.length; idx++) {
           const file = discoveredFiles[idx];
+          if (excluded.has(file.fileId)) continue;
           const detectedAt = new Date().toISOString();
           const existing = existingByFileId.get(file.fileId);
           if (existing) {
@@ -1665,6 +1690,7 @@ async function reconcileDriveFolderWorker(env, requestUrl, options = {}) {
         durationMs: lastAutoSyncState.durationMs
       };
     } catch (err) {
+      if (err instanceof CatalogError && err.status === 409) driveChangesPageToken = null;
       const errMsg = err && err.message ? err.message : 'Erro desconhecido na sincronização.';
       lastAutoSyncState = {
         ...lastAutoSyncState,
@@ -1779,7 +1805,9 @@ export default {
           return '';
         }
       })();
-      if (urlPath.startsWith('/api/')) {
+      if (err instanceof CatalogError) {
+        res = jsonResponse({ success: false, code: err.code, error: err.message, requestId }, err.status);
+      } else if (urlPath.startsWith('/api/')) {
         res = jsonResponse(
           {
             ok: false,
@@ -2056,31 +2084,14 @@ export default {
     }
 
     // 3. Catálogo do Drive (Auto-sync com Google Drive a cada 60s + ETag + Cache-Control: no-cache, must-revalidate)
+    if (path === '/drive_catalog.json' && (request.method === 'GET' || request.method === 'HEAD')) {
+      const { folders, movies } = await getCatalog(env, request.url);
+      return request.method === 'HEAD'
+        ? new Response(null, { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } })
+        : jsonResponse({ folders, movies }, 200, { 'Cache-Control': 'no-store' });
+    }
+
     if (path === '/api/drive/catalog' && request.method === 'GET') {
-      const forceRefresh = url.searchParams.get('refresh') === '1';
-      const nowMs = Date.now();
-      const neverSynced = !lastAutoSyncState.lastCompletedMs;
-      const isStale = nowMs - (lastAutoSyncState.lastCompletedMs || 0) >= DRIVE_AUTO_SYNC_TTL_MS;
-
-      if (neverSynced || forceRefresh) {
-        // Cold start ou refresh explícito: reconcilia com o Google Drive (com limite de 6s para não bloquear a abertura)
-        await Promise.race([
-          reconcileDriveFolderWorker(env, request.url, {
-            trigger: forceRefresh ? 'query_refresh' : 'cold_start',
-            forceFull: forceRefresh
-          }).catch(() => {}),
-          new Promise((r) => setTimeout(r, 6000))
-        ]);
-      } else if (isStale) {
-        // Revalidação automática em segundo plano a cada 60s sem atrasar a resposta
-        const bgSync = reconcileDriveFolderWorker(env, request.url, {
-          trigger: 'stale_revalidate'
-        }).catch(() => {});
-        if (ctx && typeof ctx.waitUntil === 'function') {
-          ctx.waitUntil(bgSync);
-        }
-      }
-
       const cat = await getCatalog(env, request.url);
       const reg = await getMediaRegistry(env, request.url);
       const query = String(url.searchParams.get('query') || '').toLowerCase().trim();
@@ -2102,12 +2113,12 @@ export default {
         );
       }
 
-      const etagSeed = `${visibleMovies.length}:${cat.lastReconciledAt || 'seed'}:${visibleMovies
+      const etagSeed = `${catalogRevision(cat)}:${visibleMovies.length}:${cat.lastReconciledAt || 'seed'}:${visibleMovies
         .slice(0, 8)
         .map((m) => m.driveFileId || m.id)
         .join(',')}`;
       const etag = `W/"${etagSeed}"`;
-      if (!forceRefresh && request.headers.get('if-none-match') === etag) {
+      if (request.headers.get('if-none-match') === etag) {
         return new Response(null, {
           status: 304,
           headers: {
@@ -2353,12 +2364,30 @@ export default {
       });
     }
 
+    if (path === '/api/drive/removed' && request.method === 'GET') {
+      if (!(await verifyAdminRequest(request, env))) {
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized' }, 401);
+      }
+      const cat = await getCatalog(env, request.url);
+      return jsonResponse({ success: true, removedMovies: listTombstones(cat) }, 200, { 'Cache-Control': 'no-store' });
+    }
+
+    const restoreMatch = path.match(/^\/api\/drive\/movies\/([^/]+)\/restore$/);
+    if (restoreMatch && request.method === 'POST') {
+      if (!(await verifyAdminRequest(request, env))) {
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized' }, 401);
+      }
+      const cat = await getCatalog(env, request.url);
+      const restored = restoreDriveMovie(cat, decodeURIComponent(restoreMatch[1]));
+      if (restored.changed) await persistCatalogToDO(env, restored.catalog);
+      return jsonResponse({ success: true, movie: restored.movie, drive: catalogOnlyDrive() });
+    }
+
     // 5. Rotas Administrativas de Escrita Protegidas por RBAC
     if (path === '/api/drive/movies' && request.method === 'POST') {
       if (!(await verifyAdminRequest(request, env))) {
         return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
-      const cat = await getCatalog(env, request.url);
       const body = await request.json();
       const title = String((body && body.title) || '').trim();
       const rawUrl = String((body && body.rawUrl) || '').trim();
@@ -2366,6 +2395,7 @@ export default {
         return jsonResponse({ error: 'Informe o título e o link do Google Drive.' }, 400);
       }
       const driveFileId = extractDriveFileId(rawUrl);
+      if (!isValidDriveFileId(driveFileId)) return jsonResponse({ error: 'Informe um link válido do Google Drive.' }, 400);
       const parsed = parseMovieFilename(title);
       const manualPoster = String((body && body.poster) || '').trim();
       const autoMeta = manualPoster
@@ -2416,11 +2446,10 @@ export default {
         posterFallbackUrl: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
         addedAt: Date.now()
       };
-      const existingIdx = cat.movies.findIndex((m) => m.id === movieObj.id || (driveFileId && m.driveFileId === driveFileId));
-      if (existingIdx >= 0) cat.movies[existingIdx] = movieObj;
-      else cat.movies.unshift(movieObj);
-      await persistCatalogToDO(env, cat);
-      return jsonResponse({ success: true, movie: movieObj });
+      const cat = await getCatalog(env, request.url);
+      const added = addDriveMovie(cat, movieObj);
+      await persistCatalogToDO(env, added.catalog);
+      return jsonResponse({ success: true, movie: added.movie });
     }
 
     const movieItemMatch = path.match(/^\/api\/drive\/movies\/([^/]+)$/);
@@ -2431,9 +2460,12 @@ export default {
       const cat = await getCatalog(env, request.url);
       const targetId = decodeURIComponent(movieItemMatch[1]);
       if (request.method === 'DELETE') {
-        cat.movies = cat.movies.filter((m) => m.id !== targetId && m.driveFileId !== targetId);
-        await persistCatalogToDO(env, cat);
-        return jsonResponse({ success: true, removedId: targetId });
+        const result = removeDriveMovie(cat, targetId);
+        if (result.changed) {
+          await persistCatalogToDO(env, result.catalog);
+          metaCache.delete(result.tombstone.driveFileId);
+        }
+        return jsonResponse({ success: true, removedId: result.tombstone.id, drive: result.tombstone.drive });
       }
       const idx = cat.movies.findIndex((m) => m.id === targetId);
       if (idx === -1) return jsonResponse({ error: 'Filme não encontrado.' }, 404);
@@ -2444,6 +2476,9 @@ export default {
         ...prev,
         ...updates,
         id: prev.id,
+        driveFileId: prev.driveFileId,
+        rawUrl: prev.rawUrl,
+        streamUrl: prev.streamUrl,
         customEdited: true,
         manualOverride: manualPosterEdited ? true : Boolean(updates.manualOverride ?? prev.manualOverride),
         posterLocked: manualPosterEdited ? true : Boolean(updates.posterLocked ?? prev.posterLocked),
@@ -2631,6 +2666,7 @@ export default {
           recentEvents: syncAuditLogs.slice(0, 15)
         });
       } catch (err) {
+        if (err instanceof CatalogError) throw err;
         return jsonResponse(
           { error: err && err.message ? err.message : 'Erro ao sincronizar pasta do Google Drive.' },
           502
@@ -2683,6 +2719,7 @@ export default {
       }
       cat.movies = surviving;
       cat.lastReconciledAt = new Date().toISOString();
+      if (removedMovies.length) await persistCatalogToDO(env, cat);
       return jsonResponse({
         success: true,
         checkedCount: surviving.length + removedMovies.length,
@@ -3246,8 +3283,14 @@ export class WatchTogetherRoomDO {
       if (!body || !Array.isArray(body.movies)) {
         return jsonResponse({ ok: false, error: 'Payload inválido para catalog_state' }, 400);
       }
-      await this.state.storage.put('catalog_state', body);
-      return jsonResponse({ ok: true, totalMovies: body.movies.length });
+      return this.state.storage.transaction(async transaction => {
+        const previous = await transaction.get('catalog_state');
+        const revision = catalogRevision(previous);
+        if (catalogRevision(body) !== revision) return jsonResponse({ ok: false, code: 'catalog_conflict' }, 409);
+        const saved = normalizeTombstones({ ...body, catalogRevision: revision + 1 });
+        await transaction.put('catalog_state', saved);
+        return jsonResponse({ ok: true, totalMovies: saved.movies.length });
+      });
     }
 
     if (path === '/create' && request.method === 'POST') {

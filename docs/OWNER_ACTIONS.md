@@ -19,3 +19,12 @@
   1. Executar `npx vercel login` no terminal desta máquina, **ou**
   2. Configurar **Protection Bypass for Automation** (`VERCEL_AUTOMATION_BYPASS_SECRET`) / desativar *Vercel Authentication* para deployments Preview no painel do projeto `cine-pomp` na Vercel.
 - **Substituto ativo usado pelos agentes:** Validação do build Vercel pelo status check `Vercel` (`SUCCESS`) no PR + testes remotos de preview na URL pública do Cloudflare Workers Builds (`https://antigravity-feat-filmes-room-20seats-sync-cine-pomp.cz-santosf.workers.dev`) + validação pós-merge em `https://cine-pomp.vercel.app`.
+
+## 3. Pasta isolada e identidade do Drive
+
+1. No Google Cloud Console, habilite Google Drive API e crie uma conta de serviço específica para o Cine Pompeia, sem delegação de domínio.
+2. Crie **Cine Pompeia — TESTE**, compartilhe apenas essa pasta com o e-mail da conta como Editor e coloque um vídeo descartável. A identidade do ambiente de teste precisa ficar fora da pasta oficial.
+3. Cadastre o JSON como `GOOGLE_SERVICE_ACCOUNT_JSON` no ambiente de teste do Worker com `wrangler secret put GOOGLE_SERVICE_ACCOUNT_JSON --name <worker-de-teste>`. Use entrada protegida e nunca inclua o conteúdo no terminal compartilhado, no Git ou em logs.
+4. No Node, defina o mesmo secret no `.env` local ignorado pelo Git. Configure `GOOGLE_DRIVE_FOLDER_ID` com o ID da pasta de teste. Valide capacidade e lixeira antes de habilitar escrita em qualquer ambiente.
+
+A exclusão e a restauração no catálogo funcionam na Fase 1 sem configurar o Google. A escrita remota ainda requer liberação da Fase 2 e verificação na pasta isolada.
