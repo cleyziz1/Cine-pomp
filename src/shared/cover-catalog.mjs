@@ -7,7 +7,7 @@ const DELAYS = [60_000, 300_000, 1800_000, 21_600_000, 86_400_000];
 const LOCKED = new Set(['manual_custom', 'tmdb_manual']);
 const sources = new Set([...COVER_SOURCES, 'tmdb']);
 export const lockedCover = movie => movie.posterLocked || movie.customEdited || movie.manualOverride || LOCKED.has(movie.posterSource);
-export const verifiedCover = movie => movie.posterStatus === 'ok' && Boolean(movie.posterCheckedAt && movie.poster);
+export const verifiedCover = movie => movie.posterStatus === 'ok' && Boolean(movie.posterCheckedAt && !placeholder(movie.poster));
 const existingTmdb = movie => /^tmdb(?:_|$)/.test(movie.posterSource || '') ||
   /^https:\/\/image\.tmdb\.org\/t\/p\//.test(movie.poster || '');
 const placeholder = value => !value || value === PLACEHOLDER || /poster_fallback\.jpg|placehold\.co/.test(value);

@@ -1011,7 +1011,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
 
     let finalTitle = String(title).trim();
     let finalYear = String(year || '').trim();
-    let finalRating = String(rating || '8.5').trim();
+    const finalRating = String(rating ?? '').trim();
     let finalCategory = String(category || 'Lançamentos & Destaques').trim();
     let finalPoster = String(poster || '').trim();
     let finalBackdrop = String(backdrop || '').trim();

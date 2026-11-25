@@ -226,7 +226,7 @@ export function createCoverFinder(config = {}, { fetchImpl = fetch, resolveHost,
     const errors = {};
     const seen = new Set();
     for (const source of sources) {
-      if (breakers.get(source)?.until > clock()) { errors[source] = 'circuit_open'; continue; }
+      if (breakers.get(source)?.until > clock()) { errors[source] = 'circuit_open:' + breakers.get(source).code; continue; }
       let results;
       try {
         const signal = AbortSignal.timeout(8000);
@@ -242,7 +242,7 @@ export function createCoverFinder(config = {}, { fetchImpl = fetch, resolveHost,
         const code = /^[a-z0-9_]+$/.test(error.message) ? error.message : error.name === 'TimeoutError' ? 'timeout' : 'network_error';
         const failures = (breakers.get(source)?.failures || 0) + 1;
         const blocked = ['captcha', 'http_403', 'http_429'].includes(code);
-        breakers.set(source, { failures, until: failures >= 3 || blocked ? clock() + 30 * 60_000 : 0 });
+        breakers.set(source, { failures, code, until: failures >= 3 || blocked ? clock() + 30 * 60_000 : 0 });
         errors[source] = code;
         continue;
       }

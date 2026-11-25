@@ -63,7 +63,7 @@ test('pauses a blocked source and does not require TMDB or CSE credentials', asy
   });
   assert.deepEqual(finder.sources,['google_images']);
   assert.equal((await finder.find(movie)).errors.google_images,'http_429');
-  assert.equal((await finder.find(movie)).errors.google_images,'circuit_open');
+  assert.equal((await finder.find(movie)).errors.google_images,'circuit_open:http_429');
   assert.equal(calls,1);
 });
 
