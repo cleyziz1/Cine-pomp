@@ -1,3 +1,4 @@
+import { verifiedCover } from './cover-catalog.mjs';
 // ============================================================================
 // CINE POMPEIA — MOTOR DE AUDITORIA AUDIOVISUAL & FILA IDEMPOTENTE PERMANENTE
 // Compartilhado entre Cloudflare Workers (Cron / Upload Hook), server.js e CLI
@@ -219,6 +220,11 @@ export function auditSingleMovieRecord(movie, regEntry, thumbMeta = null) {
   return {
     fileId,
     title,
+    hasPoster: verifiedCover(movie || {}),
+    posterStatus: movie?.posterStatus || 'missing',
+    posterAuto: Boolean(movie?.posterAuto),
+    posterSource: movie?.posterSource || null,
+    posterCandidates: movie?.posterCandidates || [],
     versionHash,
     sizeBytes: size,
     sizeMB: Number((size / 1024 / 1024).toFixed(1)),

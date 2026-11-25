@@ -1,3 +1,7 @@
+const { lookup } = require('node:dns/promises');
+const { createCoverFinder } = require('./src/shared/cover-finder.mjs');
+const { adminCovers, canFindCover, coverFields, coverImageResponse, coverStatus, createCoverMutationLimit, isCoverRequest,
+  newCoverMovie, runCoverJobs, verifiedCover } = require('./src/shared/cover-catalog.mjs');
 require('dotenv').config();
 const express = require('express');
 const http = require('http');
@@ -334,6 +338,7 @@ app.get('/api/health', (_req, res) => {
     },
     environment: process.env.NODE_ENV || 'development',
     adminConfigured: IS_ADMIN_CONFIGURED,
+    coverFinder: coverStatus(driveCatalog.movies, nodeCoverFinder),
     officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
     totalMovies: Array.isArray(driveCatalog.movies) ? driveCatalog.movies.length : 0,
     timestamp: new Date().toISOString()
@@ -503,6 +508,94 @@ function saveDriveCatalog(catalog) {
 
 let driveCatalog = loadDriveCatalog();
 
+const { probeImage } = require('./src/shared/image-probe.mjs');
+const nodeCoverFinder = createCoverFinder(process.env, {
+  resolveHost: async host => (await lookup(host, { all: true })).map(entry => entry.address)
+});
+const coverDirectory = path.join(__dirname, 'public', 'posters');
+const coverBackupDirectory = path.join(__dirname, 'backups');
+let coverTimer;
+let coverRunning = false;
+async function scheduleLocalCovers(at = Date.now()) {
+  clearTimeout(coverTimer);
+  coverTimer = setTimeout(async () => {
+    if (coverRunning) return scheduleLocalCovers(Date.now() + 1000);
+    coverRunning = true;
+    try {
+      const next = await runCoverJobs(localCoverContext);
+      if (next != null) await scheduleLocalCovers(next);
+    } catch {
+      await scheduleLocalCovers(Date.now() + 60_000);
+    } finally {
+      coverRunning = false;
+    }
+  }, Math.max(25, at - Date.now()));
+  coverTimer.unref();
+}
+function commitLocalCoverMovies(movies) {
+  const updated = { ...driveCatalog, movies };
+  saveDriveCatalog(updated);
+  driveCatalog = updated;
+}
+const localCoverContext = {
+  finder: nodeCoverFinder,
+  allowMutation: createCoverMutationLimit(),
+  read: async () => driveCatalog,
+  change: async map => commitLocalCoverMovies(map(driveCatalog.movies)),
+  replace: async (before, after) => {
+    if (!driveCatalog.movies.includes(before)) return false;
+    commitLocalCoverMovies(driveCatalog.movies.map(movie => movie === before ? after : movie));
+    return true;
+  },
+  schedule: scheduleLocalCovers,
+  store: async (digest, image) => {
+    await fs.promises.mkdir(coverDirectory, { recursive: true });
+    const destination = path.join(coverDirectory, digest);
+    const temporary = destination + '.' + crypto.randomUUID() + '.tmp';
+    await fs.promises.writeFile(temporary, image.bytes);
+    await fs.promises.rename(temporary, destination);
+  },
+  backup: async catalog => {
+    await fs.promises.mkdir(coverBackupDirectory, { recursive: true });
+    await fs.promises.writeFile(path.join(coverBackupDirectory, 'covers-' + Date.now() + '-' + crypto.randomUUID() + '.json'),
+      JSON.stringify(catalog), { mode: 0o600, flag: 'wx' });
+  }
+};
+if (!process.env.VERCEL) void scheduleLocalCovers();
+
+app.get('/api/posters/:digest', async (req, res, next) => {
+  const digest = req.params.digest;
+  if (!/^[a-f0-9]{64}$/.test(digest)) return res.sendStatus(404);
+  const bytes = await fs.promises.readFile(path.join(coverDirectory, digest)).catch(() => null);
+  const info = bytes && probeImage(bytes);
+  const response = coverImageResponse(new Request('https://cine.invalid', {
+    method: req.method, headers: { 'if-none-match': req.get('if-none-match') || '' }
+  }), info ? { ...info, digest, bytes } : null);
+  for (const [key, value] of response.headers) res.set(key, value);
+  res.status(response.status);
+  if (!response.body) return res.end();
+  try { res.end(Buffer.from(await response.arrayBuffer())); } catch (error) { next(error); }
+});
+
+app.use(async (req, res, next) => {
+  if (!isCoverRequest(req.path, req.method)) return next();
+  if (!isRequestAdmin(req)) return res.status(401).json({ ok: false, code: 'unauthorized' });
+  try {
+    const init = { method: req.method, headers: { 'content-type': req.get('content-type') || 'application/json' } };
+    if (req.method === 'POST') {
+      if (req.is('multipart/form-data')) {
+        init.body = require('node:stream').Readable.toWeb(req);
+        init.duplex = 'half';
+      } else init.body = JSON.stringify(req.body || {});
+    }
+    const result = await adminCovers(new Request(new URL(req.originalUrl, 'https://cine.invalid'), init), localCoverContext);
+    res.status(result.status).set('Cache-Control', 'no-store').json(await result.json());
+  } catch {
+    res.status(503).json({ ok: false, code: 'cover_operation_failed' });
+  }
+});
+
+
 // Extrai o ID do arquivo do Google Drive a partir de qualquer formato de link
 function extractDriveFileId(input) {
   const str = String(input || '').trim();
@@ -634,7 +727,7 @@ async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = 
         runtimeMinutes: m.runtimeMinutes,
         genres: m.genres,
         originalLanguage: m.originalLanguage,
-        rating: m.rating || '8.5',
+        rating: m.rating || null,
         category: m.category || 'Lançamentos & Destaques',
         poster: m.poster,
         backdrop: m.backdrop,
@@ -652,7 +745,7 @@ async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = 
       return {
         title: title || (ident.parsedQuery && ident.parsedQuery.primaryTitle) || 'Filme',
         year: year || (ident.parsedQuery && ident.parsedQuery.year) || '',
-        rating: '8.0',
+        rating: null,
         category: 'Filmes do Google Drive',
         poster: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
         backdrop: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
@@ -703,7 +796,7 @@ async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = 
         return {
           title: best.trackName || title,
           year: best.releaseDate ? String(best.releaseDate).slice(0, 4) : year || '2024',
-          rating: '8.0',
+          rating: null,
           category: best.primaryGenreName || 'Lançamentos & Destaques',
           poster: hiResPoster,
           backdrop: hiResBackdrop,
@@ -721,7 +814,7 @@ async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = 
     return {
       title,
       year: year || '2024',
-      rating: '8.0',
+      rating: null,
       category: 'Filmes do Google Drive',
       poster: `/media_cache/${driveFileId}/poster_fallback.jpg`,
       backdrop: `/media_cache/${driveFileId}/poster_fallback.jpg`,
@@ -742,15 +835,10 @@ function enrichMovieWithPlaybackInfo(movie) {
   if (!movie || !movie.driveFileId) return movie;
   const fileId = movie.driveFileId;
   const cachedDiag = codecProbeCache.get(fileId) || (mediaRegistry && mediaRegistry.files && mediaRegistry.files[fileId]);
-  const posterFallbackUrl = `/media_cache/${fileId}/poster_fallback.jpg`;
-  const cleanPoster =
-    movie.poster && !movie.poster.includes('placehold.co') ? movie.poster : posterFallbackUrl;
-
   if (!cachedDiag) {
     return {
       ...movie,
-      poster: cleanPoster,
-      posterFallbackUrl,
+      ...coverFields(movie),
       duration: Number(movie.duration) || 0,
       container: /\.mkv$/i.test(movie.driveFileName || movie.fileName || '') ? 'mkv' : 'mp4',
       requiresAudioFallbackOrRemux: false,
@@ -792,8 +880,7 @@ function enrichMovieWithPlaybackInfo(movie) {
 
   return {
     ...movie,
-    poster: cleanPoster,
-    posterFallbackUrl,
+    ...coverFields(movie),
     duration: duration > 0 ? duration : movie.duration || 0,
     container: cachedDiag.container || movie.container || 'mp4',
     videoCodecs: cachedDiag.videoCodecs || ['H.264 (AVC)'],
@@ -906,7 +993,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       rawUrl,
       category = 'Lançamentos & Destaques',
       year = '',
-      rating = '8.5',
+      rating = null,
       poster = '',
       backdrop = '',
       overview = '',
@@ -924,7 +1011,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
 
     let finalTitle = String(title).trim();
     let finalYear = String(year || '').trim();
-    let finalRating = String(rating || '8.5').trim();
+    const finalRating = String(rating ?? '').trim();
     let finalCategory = String(category || 'Lançamentos & Destaques').trim();
     let finalPoster = String(poster || '').trim();
     let finalBackdrop = String(backdrop || '').trim();
@@ -936,45 +1023,24 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       finalTitle = parsedFromRawTitle.title;
       if (!finalYear && parsedFromRawTitle.year) finalYear = parsedFromRawTitle.year;
     }
-    if (autoFetchCover && (!finalPoster || !finalBackdrop || !finalOverview)) {
-      autoMeta = await fetchMetadataByTitle(parsedFromRawTitle.title, finalYear || parsedFromRawTitle.year, driveFileId, req.body.title);
-      if (autoMeta) {
-        if (!finalPoster && autoMeta.poster) finalPoster = autoMeta.poster;
-        if (!finalBackdrop && autoMeta.backdrop) finalBackdrop = autoMeta.backdrop;
-        if (!finalOverview && autoMeta.overview) finalOverview = autoMeta.overview;
-        if (!finalYear && autoMeta.year) finalYear = autoMeta.year;
-        if (autoMeta.rating) finalRating = autoMeta.rating;
-        if (finalCategory === 'Auto' && autoMeta.category) finalCategory = autoMeta.category;
-        if (autoMeta.identifiedTitle && !poster) finalTitle = autoMeta.identifiedTitle;
-      }
-    }
-
-    const manualPosterProvided = Boolean(String(poster || '').trim());
-    if (!finalPoster) {
-      finalPoster = driveFileId
-        ? `/media_cache/${driveFileId}/poster_fallback.jpg`
-        : `https://placehold.co/500x750/151828/f5c518?text=${encodeURIComponent(finalTitle)}`;
-    }
-    if (!finalBackdrop) {
-      finalBackdrop = finalPoster;
-    }
-    if (!finalOverview) {
-      finalOverview = 'Filme armazenado no seu Google Drive pessoal pronto para reprodução sincronizada.';
-    }
+    const manualPosterProvided = Boolean(finalPoster);
+    if (!finalYear) finalYear = parsedFromRawTitle.year;
+    if (!finalBackdrop && finalPoster) finalBackdrop = finalPoster;
 
     const movieObj = {
       id: id || (driveFileId ? `drive_${driveFileId}` : `drive_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
       title: finalTitle,
       originalTitle: (autoMeta && autoMeta.originalTitle) || '',
       identifiedTitle: (autoMeta && autoMeta.identifiedTitle) || '',
-      year: finalYear || new Date().getFullYear().toString(),
+      year: finalYear,
       releaseDate: (autoMeta && autoMeta.releaseDate) || '',
       runtimeMinutes: (autoMeta && autoMeta.runtimeMinutes) || null,
       genres: Array.isArray(autoMeta && autoMeta.genres) ? autoMeta.genres : [],
       originalLanguage: (autoMeta && autoMeta.originalLanguage) || '',
       tmdbId: (autoMeta && autoMeta.tmdbId) || null,
       mediaType: (autoMeta && autoMeta.mediaType) || 'movie',
-      rating: finalRating,
+      rating: finalRating || null,
+      ratingProvided: Boolean(finalRating),
       category: finalCategory === 'Auto' ? 'Lançamentos & Destaques' : finalCategory,
       featured: Boolean(featured),
       driveFileId,
@@ -998,11 +1064,12 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       addedAt: Date.now()
     };
 
-    const added = addDriveMovie(driveCatalog, movieObj);
+    const added = addDriveMovie(driveCatalog, newCoverMovie(movieObj));
     saveDriveCatalog(added.catalog);
     driveCatalog = added.catalog;
     io.emit('catalog_synced', { movies: driveCatalog.movies });
-    res.json({ success: true, movie: added.movie });
+    res.json({ success: true, movie: { ...added.movie, ...coverFields(added.movie) } });
+    if (added.movie.coverJob) void scheduleLocalCovers();
   } catch (err) {
     res.status(err instanceof CatalogError ? err.status : 500).json({ error: err.message, code: err.code });
   }
@@ -1030,6 +1097,7 @@ app.put('/api/drive/movies/:id', requireAdmin, (req, res) => {
     overview: overview !== undefined ? String(overview).trim() : existing.overview,
     featured: featured !== undefined ? Boolean(featured) : existing.featured,
     customEdited: true,
+    ...(posterEdited ? { posterStatus: 'pending', posterLocal: null, posterCheckedAt: null, posterAuto: false } : {}),
     manualOverride: posterEdited ? true : (manualOverride !== undefined ? Boolean(manualOverride) : Boolean(existing.manualOverride)),
     posterLocked: posterEdited ? true : (posterLocked !== undefined ? Boolean(posterLocked) : Boolean(existing.posterLocked)),
     identificationStatus: posterEdited ? IDENTIFICATION_STATUS.MANUAL_LOCKED : existing.identificationStatus,
@@ -1323,7 +1391,7 @@ async function syncDriveFolderById(folderId, options = {}) {
   const createdMovies = await Promise.all(
     newFiles.map(async (file, idx) => {
       const parsed = parseMovieFilename(file.fileName);
-      const meta = await fetchMetadataByTitle(parsed.title, parsed.year, file.fileId, file.fileName);
+      const meta = null;
 
       return {
         id: `drive_${file.fileId}`,
@@ -1337,7 +1405,7 @@ async function syncDriveFolderById(folderId, options = {}) {
         originalLanguage: (meta && meta.originalLanguage) || '',
         tmdbId: (meta && meta.tmdbId) || null,
         mediaType: (meta && meta.mediaType) || 'movie',
-        rating: (meta && meta.rating) || '8.0',
+        rating: (meta && meta.rating) || null,
         category:
           defaultCategory !== 'Auto'
             ? defaultCategory
@@ -1369,7 +1437,7 @@ async function syncDriveFolderById(folderId, options = {}) {
         lastMetadataUpdatedAt: new Date().toISOString(),
         overview:
           (meta && meta.overview) ||
-          `Arquivo sincronizado da pasta oficial do Google Drive (${file.fileName}).`,
+          '',
         stages: {
           imported: true,
           metadata: Boolean(meta),
@@ -1391,7 +1459,8 @@ async function syncDriveFolderById(folderId, options = {}) {
     availableIds.add(movie.driveFileId);
     return true;
   });
-  for (const newMovie of additions) driveCatalog.movies.unshift(newMovie);
+  for (const newMovie of additions) driveCatalog.movies.unshift(newCoverMovie(newMovie));
+  if (additions.length) void scheduleLocalCovers();
   const addedCount = additions.length;
 
   const existingFolderIdx = driveCatalog.folders.findIndex((f) => f.folderId === folderId);
@@ -1680,7 +1749,7 @@ app.get('/api/admin/movies-health', requireAdmin, (req, res) => {
       null;
     const hasOriginal = Boolean(fileId && (!regEntry || (regEntry.size || (regEntry.driveMeta && regEntry.driveMeta.size) || 0) > 0));
     const hasMeta = Boolean(m.title && m.year && m.overview);
-    const hasPoster = Boolean(m.poster && !m.poster.includes('placehold.co'));
+    const hasPoster = verifiedCover(m);
     const vCodec =
       (regEntry && regEntry.videoCodecs && regEntry.videoCodecs.join(', ')) || 'H.264 (AVC)';
     const aCodec =
@@ -1756,7 +1825,9 @@ app.get('/api/admin/movies-health', requireAdmin, (req, res) => {
       matchScore: m.matchScore || 0.98,
       needsReview: Boolean(m.needsReview),
       posterFound: hasPoster,
-      posterSource: m.posterSource || 'tmdb_pt_br',
+      posterStatus: m.posterStatus || 'missing', posterAuto: Boolean(m.posterAuto),
+      posterCandidates: m.posterCandidates || [],
+      posterSource: m.posterSource || null,
       posterUrl: m.poster,
       posterFallbackUrl: m.posterFallbackUrl || `/media_cache/${fileId}/poster_fallback.jpg`,
       container: (regEntry && regEntry.container) || m.container || 'mp4',
