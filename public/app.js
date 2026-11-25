@@ -2347,14 +2347,18 @@
     if (!str) return null;
     const num = Number(str);
     if (!Number.isFinite(num) || num <= 0 || num > 10) return null;
+    const pSrc = String(movie.posterSource || '').toLowerCase();
+    const mSrc = String(movie.metadataSource || '').toLowerCase();
     const isUnverified =
-      !movie.tmdbId &&
-      !movie.manualOverride &&
-      (movie.identificationStatus === 'pending' ||
-        movie.metadataSource === 'pending_review' ||
-        movie.posterSource === 'ffmpeg_frame_fallback' ||
-        movie.metadataStatus === 'pending' ||
-        movie.metadataStatus === 'unknown');
+      pSrc.includes('itunes') ||
+      mSrc.includes('itunes') ||
+      (!movie.tmdbId &&
+        !movie.manualOverride &&
+        (movie.identificationStatus === 'pending' ||
+          mSrc === 'pending_review' ||
+          pSrc === 'ffmpeg_frame_fallback' ||
+          movie.metadataStatus === 'pending' ||
+          movie.metadataStatus === 'unknown'));
     if (isUnverified && Math.abs(num - 8) < 0.001) {
       return null;
     }
@@ -3348,13 +3352,23 @@
   }
 
   async function applyCandidateSelectionForMovie(movieId, cand) {
-    if (!movieId || !cand) return;
-    const res = await fetch(`/api/admin/movie-identification/select/${encodeURIComponent(movieId)}`, {
-      method: 'POST',
-      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ ...cand, manualOverride: true, posterLocked: true })
-    });
+    if (!movieId || !cand) return false;
+    let res;
+    try {
+      res = await fetch(`/api/admin/movie-identification/select/${encodeURIComponent(movieId)}`, {
+        method: 'POST',
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ ...cand, manualOverride: true, posterLocked: true })
+      });
+    } catch (_) {
+      alert('Não foi possível falar com o servidor para salvar a capa.');
+      return false;
+    }
     const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) {
+      alert(translateAdminDriveError(res.status, data));
+      return false;
+    }
     const updatedMovie = (data && data.movie) || {
       ...(allDriveMovies.find((m) => m.id === movieId) || { id: movieId }),
       title: cand.title || undefined,
@@ -3377,6 +3391,7 @@
       broadcastFromP2PHost('catalog_synced', { movies: allDriveMovies });
     }
     await loadMovieIdentificationSummary();
+    return true;
   }
 
   function renderMovieIdentList() {
@@ -3460,7 +3475,8 @@
         const cand = item && item._coverDiag && item._coverDiag.candidates[Number(btn.dataset.candIdx)];
         if (!mid || !cand) return;
         btn.disabled = true;
-        await applyCandidateSelectionForMovie(mid, cand);
+        const ok = await applyCandidateSelectionForMovie(mid, cand);
+        if (!ok && btn.isConnected) btn.disabled = false;
       });
     });
 
@@ -3481,6 +3497,10 @@
               body: JSON.stringify({ force: true })
             });
             const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.error) {
+              alert(translateAdminDriveError(res.status, data));
+              return;
+            }
             if (data && data.movie) {
               applySingleMovieLiveUpdate(data.movie);
             }
@@ -3503,6 +3523,10 @@
             body: JSON.stringify(payload)
           });
           const data = await res.json().catch(() => ({}));
+          if (!res.ok || data.error) {
+            alert(translateAdminDriveError(res.status, data));
+            return;
+          }
           const updated = (data && data.movie) || { ...item, posterLocked: nextLocked, manualOverride: nextLocked };
           applySingleMovieLiveUpdate(updated);
           await loadMovieIdentificationSummary();
@@ -3569,8 +3593,13 @@
         if (!movieId) return;
         btn.disabled = true;
         btn.textContent = 'Aplicando...';
-        await applyCandidateSelectionForMovie(movieId, cand);
-        if (tmdbPickerModal) tmdbPickerModal.classList.add('hidden');
+        const ok = await applyCandidateSelectionForMovie(movieId, cand);
+        if (ok) {
+          if (tmdbPickerModal) tmdbPickerModal.classList.add('hidden');
+        } else if (btn.isConnected) {
+          btn.disabled = false;
+          btn.textContent = 'Escolher';
+        }
       });
     });
   }
@@ -3718,12 +3747,12 @@
         return;
       }
       if (!activePickerMovieId) return;
-      await applyCandidateSelectionForMovie(activePickerMovieId, {
+      const ok = await applyCandidateSelectionForMovie(activePickerMovieId, {
         poster: posterUrl,
         metadataSource: 'manual_custom',
         posterSource: 'manual_custom'
       });
-      if (tmdbPickerModal) tmdbPickerModal.classList.add('hidden');
+      if (ok && tmdbPickerModal) tmdbPickerModal.classList.add('hidden');
     });
   }
 

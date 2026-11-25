@@ -130,6 +130,7 @@ test.describe('Cine Pompeia — Capas, Placeholder Determinístico, Nota Honesta
         category: 'Ficção & Fantasia',
         posterLocal: '/mock-covers/m1-local-404.jpg',
         poster: '/mock-covers/m1-poster-404.jpg',
+        posterSrcSet: '/mock-covers/m1-poster-404.jpg 342w, /mock-covers/m1-poster-404.jpg 500w',
         backdrop: '/mock-covers/m1-backdrop-valid.png'
       },
       {
@@ -161,9 +162,10 @@ test.describe('Cine Pompeia — Capas, Placeholder Determinístico, Nota Honesta
         driveFileId: `1ValidCoverExtra0000${idx + 4}`,
         title: `Filme Capa Real ${idx + 1}`,
         year: String(2020 + idx),
-        rating: idx === 0 ? '' : `7.${idx + 1}`,
-        tmdbId: 200 + idx,
-        posterSource: 'tmdb_pt_br',
+        rating: idx === 0 ? '8.0' : `7.${idx + 1}`,
+        tmdbId: idx === 0 ? null : 200 + idx,
+        posterSource: idx === 0 ? 'itunes_br' : 'tmdb_pt_br',
+        metadataSource: idx === 0 ? 'itunes_br' : 'tmdb_pt_br',
         category: 'Ação & Aventura',
         posterLocal: `/mock-covers/extra-${idx}-valid.png`
       }))
@@ -220,6 +222,8 @@ test.describe('Cine Pompeia — Capas, Placeholder Determinístico, Nota Honesta
     const cardM3 = page.locator('#streamingRowsContainer .catalog-row:first-child .stream-card[data-id="drive_1SyntheticRating80_003"]');
     await expect(cardM3.locator('.poster-frame')).toHaveClass(/is-placeholder/);
     await expect(cardM3.locator('.stream-card-rating'), 'Nota 8.0 inventada não deve exibir estrela').toHaveCount(0);
+    const cardItunes = page.locator('#streamingRowsContainer .catalog-row:first-child .stream-card[data-id="drive_1ValidCoverExtra00004"]');
+    await expect(cardItunes.locator('.stream-card-rating'), 'Nota 8.0 sintética do iTunes fallback não deve exibir estrela').toHaveCount(0);
     await expect(page.locator('body')).not.toContainText('Capa indisponível');
 
     const a11yAndPriority = await page.evaluate(() => {
@@ -476,7 +480,17 @@ test.describe('Cine Pompeia — Capas, Placeholder Determinístico, Nota Honesta
       });
     });
 
+    let failNextSelectOnce = true;
     await page.route('**/api/admin/movie-identification/select/*', async (route) => {
+      if (failNextSelectOnce) {
+        failNextSelectOnce = false;
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({ code: 'temporary_failure', error: ' Persistência indisponível ' })
+        });
+        return;
+      }
       const id = decodeURIComponent(route.request().url().split('/').pop());
       const body = JSON.parse(route.request().postData() || '{}');
       catalogState = catalogState.map((m) =>
@@ -572,6 +586,18 @@ test.describe('Cine Pompeia — Capas, Placeholder Determinístico, Nota Honesta
     const reviewRow = page.locator('#movieIdentList [data-ident-movie-id="drive_1AdminAmbiguous002"]');
     await expect(reviewRow).toContainText('⚠ revisar');
     await expect(reviewRow.locator('.inline-cand-pick-btn')).toContainText('Pinóquio de Guillermo del Toro');
+
+    const dialogMessages = [];
+    page.on('dialog', async (d) => {
+      dialogMessages.push(d.message());
+      await d.accept();
+    });
+
+    await reviewRow.locator('.inline-cand-pick-btn').first().click();
+    await expect.poll(() => dialogMessages.length).toBe(1);
+    await expect(page.locator('.stream-card[data-id="drive_1AdminAmbiguous002"]').first().locator('.stream-card-title')).toHaveText(
+      'Pinóquio Revisão'
+    );
 
     await reviewRow.locator('.inline-cand-pick-btn').first().click();
 

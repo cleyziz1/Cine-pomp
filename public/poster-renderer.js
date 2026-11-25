@@ -4,7 +4,6 @@
   const LOCAL_PLACEHOLDER_SVG = '/assets/poster-placeholder.svg';
   const brokenMovieIds = new Set();
   const verifiedLoadedMovieIds = new Set();
-  const failedCoverUrls = new Set();
 
   const DETERMINISTIC_PALETTES = [
     { start: '#172554', end: '#090d1a', accent: '#60a5fa' },
@@ -47,6 +46,22 @@
 
   function buildServerOrTmdbSrcSet(url, movie = {}, kind = 'poster') {
     if (!url || typeof url !== 'string') return '';
+    if (kind === 'posterLocal') {
+      if (typeof movie.posterLocalSrcSet === 'string' && movie.posterLocalSrcSet.trim()) {
+        return movie.posterLocalSrcSet.trim();
+      }
+      if (movie.posterLocalSizes && typeof movie.posterLocalSizes === 'object' && !Array.isArray(movie.posterLocalSizes)) {
+        const localEntries = [];
+        for (const [k, v] of Object.entries(movie.posterLocalSizes)) {
+          if (typeof v === 'string' && v.trim()) {
+            const wNum = parseInt(String(k).replace(/\D+/g, ''), 10);
+            if (wNum > 0) localEntries.push(`${v.trim()} ${wNum}w`);
+          }
+        }
+        if (localEntries.length > 0) return localEntries.join(', ');
+      }
+      return '';
+    }
     if (kind === 'poster') {
       if (typeof movie.posterSrcSet === 'string' && movie.posterSrcSet.trim()) {
         return movie.posterSrcSet.trim();
@@ -91,12 +106,12 @@
     for (const entry of rawEntries) {
       if (!isUsableCoverCandidate(entry.url)) continue;
       const cleanUrl = entry.url.trim();
-      if (seen.has(cleanUrl) || failedCoverUrls.has(cleanUrl)) continue;
+      if (seen.has(cleanUrl)) continue;
       seen.add(cleanUrl);
       steps.push({
         url: cleanUrl,
         kind: entry.kind,
-        srcset: buildServerOrTmdbSrcSet(cleanUrl, movie, entry.kind === 'backdrop' ? 'backdrop' : 'poster')
+        srcset: buildServerOrTmdbSrcSet(cleanUrl, movie, entry.kind)
       });
     }
     return steps;
@@ -163,9 +178,6 @@
       steps = JSON.parse(imgEl.dataset.fallbackSteps || '[]');
     } catch (_) {
       steps = [];
-    }
-    if (steps[currentStep] && steps[currentStep].url) {
-      failedCoverUrls.add(steps[currentStep].url);
     }
 
     const nextStep = currentStep + 1;
