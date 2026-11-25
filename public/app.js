@@ -800,6 +800,21 @@
     closeAdminLoginBtn.addEventListener('click', () => adminLoginModal.classList.add('hidden'));
   }
 
+  function resolveAdminLoginErrorMessage(status, data) {
+    if (status === 401) return 'Senha incorreta.';
+    if (status === 429) return 'Muitas tentativas. Aguarde e tente de novo.';
+    if (status === 503 && data && data.code === 'admin_not_configured') {
+      return 'Administração não configurada no servidor.';
+    }
+    if (!status || status >= 500) {
+      return 'Não foi possível falar com o servidor.';
+    }
+    if (status === 400 && data && data.error) {
+      return String(data.error);
+    }
+    return 'Não foi possível falar com o servidor.';
+  }
+
   if (adminLoginForm) {
     adminLoginForm.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -813,9 +828,9 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ password })
         });
-        const data = await res.json();
-        if (!res.ok || !data.token) {
-          adminLoginError.textContent = (data && data.error) || 'Senha de administrador incorreta.';
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || !data.token) {
+          adminLoginError.textContent = resolveAdminLoginErrorMessage(res.status, data);
           adminLoginError.classList.remove('hidden');
           return;
         }
@@ -826,8 +841,8 @@
         adminPasswordInput.value = '';
         updateAdminUiVisibility();
         renderCatalogFromMoviesList(allDriveMovies, currentCategory, '');
-      } catch (err) {
-        adminLoginError.textContent = 'Erro ao validar credenciais no servidor: ' + err.message;
+      } catch (_) {
+        adminLoginError.textContent = 'Não foi possível falar com o servidor.';
         adminLoginError.classList.remove('hidden');
       }
     });

@@ -55,3 +55,11 @@
   - Desativada instanciação de Socket.IO HTTP polling quando `backendOrigin` é `*.workers.dev` (preservando a conexão WebSocket nativa `connectWorkerRoomWebSocket` e o Socket.IO em Node/localhost).
   - Adicionado `loading="eager"` (`priority: true`) nos 8 primeiros pôsteres da 1ª fileira e listeners JS `load`/`error` em `bindPosterCardClicks` para fallback imediato para `/assets/poster-placeholder.svg`.
   - Adicionada limpeza de `peerInstance` e `roomWs` em `pagehide`.
+
+## 2026-11-25 — Bloco 7: Correção Urgente e Blindagem do Acesso Administrativo em Produção
+- **Causa raiz (`docs/ADMIN_INCIDENT.md`)**: O commit `90bfd92` (integrado via PR #15 em `2026-11-23`) removeu a senha padrão embutida e ativou falha fechada (`HTTP 503 "Administração indisponível."`) antes de os secrets `ADMIN_PASSWORD` e `ADMIN_TOKEN_SECRET` existirem no Worker `cine-pomp` (`secrets: []`).
+- **Correções e Prevenção (`docs/ADMIN.md`)**:
+  - Provisionados `ADMIN_PASSWORD` e `ADMIN_TOKEN_SECRET` como `secret_text` no Worker de produção `cine-pomp` via API Cloudflare.
+  - Exigência explícita de `ADMIN_PASSWORD` e `ADMIN_TOKEN_SECRET` nos dois runtimes (`src/worker.js` e `server.js`), expondo `adminConfigured: true|false` em `GET /api/health` e padronizando respostas: `401` (`"Senha incorreta."` no login e `401` em rotas admin sem token), `429` (`"Muitas tentativas. Aguarde e tente de novo."`), `503` (`code: "admin_not_configured"`, `"Administração não configurada no servidor."`) e tratamento de erro de rede/`5xx` no front (`"Não foi possível falar com o servidor."`).
+  - Removidas referências à antiga senha padrão das fixtures de teste.
+  - Adicionados `"keep_vars": true` em `wrangler.jsonc`, script de pré-voo `scripts/preflight-secrets.mjs`, gerador local `scripts/setup-admin.mjs` (`npm run setup:admin`), workflows `.github/workflows/ci.yml` e `.github/workflows/deploy.yml`, e testes automatizados completos nos dois runtimes (`tests/integration.release-admin.test.mjs`).

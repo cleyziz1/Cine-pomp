@@ -9,7 +9,8 @@ const baseRegistry = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'public
 
 function makeEnv() {
   return {
-    ADMIN_PASSWORD: 'admin-pompeia-2026',
+    ADMIN_PASSWORD: 'test-admin-fixture-pw',
+    ADMIN_TOKEN_SECRET: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
     ASSETS: {
       async fetch(req) {
         const u = new URL(req.url);
@@ -35,17 +36,17 @@ function buildEmbedHtml(entries) {
   return entries.map((e) => `<div id="entry-${e.id}"><div class="flip-entry-title">${e.name}</div></div>`).join('\n');
 }
 
-test('Worker attaches security headers, X-Request-Id, enforces RBAC 403 and login rate limit 429', async () => {
+test('Worker attaches security headers, X-Request-Id, enforces RBAC 401 and login rate limit 429', async () => {
   const env = makeEnv();
 
-  // RBAC: sem token -> 403
-  const r403 = await worker.fetch(new Request('https://cine-pomp.workers.dev/api/admin/movies-health'), env, {
+  // RBAC: sem token -> 401
+  const r401 = await worker.fetch(new Request('https://cine-pomp.workers.dev/api/admin/movies-health'), env, {
     waitUntil() {}
   });
-  assert.equal(r403.status, 403);
-  assert.equal(r403.headers.get('x-content-type-options'), 'nosniff');
-  assert.equal(r403.headers.get('x-frame-options'), 'SAMEORIGIN');
-  assert.ok(r403.headers.get('x-request-id'));
+  assert.equal(r401.status, 401);
+  assert.equal(r401.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(r401.headers.get('x-frame-options'), 'SAMEORIGIN');
+  assert.ok(r401.headers.get('x-request-id'));
 
   // Rate limiting em /api/auth/login (8 falhas -> 9a retorna 429)
   const testIp = '203.0.113.77';
@@ -131,7 +132,7 @@ test('Worker Drive sync handles ETag 304, transient 503 retry, add, dedupe, rena
       new Request('https://cine-pomp.workers.dev/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.10' },
-        body: JSON.stringify({ password: 'admin-pompeia-2026' })
+        body: JSON.stringify({ password: 'test-admin-fixture-pw' })
       }),
       env,
       { waitUntil() {} }

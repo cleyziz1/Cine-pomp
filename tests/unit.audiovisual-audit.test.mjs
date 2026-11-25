@@ -75,7 +75,8 @@ test('AudiovisualAuditQueue enforces idempotency, concurrency, retry backoff, an
 
 test('Worker /api/admin/audiovisual-audit and /run endpoints enforce RBAC and return live audit + queue snapshot', async () => {
   const env = {
-    ADMIN_PASSWORD: 'admin-pompeia-2026',
+    ADMIN_PASSWORD: 'test-admin-fixture-pw',
+    ADMIN_TOKEN_SECRET: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
     ASSETS: {
       async fetch(req) {
         const u = new URL(req.url);
@@ -90,18 +91,18 @@ test('Worker /api/admin/audiovisual-audit and /run endpoints enforce RBAC and re
     }
   };
 
-  // Sem token -> 403
-  const r403 = await worker.fetch(new Request('https://cine-pomp.workers.dev/api/admin/audiovisual-audit'), env, {
+  // Sem token -> 401
+  const r401 = await worker.fetch(new Request('https://cine-pomp.workers.dev/api/admin/audiovisual-audit'), env, {
     waitUntil() {}
   });
-  assert.equal(r403.status, 403);
+  assert.equal(r401.status, 401);
 
   // Login admin
   const loginRes = await worker.fetch(
     new Request('https://cine-pomp.workers.dev/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.88' },
-      body: JSON.stringify({ password: 'admin-pompeia-2026' })
+      body: JSON.stringify({ password: 'test-admin-fixture-pw' })
     }),
     env,
     { waitUntil() {} }

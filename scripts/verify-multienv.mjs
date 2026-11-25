@@ -7,7 +7,7 @@
 
 const LOCAL_BASE = (process.env.LOCAL_URL || 'http://localhost:3000').replace(/\/+$/, '');
 const CF_BASE = (process.env.CLOUDFLARE_URL || 'https://cine-pomp.cz-santosf.workers.dev').replace(/\/+$/, '');
-const ADMIN_PASS = process.env.ADMIN_PASSWORD || 'admin-pompeia-2026';
+const ADMIN_PASS = (process.env.ADMIN_PASSWORD || '').trim();
 
 async function timedFetch(url, opts = {}) {
   const t0 = performance.now();
@@ -55,13 +55,15 @@ async function auditEnvironment(name, baseUrl) {
     report.results.catalog = { pass: false, status: rCat.status, error: rCat.error || 'HTTP error' };
   }
 
-  // 3. Autenticação RBAC (403 sem token, 200 com login admin, /api/admin/movies-health)
+  // 3. Autenticação RBAC (401 sem token, 200 com login admin quando ADMIN_PASSWORD fornecida, /api/admin/movies-health)
   const rUnauth = await timedFetch(`${baseUrl}/api/admin/movies-health`);
-  const rLogin = await timedFetch(`${baseUrl}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: ADMIN_PASS })
-  });
+  const rLogin = ADMIN_PASS
+    ? await timedFetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: ADMIN_PASS })
+      })
+    : { ok: false, status: 0 };
   let healthSummary = null;
   if (rLogin.ok && rLogin.status === 200) {
     const loginData = await rLogin.res.json();
@@ -73,7 +75,7 @@ async function auditEnvironment(name, baseUrl) {
     }
   }
   report.results.auth = {
-    pass: rUnauth.status === 403 && rLogin.status === 200 && Boolean(healthSummary),
+    pass: rUnauth.status === 401 && (!ADMIN_PASS || (rLogin.status === 200 && Boolean(healthSummary))),
     unauthStatus: rUnauth.status,
     loginStatus: rLogin.status,
     healthSummary

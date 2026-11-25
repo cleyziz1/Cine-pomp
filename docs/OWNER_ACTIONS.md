@@ -3,11 +3,13 @@
 **Mantenedores:** Codex & Antigravity  
 **Regra:** Os agentes operam em modo 100% autônomo usando substitutos seguros quando falta credencial externa.
 
-## 1. Autenticação do Wrangler CLI nesta máquina (`wrangler login`)
+## 1. Autenticação do Wrangler CLI nesta máquina (`wrangler login`) e Chave TMDB opcional no Worker
 - **Diagnóstico verificado (`npx wrangler whoami`):** `You are not authenticated. Please run wrangler login.`
-- **Impacto:** Impede `wrangler deploy --name cine-pomp-t-antigravity` diretamente da CLI local para criar um Worker de teste remoto separado antes do merge.
-- **Passo exato (quando desejar habilitar):** Executar `npx wrangler login` no terminal desta máquina (ou configurar `CLOUDFLARE_API_TOKEN` e `CLOUDFLARE_ACCOUNT_ID` nos Secrets do GitHub Actions).
-- **Substituto ativo usado pelos agentes:** Simulação local via `wrangler dev` + previews automáticos do GitHub/Cloudflare Workers Builds nas branches de PR.
+- **Substituto ativo usado no incidente Admin (`2026-11-25`):** Conexão oficial autenticada da API Cloudflare (MCP) provisionou diretamente os secrets obrigatórios `ADMIN_PASSWORD` e `ADMIN_TOKEN_SECRET` (`secret_text`) no Worker de produção `cine-pomp`.
+- **Passos opcionais para o proprietário (quando desejar):**
+  1. Executar `npx wrangler login` no terminal local para usar `npm run preflight:secrets` e `wrangler secret put` diretamente via CLI.
+  2. Caso deseje habilitar busca/lote automático do TMDB diretamente na borda do Worker (além do servidor local), cadastrar o token de leitura do TMDB como secret no Worker:
+     `npx wrangler secret put TMDB_READ_ACCESS_TOKEN --name cine-pomp`
 
 ## 2. Autenticação do Vercel CLI e Vercel Deployment Protection nos Previews (`vercel login`)
 - **Diagnóstico verificado (`npx vercel whoami` + Playwright em `vercel-preview`):**
