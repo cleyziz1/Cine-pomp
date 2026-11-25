@@ -3353,12 +3353,21 @@
 
   async function applyCandidateSelectionForMovie(movieId, cand) {
     if (!movieId || !cand) return false;
+    const payload = cand.posterOnly
+      ? {
+          poster: cand.poster,
+          posterSource: cand.posterSource || 'manual_custom',
+          metadataSource: cand.metadataSource || undefined,
+          manualOverride: true,
+          posterLocked: true
+        }
+      : { ...cand, manualOverride: true, posterLocked: true };
     let res;
     try {
       res = await fetch(`/api/admin/movie-identification/select/${encodeURIComponent(movieId)}`, {
         method: 'POST',
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ ...cand, manualOverride: true, posterLocked: true })
+        body: JSON.stringify(payload)
       });
     } catch (_) {
       alert('Não foi possível falar com o servidor para salvar a capa.');
@@ -3369,17 +3378,18 @@
       alert(translateAdminDriveError(res.status, data));
       return false;
     }
+    const existingMv = allDriveMovies.find((m) => m.id === movieId) || { id: movieId };
     const updatedMovie = (data && data.movie) || {
-      ...(allDriveMovies.find((m) => m.id === movieId) || { id: movieId }),
-      title: cand.title || undefined,
-      year: cand.year || undefined,
-      poster: cand.poster || undefined,
-      backdrop: cand.backdrop || undefined,
-      overview: cand.overview || undefined,
-      rating: cand.rating !== undefined ? cand.rating : undefined,
-      tmdbId: cand.tmdbId || cand.id || true,
+      ...existingMv,
+      title: cand.posterOnly ? existingMv.title : cand.title || existingMv.title,
+      year: cand.posterOnly ? existingMv.year : cand.year || existingMv.year,
+      poster: cand.poster || existingMv.poster,
+      backdrop: cand.posterOnly ? existingMv.backdrop : cand.backdrop || existingMv.backdrop,
+      overview: cand.posterOnly ? existingMv.overview : cand.overview || existingMv.overview,
+      rating: cand.posterOnly ? existingMv.rating : cand.rating !== undefined ? cand.rating : existingMv.rating,
+      tmdbId: cand.posterOnly ? existingMv.tmdbId : cand.tmdbId || cand.id || true,
       posterSource: cand.posterSource || 'tmdb_manual_select',
-      metadataSource: cand.metadataSource || 'tmdb_manual_select',
+      metadataSource: cand.metadataSource || (cand.posterOnly ? existingMv.metadataSource : 'tmdb_manual_select'),
       identificationStatus: 'manual_locked',
       posterStatus: 'verified',
       metadataStatus: 'verified',
@@ -3560,12 +3570,13 @@
     tmdbPickerResults.innerHTML = topFive
       .map((c, idx) => {
         const confPct = c.confidence ? `${Math.round(c.confidence * 100)}%` : '-';
+        const displayHeading = c.displayTitle || c.title || 'Candidato';
         return `
           <div class="addon-row-item" style="justify-content:space-between; align-items:center; gap:0.65rem;">
             <div style="display:flex; gap:0.6rem; align-items:center; min-width:0;">
-              ${c.poster ? `<img src="${escapeHtml(c.poster)}" alt="${escapeHtml(c.title)}" style="width:42px; height:63px; object-fit:cover; border-radius:6px; flex-shrink:0;" />` : ''}
+              ${c.poster ? `<img src="${escapeHtml(c.poster)}" alt="${escapeHtml(displayHeading)}" style="width:42px; height:63px; object-fit:cover; border-radius:6px; flex-shrink:0;" />` : ''}
               <div style="min-width:0;">
-                <strong style="font-size:0.82rem; color:#fff;">${escapeHtml(c.title)} ${c.year ? `(${escapeHtml(c.year)})` : ''}</strong>
+                <strong style="font-size:0.82rem; color:#fff;">${escapeHtml(displayHeading)} ${c.year ? `(${escapeHtml(c.year)})` : ''}</strong>
                 <div style="font-size:0.7rem; color:var(--text-muted);">${escapeHtml(c.originalTitle || '')} • Confiança: ${confPct}</div>
                 <div style="font-size:0.7rem; color:#cbd5e1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:340px;">${escapeHtml(c.overview || '')}</div>
               </div>
@@ -3619,15 +3630,25 @@
     setModalManualPreview(currentPoster || '/assets/poster-placeholder.svg', 'JPG, PNG ou WebP até 5 MB, ou URL HTTPS válida.');
 
     const sceneCands = [];
-    if (item && item.driveFileId) {
+    const hRec =
+      item &&
+      (adminHealthByMovieId.get(item.id) ||
+        (item.driveFileId ? adminHealthByMovieId.get(`drive_${item.driveFileId}`) : null));
+    const hasVerifiedScene = Boolean(
+      (item && item.scenePosterUrl) ||
+        (hRec && hRec.health && hRec.health.stages && hRec.health.stages.thumbnails === true) ||
+        (hRec && hRec.audit && hRec.audit.previewVerified === true)
+    );
+    if (item && item.driveFileId && hasVerifiedScene) {
+      const sceneUrl = item.scenePosterUrl || `/media_cache/${encodeURIComponent(item.driveFileId)}/poster_fallback.jpg`;
       sceneCands.push({
-        title: `${item.title || 'Cena'} — Quadro Extraído`,
+        displayTitle: `${item.title || 'Cena'} — Quadro Extraído`,
         year: item.year || '',
-        originalTitle: 'Cena do arquivo',
-        poster: `/media_cache/${encodeURIComponent(item.driveFileId)}/poster_fallback.jpg`,
-        backdrop: item.backdrop || '',
-        overview: 'Miniatura de cena gerada a partir do arquivo de vídeo.',
+        originalTitle: 'Cena verificada do arquivo',
+        poster: sceneUrl,
+        overview: 'Miniatura de cena verificada gerada a partir do arquivo de vídeo.',
         posterSource: 'drive_scene_manual',
+        posterOnly: true,
         confidence: 1
       });
     }
