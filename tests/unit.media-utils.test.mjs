@@ -9,6 +9,7 @@ import {
   extractDriveFolderId,
   getStreamMimeType,
   parseHttpByteRange,
+  serveMediaAsset,
   patchEbmlHeaderForUnsupportedAudio,
   parseMovieFilename,
   computeTitleSimilarity
@@ -40,6 +41,63 @@ test('parseHttpByteRange handles standard, open-ended, suffix, missing, and inva
   assert.equal(parseHttpByteRange('bytes=999999999-', total, cap).status, 416);
   assert.equal(parseHttpByteRange('bytes=500-100', total, cap).status, 416);
   assert.equal(parseHttpByteRange('items=0-10', total, cap).status, 416);
+});
+
+test('serves media ranges when static assets return the complete file', async () => {
+  const assets = {
+    fetch: async (request) => new Response(request.method === 'HEAD' ? null : 'abcdefghij', {
+      headers: { 'Content-Length': '10', 'Content-Type': 'video/mp4', ETag: '"revision"' }
+    })
+  };
+  const request = (headers, method) => new Request('https://cine.example/media_cache/test/compat.mp4', { headers, method });
+  const partial = await serveMediaAsset(assets, request({ Range: 'bytes=4-6' }));
+  assert.equal(partial.status, 206);
+  assert.equal(partial.headers.get('Content-Range'), 'bytes 4-6/10');
+  assert.equal(partial.headers.get('Content-Length'), '3');
+  assert.equal(await partial.text(), 'efg');
+
+  const suffix = await serveMediaAsset(assets, request({ Range: 'bytes=-2', 'If-Range': '"revision"' }));
+  assert.equal(suffix.status, 206);
+  assert.equal(await suffix.text(), 'ij');
+
+  const invalid = await serveMediaAsset(assets, request({ Range: 'bytes=10-' }));
+  assert.equal(invalid.status, 416);
+  assert.equal(invalid.headers.get('Content-Range'), 'bytes */10');
+  assert.equal(await invalid.text(), '');
+
+  const changed = await serveMediaAsset(assets, request({ Range: 'bytes=4-6', 'If-Range': '"outdated"' }));
+  assert.equal(changed.status, 200);
+  assert.equal(await changed.text(), 'abcdefghij');
+
+  const head = await serveMediaAsset(assets, request({}, 'HEAD'));
+  assert.equal(head.headers.get('Accept-Ranges'), 'bytes');
+  assert.equal(await head.text(), '');
+});
+
+test('measures assets whose binding omits Content-Length and shares the length by ETag', async () => {
+  let fetches = 0;
+  const assets = {
+    async fetch() {
+      fetches++;
+      const parts = ['abc', 'def', 'ghi'];
+      const body = new ReadableStream({
+        pull(controller) {
+          if (parts.length === 0) controller.close();
+          else controller.enqueue(new TextEncoder().encode(parts.shift()));
+        }
+      });
+      return new Response(body, { headers: { ETag: '"omitted-length"' } });
+    }
+  };
+  for (const range of ['bytes=2-6', 'bytes=2-6']) {
+    const response = await serveMediaAsset(assets, new Request('https://cine.example/video.mp4', {
+      headers: { Range: range }
+    }));
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get('Content-Range'), 'bytes 2-6/9');
+    assert.equal(await response.text(), 'cdefg');
+  }
+  assert.equal(fetches, 3);
 });
 
 test('patchEbmlHeaderForUnsupportedAudio masks single AC-3, multiple E-AC-3, and preserves A_AAC + byte length', () => {

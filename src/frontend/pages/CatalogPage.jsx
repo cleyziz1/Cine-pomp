@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Upload, ArrowUpDown, Search } from 'lucide-react';
+import { ArrowUpDown, Search } from 'lucide-react';
 import Poster from '../components/Poster.jsx';
 
-export default function CatalogPage({ onSelectMovie, onOpenUpload }) {
+const normalizeSearch = (value) => String(value || '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+
+export default function CatalogPage({ onSelectMovie }) {
   const [movies, setMovies] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState(false);
   const [query, setQuery] = useState('');
   const [sortBy, setSortBy] = useState('title'); // title | year
 
@@ -13,14 +16,18 @@ export default function CatalogPage({ onSelectMovie, onOpenUpload }) {
     let active = true;
     setLoading(true);
     fetch('/api/drive/catalog?category=all&query=')
-      .then((res) => (res.ok ? res.json() : { movies: [] }))
+      .then((res) => {
+        if (!res.ok) throw new Error('Catálogo indisponível');
+        return res.json();
+      })
       .then((data) => {
         if (!active) return;
-        const list = Array.isArray(data?.movies) ? data.movies : Array.isArray(data) ? data : [];
+        const list = Array.isArray(data?.movies) ? data.movies : Array.isArray(data) ? data : null;
+        if (!list) throw new Error('Dados do catálogo inválidos');
         setMovies(list);
       })
       .catch(() => {
-        if (active) setMovies([]);
+        if (active) setCatalogError(true);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -29,9 +36,9 @@ export default function CatalogPage({ onSelectMovie, onOpenUpload }) {
   }, []);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = normalizeSearch(query.trim());
     const base = q
-      ? movies.filter((m) => String(m.title || m.name || '').toLowerCase().includes(q))
+      ? movies.filter((m) => normalizeSearch(m.title || m.name).includes(q))
       : movies;
     return [...base].sort((a, b) => {
       if (sortBy === 'year') return (Number(b.year) || 0) - (Number(a.year) || 0);
@@ -67,9 +74,6 @@ export default function CatalogPage({ onSelectMovie, onOpenUpload }) {
           >
             <ArrowUpDown size={15} /> Ordenar: {sortBy === 'title' ? 'Título (A-Z)' : 'Ano'}
           </button>
-          <button type="button" className="btn btn-primary" onClick={onOpenUpload}>
-            <Upload size={15} /> Enviar Filme
-          </button>
         </div>
       </div>
 
@@ -84,6 +88,10 @@ export default function CatalogPage({ onSelectMovie, onOpenUpload }) {
             </div>
           ))}
         </div>
+      ) : catalogError ? (
+        <p role="alert">Não foi possível carregar o catálogo.</p>
+      ) : filtered.length === 0 ? (
+        <p role="status">{query ? 'Nenhum filme encontrado.' : 'O catálogo está vazio.'}</p>
       ) : (
         <motion.div layout className="catalog-grid">
           <AnimatePresence mode="popLayout">

@@ -1,0 +1,38 @@
+name: Validar previews isolados
+on:
+  workflow_dispatch:
+    inputs:
+      vercel_preview:
+        description: URL do preview da Vercel
+        required: true
+        type: string
+      cloudflare_test:
+        description: URL do Worker de teste
+        required: true
+        type: string
+      revision:
+        description: SHA completo publicado nos dois ambientes
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify-routing:
+    runs-on: ubuntu-latest
+    environment: vercel-preview
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Conferir origem e catálogo
+        env:
+          PREVIEW_URL: ${{ inputs.vercel_preview }}
+          TEST_WORKER_URL: ${{ inputs.cloudflare_test }}
+          EXPECTED_SHA: ${{ inputs.revision }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: node scripts/verify-isolated-preview.mjs --preview "$PREVIEW_URL" --worker "$TEST_WORKER_URL" --sha "$EXPECTED_SHA"

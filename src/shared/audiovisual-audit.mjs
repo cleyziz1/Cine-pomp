@@ -67,66 +67,74 @@ export function auditSingleMovieRecord(movie, regEntry, thumbMeta = null) {
   const fileId = (movie && movie.driveFileId) || (regEntry && regEntry.fileId) || '';
   const title = (movie && movie.title) || (regEntry && regEntry.fileName) || fileId;
   const size = Number((regEntry && regEntry.size) || (movie && movie.size) || 0);
-  const container = String((regEntry && regEntry.container) || (movie && movie.container) || 'mp4').toLowerCase();
+  const container = String(regEntry?.container || '').toLowerCase();
   const durationCatalog = Number((movie && movie.duration) || 0);
-  const durationDetected = Number((regEntry && regEntry.durationSec) || durationCatalog || 0);
-  const videoCodecs = (regEntry && regEntry.videoCodecs) || (movie && movie.videoCodecs) || ['H.264 (AVC)'];
-  const audioCodecs = (regEntry && regEntry.audioCodecs) || (movie && movie.audioCodecs) || ['AAC'];
+  const durationDetected = Number(regEntry?.durationSec || 0);
+  const videoCodecs = Array.isArray(regEntry?.videoCodecs) ? regEntry.videoCodecs : [];
+  const audioCodecs = Array.isArray(regEntry?.audioCodecs) ? regEntry.audioCodecs : [];
   const audioTracks = (regEntry && regEntry.audioTracks) || [];
   const subtitleTracks = (regEntry && regEntry.subtitleTracks) || [];
   const versionHash = computeFileVersionHash(fileId, regEntry || {}, movie || {});
+  const probe = regEntry?.auditEvidence?.versionHash === versionHash ? regEntry.auditEvidence : null;
+  const sourceConfirmed = probe?.source?.status === 'verified';
+  const critical = probe?.source?.status === 'failed' &&
+    ['missing_confirmed', 'corrupt_confirmed'].includes(probe.source.code);
+  const temporary = probe?.source?.status === 'temporary_error';
 
   const autoFixableIssues = [];
   const controlledFixProposals = [];
 
   // 1. Upload & Storage
-  const uploadOk = Boolean(fileId && size > 10 * 1024 * 1024);
-  const uploadStatus = uploadOk ? 'OK' : size > 0 ? 'Tamanho suspeito (<10MB)' : 'Pendente de verificação';
+  const uploadStatus = critical ? 'Falha confirmada no original' : temporary ? 'Consulta temporariamente indisponível' :
+    sourceConfirmed ? 'Acesso verificado' : 'Acesso ainda não verificado';
 
   // 2. Vídeo
   const isAvi = container === 'avi';
-  const hasFullCompatMp4 = Boolean(regEntry && regEntry.hasCompatMp4 && regEntry.compatComplete !== false);
+  const hasFullCompatMp4 = Boolean(regEntry?.hasCompatMp4 && regEntry.compatComplete === true);
   const videoOk = !isAvi || hasFullCompatMp4;
-  const videoStatus = !isAvi
-    ? `OK (${videoCodecs.join(', ')} • ${container.toUpperCase()})`
+  const videoStatus = !videoCodecs.length
+    ? 'Codec de vídeo não verificado'
+    : !isAvi
+    ? `Codec registrado: ${videoCodecs.join(', ')}${container ? ' • ' + container.toUpperCase() : ''}`
     : hasFullCompatMp4
-    ? 'OK (Remux MP4 H.264 completo)'
-    : 'Atenção (AVI com compat.mp4 parcial de 90s)';
+    ? 'Derivado MP4 registrado'
+    : 'AVI sem derivado completo confirmado';
 
   // 3. Áudio
-  const primaryCompat = Boolean(regEntry ? regEntry.primaryTrackCompat : true);
-  const hasFullHls = Boolean(regEntry && regEntry.sidecarAudioHlsUrl && regEntry.sidecarAudioComplete !== false);
+  const primaryCompat = regEntry?.primaryTrackCompat === true;
+  const hasFullHls = Boolean(regEntry?.sidecarAudioHlsUrl && regEntry.sidecarAudioComplete === true);
   const isEbmlDual = Boolean(regEntry && regEntry.isEbmlRemappableDual);
   const sidecarDur = Number((regEntry && regEntry.sidecarAudioDurationSec) || 0);
 
-  let audioState = 'OK';
-  let audioDetail = '';
+  const partialSidecar = regEntry?.sidecarAudioComplete === false ||
+    (sidecarDur > 0 && durationDetected > sidecarDur + 5);
+  let audioState = 'Pendente';
+  let audioDetail = audioCodecs.length ? `Codec registrado: ${audioCodecs.join(', ')}` : 'Codec de áudio não verificado';
   if (primaryCompat && !isAvi) {
-    audioState = 'OK';
-    audioDetail = `Nativo (${audioCodecs.join(', ')})`;
+    audioState = 'Registrado';
   } else if (hasFullHls) {
-    audioState = 'OK';
-    audioDetail = `HLS AAC-LC 100% (${Math.round(sidecarDur)}s)`;
+    audioState = 'Registrado';
+    audioDetail = 'Sidecar HLS registrado; reprodução ainda exige teste';
   } else if (isEbmlDual) {
     audioState = 'Atenção';
-    audioDetail = `Dual-Audio (AAC EN 100% nativo + Sidecar PT-BR ${Math.round(sidecarDur || 90)}s)`;
+    audioDetail = 'Áudio duplo registrado; cobertura e idiomas precisam de verificação';
     controlledFixProposals.push({
       type: 'transcode_full_hls_audio',
-      description: 'Gerar trilha HLS AAC-LC PT-BR completa (100% da duração) para substituir sidecar de 90s.',
+      description: 'Inspecionar o idioma das faixas e preparar um sidecar HLS completo para a faixa preferida.',
       command: `node scripts/generate-full-audio-cache.js ${fileId}`,
       estimatedSizeMB: Math.round((durationDetected / 60) * 0.36)
     });
   } else if (isAvi && !hasFullCompatMp4) {
     audioState = 'Correção disponível';
-    audioDetail = `AVI (compat.mp4 parcial: ${Math.round(Number(regEntry.compatDurationSec || 90))}s / ${Math.round(durationDetected)}s)`;
+    audioDetail = 'AVI sem derivado MP4 completo confirmado';
     controlledFixProposals.push({
       type: 'remux_full_avi_to_mp4',
       description: 'Transcodificar AVI integralmente para MP4 H.264 + AAC-LC sem alterar original no Drive.',
       estimatedSizeMB: 380
     });
-  } else {
+  } else if (partialSidecar || regEntry?.primaryTrackCompat === false) {
     audioState = 'Correção disponível';
-    audioDetail = `Sidecar AAC parcial (${Math.round(sidecarDur || 90)}s / ${Math.round(durationDetected)}s) • Origem: ${audioCodecs.join(', ')}`;
+    audioDetail = partialSidecar ? 'Sidecar parcial indicado pelo registro' : 'Faixa original marcada como incompatível';
     controlledFixProposals.push({
       type: 'transcode_full_hls_audio',
       description: `Extrair e converter faixa ${audioCodecs.join('/')} para HLS AAC-LC Estéreo 100% completo.`,
@@ -144,76 +152,59 @@ export function auditSingleMovieRecord(movie, regEntry, thumbMeta = null) {
       description: `Sincronizar duração declarada (${Math.round(durationCatalog)}s) com duração real detectada (${Math.round(durationDetected)}s).`
     });
   }
-  const durationOk = durationDetected > 600;
-  const durationStatus = durationOk ? `OK (${Math.round(durationDetected / 60)} min)` : 'Duração inválida';
+  const durationKnown = Number.isFinite(durationDetected) && durationDetected > 0;
+  const durationStatus = durationKnown ? `Duração registrada: ${Math.round(durationDetected)}s` :
+    durationCatalog > 0 ? 'Duração declarada; aguardando verificação' : 'Duração não detectada';
 
   // 5. Seek & Integridade de Áudio Após Seek (Streaming 3.0)
-  const seekOk = uploadOk && (!isAvi || hasFullCompatMp4);
-  const seekStatus = seekOk ? 'OK (HTTP 206 Range)' : 'Limitado a 90s (compat.mp4 parcial)';
-
-  let seekAudioOk = true;
-  let seekAudioStatus = 'OK (Nativo 100%)';
-  if (primaryCompat && !isAvi) {
-    seekAudioOk = true;
-    seekAudioStatus = 'OK (Nativo 100%)';
-  } else if (hasFullHls) {
-    seekAudioOk = true;
-    seekAudioStatus = 'OK (HLS AAC-LC 100% + Watchdog)';
-  } else if (isEbmlDual) {
-    seekAudioOk = true;
-    seekAudioStatus = 'OK (PT-BR 90s + Fallback AAC EN 100%)';
-  } else {
-    seekAudioOk = false;
-    seekAudioStatus = 'Falha de áudio após seek';
-  }
-
-  const classifications = [];
-  if (!seekAudioOk) {
-    classifications.push('Falha de áudio após seek');
-  }
+  const rangeVerified = probe?.range?.status === 206 && probe.range.contentRangeVerified === true;
+  const seekStatus = rangeVerified ? 'HTTP 206 e Content-Range verificados' : 'HTTP Range ainda não testado';
 
   // 5c. Verificação de cobertura de áudio pós-seek nos pontos obrigatórios (10%, 25%, 33%, 50%, 75%, 90%)
   const seekRatios = [0.1, 0.25, 0.33, 0.5, 0.75, 0.9];
-  const coveredAudioSec = seekAudioOk || hasFullHls
-    ? durationDetected
-    : Number((regEntry && (regEntry.audioPreviewCoveredSeconds || regEntry.sidecarDurationSec)) || 90);
   const seekAudioCheckpoints = seekRatios.map((r) => {
-    const targetSec = Math.round(r * durationDetected);
-    const hasAudioAtPoint = Boolean(
-      seekAudioOk ||
-        hasFullHls ||
-        isEbmlDual ||
-        (coveredAudioSec > 0 && targetSec <= coveredAudioSec)
-    );
-    return {
-      pct: Math.round(r * 100),
-      targetSec,
-      audioOk: hasAudioAtPoint
-    };
+    const pct = Math.round(r * 100);
+    const sample = Array.isArray(probe?.seek) ? probe.seek.find((entry) => entry.pct === pct) : null;
+    const audioOk = typeof sample?.audioOk === 'boolean' ? sample.audioOk : null;
+    return { pct, targetSec: durationKnown ? Math.round(r * durationDetected) : null, audioOk };
   });
+  const seekAudioOk = seekAudioCheckpoints.every((point) => point.audioOk === true);
+  const seekAudioFailure = seekAudioCheckpoints.some((point) => point.audioOk === false);
+  const seekAudioStatus = seekAudioOk ? 'Áudio verificado nos seis pontos' :
+    seekAudioFailure ? 'Falha de áudio observada após seek' : 'Áudio após seek ainda não testado em todos os pontos';
+  const classifications = seekAudioFailure ? ['Falha de áudio após seek'] : [];
 
   // 6. Preview
   const previewValidation = thumbMeta
     ? validatePreviewMath(durationDetected, thumbMeta)
-    : {
-        valid: Boolean(!regEntry || regEntry.hasThumbnailsSprite !== false),
-        totalTiles: 4,
-        distinctTilesUsed: 4,
-        precisionMode: 'quadrant_sprite_plus_ondemand_ffmpeg',
-        samplePoints: []
-      };
-  const previewStatus = previewValidation.valid
-    ? `OK (${previewValidation.totalTiles} quadros + VTT)`
-    : 'Atenção (Regenerar sprite)';
+    : { valid: false, samplePoints: [] };
+  const previewVerified = previewValidation.valid && probe?.preview?.sprite === true && probe.preview.vtt === true;
+  const previewStatus = previewVerified ? 'Sprite e VTT verificados' :
+    previewValidation.valid ? 'Tempos registrados; sprite e VTT não verificados' : 'Preview aguardando verificação';
 
   // Status Consolidado (Seção 11)
-  let overallStatus = 'Aprovado';
-  if (!uploadOk || !durationOk) {
-    overallStatus = 'Erro crítico';
-  } else if (audioState === 'Correção disponível' || !videoOk) {
-    overallStatus = 'Correção disponível';
-  } else if (audioState === 'Atenção' || autoFixableIssues.length > 0) {
+  let overallStatus = 'Aguardando análise';
+  let reason = 'Faltam medições do original, da reprodução ou dos derivados.';
+  let nextAction = 'Executar a inspeção com mídia autorizada.';
+  if (sourceConfirmed && durationKnown && rangeVerified && seekAudioOk && previewVerified && probe?.video?.decoded === true) {
+    overallStatus = 'Aprovado';
+    reason = 'Medições de acesso, vídeo, áudio, Range e preview vinculadas à versão.';
+    nextAction = 'Reauditar quando a versão mudar.';
+  }
+  if (autoFixableIssues.length || audioState === 'Atenção') {
     overallStatus = 'Atenção';
+    reason = autoFixableIssues.length ? 'Duração do catálogo está desatualizada.' : audioDetail;
+    nextAction = 'Rever a duração e as faixas a partir de uma medição.';
+  }
+  if (!videoOk || seekAudioFailure || audioState === 'Correção disponível') {
+    overallStatus = 'Correção disponível';
+    reason = !videoOk ? videoStatus : seekAudioFailure ? seekAudioStatus : audioDetail;
+    nextAction = 'Verificar a reprodução e preparar a versão compatível sem substituir o original.';
+  }
+  if (critical || temporary) {
+    overallStatus = critical ? 'Erro crítico' : 'Falha temporária';
+    reason = uploadStatus;
+    nextAction = critical ? 'Verificar o acesso ou a integridade do arquivo original.' : 'Repetir a consulta ao original.';
   }
 
   return {
@@ -225,7 +216,7 @@ export function auditSingleMovieRecord(movie, regEntry, thumbMeta = null) {
     container,
     videoCodecs,
     audioCodecs,
-    audioTrackCount: audioTracks.length || 1,
+    audioTrackCount: audioTracks.length,
     subtitleTrackCount: subtitleTracks.length || 0,
     durationCatalogSec: Math.round(durationCatalog),
     durationDetectedSec: Math.round(durationDetected),
@@ -235,13 +226,16 @@ export function auditSingleMovieRecord(movie, regEntry, thumbMeta = null) {
     durationStatus,
     seekStatus,
     seekAudioOk,
-    seekAudioFailure: !seekAudioOk,
+    seekAudioFailure,
     seekAudioStatus,
     seekAudioCheckpoints,
     classifications,
     previewStatus,
     previewValidation,
     overallStatus,
+    reason,
+    nextAction,
+    evidenceAt: probe?.checkedAt || null,
     autoFixableIssues,
     controlledFixProposals,
     auditedAt: new Date().toISOString()
@@ -272,7 +266,8 @@ export function runCatalogAudiovisualAudit(movies = [], registryFiles = {}, thum
     fixAvailable: items.filter((i) => i.overallStatus === 'Correção disponível').length,
     seekAudioFailures: items.filter((i) => i.seekAudioFailure).length,
     criticalError: items.filter((i) => i.overallStatus === 'Erro crítico').length,
-    pending: 0,
+    pending: items.filter((i) => i.overallStatus === 'Aguardando análise').length,
+    temporaryFailures: items.filter((i) => i.overallStatus === 'Falha temporária').length,
     autoFixableCount: items.reduce((acc, i) => acc + i.autoFixableIssues.length, 0),
     controlledProposalsCount: items.reduce((acc, i) => acc + i.controlledFixProposals.length, 0),
     lastAuditAt: new Date().toISOString(),

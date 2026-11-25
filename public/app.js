@@ -2252,12 +2252,11 @@
       filtered = filtered.filter((m) => (m.category || '').toLowerCase() === String(category).toLowerCase());
     }
     if (query) {
-      const q = query.toLowerCase();
+      const searchKey = (value) => String(value || '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+      const q = searchKey(query);
       filtered = filtered.filter(
         (m) =>
-          (m.title || '').toLowerCase().includes(q) ||
-          (m.category || '').toLowerCase().includes(q) ||
-          (m.year || '').includes(q)
+          searchKey(m.title).includes(q) || searchKey(m.category).includes(q) || searchKey(m.year).includes(q)
       );
     }
 
@@ -2290,7 +2289,8 @@
         heroRating.textContent = hasValidHeroRating ? `⭐ ${hero.rating}` : '';
         heroRating.classList.toggle('hidden', !hasValidHeroRating);
       }
-      heroYear.textContent = hero.year || 'HD';
+      heroYear.textContent = hero.year || '';
+      heroYear.classList.toggle('hidden', !hero.year);
       heroTitle.textContent = hero.title;
       heroOverview.textContent = hero.overview;
     }
@@ -2532,6 +2532,7 @@
       <article class="stream-card" data-id="${escapeHtml(item.id)}" data-file-id="${escapeHtml(fileId)}" tabindex="0" role="button" aria-label="${escapeHtml(item.title)} (${escapeHtml(item.year || 'HD')})">
         <div class="stream-card-poster">
           ${posterHtml}
+          ${item.posterSource === 'pending_placeholder' ? `<span class="cine-poster-title" aria-hidden="true">${escapeHtml(item.title)}</span>` : ''}
           <div class="card-scene-preview" role="presentation" data-scene-frame="0">
             <span class="card-preview-badge">CENA REAL</span>
           </div>
@@ -2845,8 +2846,8 @@
       adminMoviesHealthList.innerHTML = list
         .map((m) => {
           const aItem = auditByFileId.get(m.driveFileId);
-          const statusLabel = (aItem && aItem.overallStatus) || m.overallStatus;
-          const seekAudioLabel = (aItem && aItem.seekAudioStatus) || 'OK';
+          const statusLabel = aItem?.overallStatus || 'Aguardando análise';
+          const seekAudioLabel = aItem?.seekAudioStatus || 'Ainda não testado';
           const hasSeekFail = Boolean(aItem && aItem.seekAudioFailure);
           const badgeColor =
             statusLabel === 'Aprovado' || statusLabel === 'Pronto'
@@ -2863,13 +2864,17 @@
                 <span style="font-size:0.72rem; font-weight:700; color:${badgeColor};">${escapeHtml(statusLabel)}</span>
               </div>
               <div style="font-size:0.7rem; color:var(--text-muted); display:flex; flex-wrap:wrap; gap:8px;">
-                <span>📦 ${escapeHtml((m.container || 'mp4').toUpperCase())} (${m.fileSizeMB || 0} MB)</span>
-                <span>🎞️ ${escapeHtml(m.videoCodec || 'H.264')}</span>
-                <span>🔊 ${escapeHtml((aItem && aItem.audioStatus) || `${m.audioCodec || 'AAC'} [${m.compatibleMode || 'native'}]`)}</span>
+                <span>📦 ${escapeHtml(aItem?.uploadStatus || 'Acesso ainda não verificado')}</span>
+                <span>🎞️ ${escapeHtml(aItem?.videoStatus || 'Codec de vídeo não verificado')}</span>
+                <span>🔊 ${escapeHtml(aItem?.audioStatus || 'Codec de áudio não verificado')}</span>
                 <span style="${hasSeekFail ? 'color:#fb923c;font-weight:700;' : ''}">⏩ Áudio pós-seek: ${escapeHtml(seekAudioLabel)}</span>
-                <span>⏱️ ${escapeHtml((aItem && aItem.durationStatus) || 'OK')}</span>
-                <span>🖼️ Preview: ${escapeHtml((aItem && aItem.previewStatus) || (m.thumbnailsGenerated ? 'OK' : 'Pendente'))}</span>
+                <span>⏱️ ${escapeHtml(aItem?.durationStatus || 'Duração não detectada')}</span>
+                <span>🖼️ Preview: ${escapeHtml(aItem?.previewStatus || 'Aguardando verificação')}</span>
+                <span>${escapeHtml(aItem?.seekStatus || 'HTTP Range ainda não testado')}</span>
               </div>
+              ${aItem?.reason ? `<span>${escapeHtml(aItem.reason)}</span>` : ''}
+              ${aItem?.nextAction ? `<span>${escapeHtml(aItem.nextAction)}</span>` : ''}
+              ${aItem?.evidenceAt ? `<time datetime="${escapeHtml(aItem.evidenceAt)}">${escapeHtml(new Date(aItem.evidenceAt).toLocaleString('pt-BR'))}</time>` : ''}
             </div>
           `;
         })
@@ -2942,6 +2947,9 @@
         const badge = formatIdentStatusBadge(m.identificationStatus);
         const confPct = m.matchConfidence ? `${Math.round(m.matchConfidence * 100)}%` : '-';
         const candsCount = Array.isArray(m.matchCandidates) ? m.matchCandidates.length : 0;
+          const coverStatus = m.coverJob ? ({
+            queued: 'Buscando capa', found: 'Capa encontrada', retry: 'Erro temporário', review: 'Revisão necessária'
+          })[m.coverJob.state] : '';
         return `
           <div class="addon-row-item" style="flex-direction:column; align-items:stretch; gap:6px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -2952,6 +2960,7 @@
               <span style="font-size:0.72rem; font-weight:700; color:${badge.color};">${escapeHtml(badge.label)} • ${confPct}</span>
             </div>
             ${m.identificationError ? `<div style="font-size:0.7rem; color:#fca5a5;">⚠️ ${escapeHtml(m.identificationError)}</div>` : ''}
+              ${coverStatus ? `<p>${escapeHtml(coverStatus)}${m.coverJob.code ? ' · ' + escapeHtml(m.coverJob.code) : ''}</p>` : ''}
             <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
               <button type="button" class="btn-secondary btn-sm ident-action-btn" data-ident-action="identify" data-movie-id="${escapeHtml(m.id)}">🔍 Identificar</button>
               <button type="button" class="btn-secondary btn-sm ident-action-btn" data-ident-action="picker" data-movie-id="${escapeHtml(m.id)}">🎯 Escolher (${candsCount})</button>

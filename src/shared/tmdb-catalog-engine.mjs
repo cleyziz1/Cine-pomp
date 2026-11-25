@@ -509,7 +509,7 @@ async function searchItunesBrCandidates(primaryTitle, year, fetchImpl = fetch) {
 }
 
 export async function identifyMovieWithTmdb(movie, options = {}) {
-  const { tmdbKey, fetchImpl = fetch, force = false } = options;
+  const { tmdbKey, fetchImpl = fetch, force = false, useStoreArtwork = false } = options;
 
   if (!force && (movie.manualOverride || movie.posterLocked)) {
     return {
@@ -534,11 +534,24 @@ export async function identifyMovieWithTmdb(movie, options = {}) {
   };
 
   let tmdbError = null;
+  let tmdbErrorCode = null;
   const candidateById = new Map();
   const authInfo = resolveTmdbAuth(tmdbKey);
 
   if (authInfo.hasAuth) {
     try {
+      const confirmedId = /^[1-9]\d*$/.test(String(movie.tmdbId || '')) ? String(movie.tmdbId) : null;
+      const confirmedType = movie.mediaType === 'tv' ? 'tv' : 'movie';
+      if (confirmedId) {
+        const details = await tmdbFetchJson(`/${confirmedType}/${confirmedId}`, {
+          language: 'pt-BR', append_to_response: 'alternative_titles,images,translations',
+          include_image_language: 'pt,pt-BR,en,null'
+        }, tmdbKey, { fetchImpl });
+        if (String(details?.id) !== confirmedId) throw new Error('TMDB retornou um identificador diferente.');
+        const match = formatCandidateSummary({ ...details, media_type: confirmedType }, { confidence: 1, bestTitleScore: 1 });
+        return { status: match.poster ? IDENTIFICATION_STATUS.AUTO_MATCHED : IDENTIFICATION_STATUS.PENDING,
+          confidence: 1, match: match.poster ? match : null, candidates: [match], parsedQuery: { primaryTitle, year } };
+      }
       for (const q of queries) {
         const results = await searchTmdbCandidates(q, year, tmdbKey, {
           mediaType: 'movie',
@@ -569,9 +582,11 @@ export async function identifyMovieWithTmdb(movie, options = {}) {
       }
     } catch (err) {
       tmdbError = err && err.message ? err.message : 'Erro TMDB';
+      tmdbErrorCode = ({ 401: 'unauthorized', 403: 'forbidden', 429: 'rate_limited' })[err?.status] || 'provider_temporarily_unavailable';
     }
   } else {
     tmdbError = 'TMDB_API_KEY não configurada no back-end.';
+    tmdbErrorCode = 'credential_missing';
   }
 
   let scored = Array.from(candidateById.values())
@@ -583,7 +598,7 @@ export async function identifyMovieWithTmdb(movie, options = {}) {
     .sort((a, b) => b.confidence - a.confidence);
 
   let usedFallbackProvider = false;
-  if (scored.length === 0 && tmdbError) {
+  if (scored.length === 0 && !movie.tmdbId && useStoreArtwork) {
     const itunesCands = await searchItunesBrCandidates(primaryTitle, year, fetchImpl);
     if (itunesCands.length > 0) {
       scored = itunesCands;
@@ -596,6 +611,7 @@ export async function identifyMovieWithTmdb(movie, options = {}) {
       return {
         status: IDENTIFICATION_STATUS.ERROR,
         error: tmdbError,
+        code: tmdbErrorCode,
         parsedQuery: { primaryTitle, year }
       };
     }
@@ -814,6 +830,7 @@ export function analyzeCatalogIdentification(moviesList = [], extra = {}) {
       backdrop: m.backdrop || '',
       posterSource: m.posterSource || '',
       metadataSource: m.metadataSource || '',
+      coverJob: m.coverJob || null,
       identificationStatus: status,
       matchConfidence: typeof m.matchConfidence === 'number' ? m.matchConfidence : Number(m.matchScore || 0),
       manualOverride: Boolean(m.manualOverride),

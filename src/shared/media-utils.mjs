@@ -147,6 +147,111 @@ export function parseHttpByteRange(rangeHeader, totalSize, maxChunkBytes = 8 * 1
   return { ok: true, start, end, chunkLen: end - start + 1, isPartial: true };
 }
 
+const mediaAssetLengthByEtag = new Map();
+
+async function measureMediaAsset(body) {
+  const reader = body.getReader();
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return length;
+    length += value.byteLength;
+  }
+}
+
+export async function serveMediaAsset(assets, request) {
+  let response = await assets.fetch(request);
+  const headers = new Headers(response.headers);
+  const rangeHeader = request.method === 'GET' && request.headers.get('Range');
+  const ifRange = request.headers.get('If-Range');
+  const etag = headers.get('ETag');
+  const matchesValidator = !ifRange || (ifRange.startsWith('"')
+    ? ifRange === etag
+    : ifRange === headers.get('Last-Modified'));
+
+  if (response.status !== 200 ||
+      (headers.has('Content-Encoding') && headers.get('Content-Encoding') !== 'identity')) {
+    return response;
+  }
+
+  headers.set('Accept-Ranges', 'bytes');
+  if (!rangeHeader || !matchesValidator || !response.body) {
+    return new Response(response.body, { status: response.status, headers });
+  }
+
+  let length = Number(headers.get('Content-Length'));
+  if (!Number.isSafeInteger(length) || length <= 0) {
+    // Workers Static Assets can expose no Content-Length to the binding.
+    const cachedLength = etag && mediaAssetLengthByEtag.get(etag);
+    const measured = cachedLength || measureMediaAsset(response.body);
+    if (etag && !cachedLength) {
+      if (mediaAssetLengthByEtag.size >= 256) {
+        mediaAssetLengthByEtag.delete(mediaAssetLengthByEtag.keys().next().value);
+      }
+      mediaAssetLengthByEtag.set(etag, measured);
+    }
+    try {
+      length = await measured;
+    } catch (error) {
+      if (mediaAssetLengthByEtag.get(etag) === measured) mediaAssetLengthByEtag.delete(etag);
+      throw error;
+    }
+    if (response.bodyUsed) {
+      response = await assets.fetch(request);
+      if (response.status !== 200 || response.headers.get('ETag') !== etag || !response.body) {
+        return response;
+      }
+    }
+  }
+
+  const range = parseHttpByteRange(rangeHeader, length, length);
+  if (!range.ok) {
+    await response.body.cancel();
+    headers.set('Content-Range', `bytes */${length}`);
+    headers.set('Content-Length', '0');
+    return new Response(null, { status: 416, headers });
+  }
+
+  const reader = response.body.getReader();
+  let offset = 0;
+  const body = new ReadableStream({
+    async pull(controller) {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.error(new Error('O asset terminou antes do intervalo solicitado.'));
+          return;
+        }
+        const chunkOffset = offset;
+        offset += value.byteLength;
+        if (offset <= range.start) continue;
+        controller.enqueue(value.subarray(
+          Math.max(0, range.start - chunkOffset),
+          Math.min(value.byteLength, range.end + 1 - chunkOffset)
+        ));
+        if (offset > range.end) {
+          controller.close();
+          await reader.cancel();
+        }
+        return;
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    }
+  });
+
+  headers.set('Content-Range', `bytes ${range.start}-${range.end}/${length}`);
+  headers.set('Content-Length', String(range.chunkLen));
+  if (typeof FixedLengthStream === 'function') {
+    // Workerd derives Content-Length from the response stream.
+    const fixed = new FixedLengthStream(range.chunkLen);
+    void body.pipeTo(fixed.writable).catch(() => {});
+    return new Response(fixed.readable, { status: 206, headers });
+  }
+  return new Response(body, { status: 206, headers });
+}
+
 /**
  * Mascara TODAS as faixas de áudio incompatíveis com navegadores (A_AC3, A_EAC3, A_DTS)
  * no cabeçalho EBML de arquivos Matroska/MKV, alterando apenas 1 byte do TrackType
