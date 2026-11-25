@@ -184,7 +184,6 @@
     const frame = imgEl.closest('.poster-frame');
     if (nextStep < steps.length && steps[nextStep] && steps[nextStep].url) {
       const target = steps[nextStep];
-      imgEl.dataset.fallbackStep = String(nextStep);
       let prevAttempted = [];
       try {
         prevAttempted = JSON.parse(imgEl.dataset.attemptedUrls || '[]');
@@ -192,15 +191,34 @@
         prevAttempted = [];
       }
       prevAttempted.push(target.url);
-      imgEl.dataset.attemptedUrls = JSON.stringify(prevAttempted);
-      imgEl.classList.toggle('is-backdrop-crop', target.kind === 'backdrop');
+
+      const sizesVal = imgEl.dataset.sizes || imgEl.getAttribute('sizes') || '(max-width: 640px) 44vw, (max-width: 1024px) 24vw, 220px';
+      const nextImg = document.createElement('img');
+      nextImg.alt = imgEl.alt || '';
+      nextImg.width = 342;
+      nextImg.height = 513;
+      nextImg.decoding = 'async';
+      const fp = imgEl.getAttribute('fetchpriority');
+      if (fp) nextImg.setAttribute('fetchpriority', fp);
+      const ld = imgEl.getAttribute('loading');
+      if (ld) nextImg.setAttribute('loading', ld);
+      nextImg.className = target.kind === 'backdrop' ? 'poster-img is-backdrop-crop' : 'poster-img';
+      nextImg.dataset.fallbackStep = String(nextStep);
+      nextImg.dataset.sizes = sizesVal;
+      nextImg.dataset.attemptedUrls = JSON.stringify(prevAttempted);
+      nextImg.dataset.fallbackSteps = imgEl.dataset.fallbackSteps || '[]';
+      nextImg.dataset.fallbackChain = imgEl.dataset.fallbackChain || '[]';
+      nextImg.setAttribute('onload', 'window.handlePosterLoad && window.handlePosterLoad(this)');
+      nextImg.setAttribute('onerror', 'window.handlePosterFallback && window.handlePosterFallback(this)');
       if (target.srcset) {
-        imgEl.setAttribute('srcset', target.srcset);
-      } else {
-        imgEl.removeAttribute('srcset');
-        imgEl.removeAttribute('sizes');
+        nextImg.setAttribute('sizes', sizesVal);
+        nextImg.setAttribute('srcset', target.srcset);
       }
-      imgEl.src = target.url;
+      nextImg.src = target.url;
+
+      imgEl.onerror = null;
+      imgEl.onload = null;
+      imgEl.replaceWith(nextImg);
       return;
     }
 
@@ -289,6 +307,7 @@
         decoding="async"
         class="poster-img${backdropCls}"
         data-fallback-step="0"
+        data-sizes="${escapeAttr(sizes)}"
         data-attempted-urls="${initAttemptedAttr}"
         data-fallback-steps="${stepsAttr}"
         data-fallback-chain="${chainAttr}"
