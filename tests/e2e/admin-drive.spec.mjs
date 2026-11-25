@@ -108,6 +108,39 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
     expect(forbiddenSyncCalls).toEqual([]);
   });
 
+  test('Um filme que volta à pasta reaparece após sincronizar, sem criar lápide administrativa', async ({ page }) => {
+    const { isProd } = getTargetConfig();
+    test.skip(isProd, 'Sincronização administrativa simulada somente em ambiente de teste.');
+
+    await loginAsAdminInUi(page, process.env.TEST_ADMIN_PASSWORD || 'test-admin-fixture-pw');
+    await ensureDriveManagerOpen(page);
+    const movie = {
+      id: 'drive_sync_return_000001', driveFileId: 'sync_return_000001', title: 'Filme voltou à pasta',
+      category: 'Drama', poster: '/assets/poster-placeholder.svg'
+    };
+    const row = page.locator(`#managerMoviesList [data-movie-id="${movie.id}"]`);
+    const reportRemoved = { movies: [], removedMovies: [{ ...movie, reason: 'removed_from_synced_folder' }], removedCount: 1 };
+    let present = false;
+    await page.route('**/api/drive/sync-folder', (route) => route.fulfill({
+      json: present ? { movies: [movie], discoveredCount: 1, addedCount: 1 } : reportRemoved
+    }));
+    await page.route('**/api/drive/reconcile', (route) => route.fulfill({ json: reportRemoved }));
+
+    const sync = async () => {
+      await page.fill('#driveFolderUrlInput', 'https://drive.google.com/drive/folders/TEST_FOLDER_RETURN_00001');
+      await page.click('#syncFolderSubmitBtn');
+      await expect(page.locator('#syncFolderStatus')).toContainText('Pasta sincronizada');
+    };
+    await sync();
+    await expect(row).toHaveCount(0);
+    await page.click('#reconcileDriveBtn');
+    await expect(page.locator('#syncFolderStatus')).toContainText('Reconciliação concluída');
+    present = true;
+    await sync();
+    await expect(row).toBeVisible();
+    expect(await page.evaluate((id) => (localStorage.getItem('cp_admin_tombstones_v1') || '').includes(id), movie.id)).toBe(false);
+  });
+
   test('Tarefas 2 & 4 — Exclusão segura vs definitiva com título exato, não retorna ao recarregar, toast Desfazer e aba Removidos', async ({
     page
   }) => {

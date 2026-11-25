@@ -2405,9 +2405,6 @@
         if (rawText) {
           const data = JSON.parse(rawText);
           if (data.lastReconciledAt) lastKnownCatalogReconciledAt = data.lastReconciledAt;
-          if (Array.isArray(data.removedMovies)) {
-            mergeServerTombstones(data.removedMovies);
-          }
           if (Array.isArray(data.movies)) {
             loadedFromServer = true;
             lastKnownCatalogCount = data.movies.length;
@@ -4826,9 +4823,6 @@
         return;
       }
 
-      if (Array.isArray(data.removedMovies)) {
-        mergeServerTombstones(data.removedMovies);
-      }
       if (Array.isArray(data.movies)) {
         allDriveMovies = data.movies.filter(
           (m) => m && m.id && m.id !== 'demo_1' && m.id !== 'demo_2' && !isMovieTombstonedLocally(m.id, m.driveFileId)
@@ -4877,7 +4871,6 @@
           syncFolderStatus.style.color = '#fca5a5';
           syncFolderStatus.textContent = translateAdminDriveError(res.status, data);
         } else {
-          if (Array.isArray(data.removedMovies)) mergeServerTombstones(data.removedMovies);
           if (Array.isArray(data.movies)) {
             allDriveMovies = data.movies.filter((m) => m && m.id && !isMovieTombstonedLocally(m.id, m.driveFileId));
             saveLocalMoviesBackup(allDriveMovies);
