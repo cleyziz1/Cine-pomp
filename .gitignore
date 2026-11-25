@@ -6,3 +6,6 @@ stremio_addons.json
 prepared_media/
 
 public/dist/
+
+/backups/
+/public/posters/

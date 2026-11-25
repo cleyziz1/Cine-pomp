@@ -28,3 +28,8 @@
 4. No Node, defina o mesmo secret no `.env` local ignorado pelo Git. Configure `GOOGLE_DRIVE_FOLDER_ID` com o ID da pasta de teste. Valide capacidade e lixeira antes de habilitar escrita em qualquer ambiente.
 
 A exclusão e a restauração no catálogo funcionam na Fase 1 sem configurar o Google. A escrita remota ainda requer liberação da Fase 2 e verificação na pasta isolada.
+
+## Busca web de capas
+
+- `GOOGLE_CSE_API_KEY` e `GOOGLE_CSE_ID` são opcionais e podem aumentar a taxa de acerto para quem já tem acesso à API Google Custom Search JSON. O Google encerrou o acesso para novos clientes e anuncia fim do serviço em 1º de janeiro de 2027. [Google Custom Search JSON API](https://developers.google.com/custom-search/v1/overview?hl=pt-br)
+- O agente no Windows precisa de `ADMIN_PASSWORD` no ambiente local. O arquivo do mantenedor consultado na rodada anterior não continha essa variável. Os testes usaram uma senha sintética em localhost.
