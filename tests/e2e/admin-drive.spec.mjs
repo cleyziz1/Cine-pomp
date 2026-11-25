@@ -268,6 +268,22 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
     await expect(tombRow).toBeVisible();
     await expect(page.locator(`.stream-card[data-id="${createdMovie.id}"]`)).toHaveCount(0);
     await page.unroute(restorePath);
+    let additions = 0;
+    await page.route('**/api/drive/movies', (route) => {
+      if (route.request().method() === 'POST') additions++;
+      return route.fulfill({ status: 409, json: { error: 'Adição inesperada' } });
+    });
+    await page.route(restorePath, (route) => route.fulfill({ status: 404, json: { error: 'Lápide não encontrada' } }));
+    const missingDialog = new Promise((resolve) => page.once('dialog', async (dialog) => {
+      await dialog.accept();
+      resolve();
+    }));
+    await restoreBtn.click();
+    await missingDialog;
+    expect(additions).toBe(0);
+    await expect(tombRow).toBeVisible();
+    await page.unroute(restorePath);
+    await page.unroute('**/api/drive/movies');
     await restoreBtn.click();
 
     await expect(page.locator(`#removedMoviesList .addon-row-item[data-tombstone-id="${createdMovie.id}"]`)).toHaveCount(0);
@@ -542,7 +558,9 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
       await page.screenshot({ path: path.join(screenshotDir, 'after-edit-cover-badges.png') });
     }
 
+    let sessions = 0;
     await page.route('**/api/admin/drive/uploads/session', async (route) => {
+      sessions++;
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -602,6 +620,11 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
     });
     await page.click('#startResumableUploadBtn');
     await expect(page.locator('#retryUploadBtn')).toBeVisible();
+    await expect(page.locator('#startResumableUploadBtn')).toBeDisabled();
+    await expect(page.locator('#cancelResumableUploadBtn')).toBeVisible();
+    await page.locator('#adminResumableUploadForm').evaluate((form) => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
     await page.click('#retryUploadBtn');
     await expect(page.locator('#retryUploadBtn')).toBeVisible();
     await page.click('#retryUploadBtn');
@@ -610,6 +633,8 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
       'Arquivo substituído com sucesso! Título e capa mantidos'
     );
     expect(sentRanges).toEqual(['bytes 0-1023/2048', 'bytes */2048', 'bytes 1024-2047/2048', 'bytes */2048']);
+    expect(sessions).toBe(1);
+    await expect(page.locator('#startResumableUploadBtn')).toBeEnabled();
 
     await page.request.delete(`${apiURL}/api/drive/movies/${encodeURIComponent(movie.id)}`, {
       headers: { Authorization: `Bearer ${token}` }

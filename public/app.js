@@ -3443,6 +3443,7 @@
   const pauseUploadBtn = document.getElementById('pauseUploadBtn');
   const resumeUploadBtn = document.getElementById('resumeUploadBtn');
   const retryUploadBtn = document.getElementById('retryUploadBtn');
+  const cancelResumableUploadBtn = document.getElementById('cancelResumableUploadBtn');
   const uploadProgressBox = document.getElementById('uploadProgressBox');
   const uploadProgressBarFill = document.getElementById('uploadProgressBarFill');
   const uploadProgressLabel = document.getElementById('uploadProgressLabel');
@@ -3457,6 +3458,7 @@
   let lastDeletedTombstoneIds = [];
   const bulkResultsRecords = new Map();
   let activeUploadSession = null;
+  let uploadRequestInFlight = false;
 
   function sanitizeClientErrorText(raw) {
     return String(raw || '')
@@ -3875,44 +3877,20 @@
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ id: tombstoneId, driveFileId: tomb.driveFileId })
       });
-      if (res.ok) {
-        const data = await res.json().catch(() => ({}));
-        if (res.status === 202 || data.drive?.status === 'queued') {
-          alert('Restauração aguardando o Google Drive. O filme reaparecerá após a confirmação.');
-          return;
-        }
-        restoredMovie = data.movie || null;
-      } else if (res.status === 404 || res.status === 405) {
-        const rawUrl = tomb.rawUrl || (tomb.driveFileId ? `https://drive.google.com/file/d/${tomb.driveFileId}/view` : '');
-        if (rawUrl) {
-          const fallbackRes = await fetch('/api/drive/movies', {
-            method: 'POST',
-            headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({
-              id: tomb.id,
-              title: tomb.title,
-              year: tomb.year || '2026',
-              category: tomb.category || 'Filmes do Google Drive',
-              poster: tomb.poster || '/assets/poster-placeholder.svg',
-              backdrop: tomb.backdrop || '',
-              overview: tomb.overview || '',
-              rawUrl
-            })
-          });
-          if (fallbackRes.ok) {
-            const fbData = await fallbackRes.json().catch(() => ({}));
-            restoredMovie = fbData.movie || null;
-          } else {
-            const errBody = await fallbackRes.json().catch(() => ({}));
-            alert(translateAdminDriveError(fallbackRes.status, errBody));
-            return;
-          }
-        }
-      } else {
-        const errData = await res.json().catch(() => ({}));
-        alert(translateAdminDriveError(res.status, errData));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(translateAdminDriveError(res.status, data));
         return;
       }
+      if (res.status === 202 || data.drive?.status === 'queued') {
+        alert('Restauração aguardando o Google Drive. O filme reaparecerá após a confirmação.');
+        return;
+      }
+      if (!data.movie?.id) {
+        alert('O servidor não confirmou a restauração do filme.');
+        return;
+      }
+      restoredMovie = data.movie;
     } catch (_) {
       alert('Não foi possível falar com o servidor para restaurar o filme.');
       return;
@@ -3925,21 +3903,8 @@
       adminUndoToast.classList.add('hidden');
     }
 
-    const finalMovie = restoredMovie || {
-      id: tomb.id,
-      driveFileId: tomb.driveFileId,
-      title: tomb.title,
-      year: tomb.year || 'HD',
-      category: tomb.category || 'Filmes do Google Drive',
-      poster: tomb.poster || '/assets/poster-placeholder.svg',
-      backdrop: tomb.backdrop || '',
-      overview: tomb.overview || '',
-      rawUrl: tomb.rawUrl || '',
-      streamUrl: tomb.driveFileId ? `/api/gdrive/stream/${tomb.driveFileId}` : tomb.rawUrl || ''
-    };
-
-    if (!allDriveMovies.some((m) => m.id === finalMovie.id)) {
-      allDriveMovies.unshift(finalMovie);
+    if (!allDriveMovies.some((m) => m.id === restoredMovie.id)) {
+      allDriveMovies.unshift(restoredMovie);
     }
     saveLocalMoviesBackup(allDriveMovies);
     renderCatalogFromMoviesList(allDriveMovies, currentCategory, '');
@@ -4360,6 +4325,7 @@
   function openReplaceMovieUploadTab(movie) {
     if (!movie) return;
     switchAdminCatalogTab('upload');
+    if (activeUploadSession || uploadRequestInFlight) return;
     if (uploadReplaceMovieIdInput) uploadReplaceMovieIdInput.value = movie.id;
     if (uploadVideoTitleInput) uploadVideoTitleInput.value = movie.title || '';
     if (uploadVideoYearInput) uploadVideoYearInput.value = movie.year || '';
@@ -4381,8 +4347,31 @@
     cancelReplaceModeBtn.addEventListener('click', clearReplaceMovieUploadMode);
   }
 
+  function updateUploadControls() {
+    const locked = Boolean(activeUploadSession || uploadRequestInFlight);
+    const transferring = uploadRequestInFlight || activeUploadSession?.resuming || activeUploadSession?.transferring;
+    if (startResumableUploadBtn) startResumableUploadBtn.disabled = locked;
+    if (cancelReplaceModeBtn) cancelReplaceModeBtn.disabled = locked;
+    if (resumeUploadBtn) resumeUploadBtn.disabled = Boolean(transferring);
+    if (retryUploadBtn) retryUploadBtn.disabled = Boolean(transferring);
+    if (cancelResumableUploadBtn) {
+      cancelResumableUploadBtn.classList.toggle('hidden', !activeUploadSession || Boolean(transferring));
+    }
+  }
+
   async function pumpResumableUploadSession(session) {
-    if (!session || session.paused) return;
+    if (activeUploadSession !== session || session.paused || session.transferring) return;
+    session.transferring = true;
+    updateUploadControls();
+    try {
+      await transferResumableUpload(session);
+    } finally {
+      session.transferring = false;
+      updateUploadControls();
+    }
+  }
+
+  async function transferResumableUpload(session) {
     session.aborted = false;
     if (pauseUploadBtn) pauseUploadBtn.classList.remove('hidden');
     if (resumeUploadBtn) resumeUploadBtn.classList.add('hidden');
@@ -4501,7 +4490,7 @@
   if (adminResumableUploadForm) {
     adminResumableUploadForm.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (!isAdminUser()) return;
+      if (!isAdminUser() || uploadRequestInFlight || activeUploadSession) return;
       const file = uploadVideoFileInput && uploadVideoFileInput.files && uploadVideoFileInput.files[0];
       if (!file) return;
       const replaceMovieId = uploadReplaceMovieIdInput ? uploadReplaceMovieIdInput.value.trim() : '';
@@ -4516,6 +4505,8 @@
         uploadStatusMessage.textContent = '⏳ Iniciando sessão retomável no Google Drive...';
       }
 
+      uploadRequestInFlight = true;
+      updateUploadControls();
       try {
         const res = await fetch('/api/admin/drive/uploads/session', {
           method: 'POST',
@@ -4564,6 +4555,9 @@
         uploadStatusMessage.style.background = 'rgba(239,68,68,0.18)';
         uploadStatusMessage.style.color = '#fca5a5';
         uploadStatusMessage.textContent = '⚠ Não foi possível falar com o servidor para iniciar o envio.';
+      } finally {
+        uploadRequestInFlight = false;
+        updateUploadControls();
       }
     });
   }
@@ -4597,8 +4591,9 @@
 
   async function resumeAdminUpload() {
     const session = activeUploadSession;
-    if (!session?.uploadUrl || session.resuming) return;
+    if (!session?.uploadUrl || session.resuming || session.transferring) return;
     session.resuming = true;
+    updateUploadControls();
     try {
       if (session.offset < session.file.size) {
         const probe = await fetch(session.uploadUrl, {
@@ -4617,11 +4612,29 @@
       }
     } finally {
       session.resuming = false;
+      updateUploadControls();
     }
   }
 
   if (resumeUploadBtn) resumeUploadBtn.addEventListener('click', resumeAdminUpload);
   if (retryUploadBtn) retryUploadBtn.addEventListener('click', resumeAdminUpload);
+  if (cancelResumableUploadBtn) {
+    cancelResumableUploadBtn.addEventListener('click', () => {
+      const session = activeUploadSession;
+      if (!session || uploadRequestInFlight || session.resuming || session.transferring) return;
+      activeUploadSession = null;
+      if (resumeUploadBtn) resumeUploadBtn.classList.add('hidden');
+      if (retryUploadBtn) retryUploadBtn.classList.add('hidden');
+      if (uploadProgressBox) uploadProgressBox.classList.add('hidden');
+      if (uploadStatusMessage) {
+        uploadStatusMessage.classList.remove('hidden');
+        uploadStatusMessage.textContent = session.offset >= session.file.size
+          ? 'Cadastro cancelado neste painel. O arquivo enviado pode permanecer no Drive.'
+          : 'Envio cancelado neste painel.';
+      }
+      updateUploadControls();
+    });
+  }
 
   function openDriveManager() {
     if (!isAdminUser()) {
