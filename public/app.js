@@ -2826,6 +2826,8 @@
   const saveStatusDriveBadge = document.getElementById('saveStatusDriveBadge');
   const coverFileUploadInput = document.getElementById('coverFileUploadInput');
   let pendingUploadedCoverDataUrl = '';
+  let pendingUploadedCoverBlob = null;
+  let adminDriveApiV2Available = false;
 
   function setCoverPreviewState(srcUrl, messageText, stateKind = '') {
     if (editCoverPreviewImg) {
@@ -2856,6 +2858,7 @@
     singleMovieBackdrop.value = '';
     singleMovieOverview.value = '';
     pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
     if (coverFileUploadInput) coverFileUploadInput.value = '';
     if (renameDriveFileCheckbox) renameDriveFileCheckbox.checked = false;
     if (editSaveStatusRow) editSaveStatusRow.classList.add('hidden');
@@ -2876,6 +2879,7 @@
     singleMovieBackdrop.value = movie.backdrop || '';
     singleMovieOverview.value = movie.overview || '';
     pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
     if (coverFileUploadInput) coverFileUploadInput.value = '';
     if (renameDriveFileCheckbox) renameDriveFileCheckbox.checked = false;
     if (editSaveStatusRow) editSaveStatusRow.classList.add('hidden');
@@ -3154,6 +3158,7 @@
           if (cand.poster) singleMoviePoster.value = cand.poster;
           if (cand.backdrop) singleMovieBackdrop.value = cand.backdrop;
           pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
           setCoverPreviewState(cand.poster || cand.backdrop || '/assets/poster-placeholder.svg', 'Capa do TMDB aplicada à pré-visualização. Clique em Salvar para gravar.', 'ok');
           if (tmdbPickerModal) tmdbPickerModal.classList.add('hidden');
           return;
@@ -3239,6 +3244,7 @@
         pickerOpenedForEditForm = false;
         singleMoviePoster.value = posterUrl;
         pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
         setCoverPreviewState(posterUrl, 'URL manual aplicada à pré-visualização. Clique em Salvar para gravar.', 'ok');
         if (tmdbPickerModal) tmdbPickerModal.classList.add('hidden');
         return;
@@ -3495,12 +3501,14 @@
         adminDriveRunbookLink.href = data.docsUrl.startsWith('/') ? data.docsUrl : `/${data.docsUrl}`;
       }
       if (res.status === 404 || res.status === 501) {
+        adminDriveApiV2Available = false;
         adminDriveState = { writable: false, mode: 'read_only', checked: true };
         adminDriveStatusBanner.classList.remove('writable', 'error');
         adminDriveStatusBanner.classList.add('readonly');
         adminDriveStatusText.textContent = 'Somente leitura ⚠️: configurar conta de serviço (veja docs/ADMIN_DRIVE.md)';
         return;
       }
+      adminDriveApiV2Available = true;
       if (!res.ok || data.status === 'error') {
         adminDriveState = { writable: false, mode: 'error', checked: true };
         adminDriveStatusBanner.classList.remove('writable', 'readonly');
@@ -3508,7 +3516,9 @@
         adminDriveStatusText.textContent = `⚠ Estado do Drive: ${translateAdminDriveError(res.status, data)}`;
         return;
       }
-      const isWritable = Boolean(data.writable === true || data.writeEnabled === true || data.mode === 'read_write');
+      const isWritable = Boolean(
+        data.write === true || data.writable === true || data.writeEnabled === true || data.mode === 'read_write'
+      );
       adminDriveState = { writable: isWritable, mode: isWritable ? 'read_write' : 'read_only', checked: true };
       adminDriveStatusBanner.classList.remove('writable', 'readonly', 'error');
       if (isWritable) {
@@ -3599,6 +3609,7 @@
     singleMoviePoster.addEventListener('input', () => {
       const val = singleMoviePoster.value.trim();
       pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
       if (!val) {
         setCoverPreviewState('/assets/poster-placeholder.svg', 'Capa será preenchida automaticamente se deixada vazia.');
         return;
@@ -3619,12 +3630,14 @@
       if (!allowedTypes.includes(file.type)) {
         coverFileUploadInput.value = '';
         pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
         setCoverPreviewState('/assets/poster-placeholder.svg', 'Formato inválido. Envie JPG, PNG ou WebP.', 'error');
         return;
       }
       if (file.size > 5 * 1024 * 1024) {
         coverFileUploadInput.value = '';
         pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
         setCoverPreviewState('/assets/poster-placeholder.svg', 'Imagem acima do limite de 5 MB. Escolha um arquivo menor.', 'error');
         return;
       }
@@ -3647,12 +3660,20 @@
           canvas.height = h;
           const ctx = canvas.getContext('2d');
           ctx.drawImage(img, 0, 0, w, h);
+          canvas.toBlob(
+            (blob) => {
+              pendingUploadedCoverBlob = blob || null;
+            },
+            'image/jpeg',
+            0.86
+          );
           pendingUploadedCoverDataUrl = canvas.toDataURL('image/jpeg', 0.86);
           singleMoviePoster.value = pendingUploadedCoverDataUrl;
           setCoverPreviewState(pendingUploadedCoverDataUrl, `Imagem validada (${Math.round(file.size / 1024)} KB) pronta para salvar.`, 'ok');
         };
         img.onerror = () => {
           pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
           setCoverPreviewState('/assets/poster-placeholder.svg', 'Não foi possível ler a imagem enviada.', 'error');
         };
         img.src = rawDataUrl;
@@ -3765,6 +3786,7 @@
     const st = String(driveState || '').toLowerCase();
     if (st === 'trashed' || st === 'trash') return '✔ Enviado para a lixeira';
     if (st === 'moved_to_removed_folder' || st === 'moved_to_removed' || st === 'moved') return '↪ Movido para _Removidos';
+    if (st === 'queued' || st === 'pending') return '⏳ Na fila para tentar de novo no Drive';
     if (st === 'deleted_permanently' || st === 'permanent') return '🗑️ Excluído definitivamente do Drive';
     return '📋 Removido apenas do catálogo (Drive somente leitura)';
   }
@@ -3997,11 +4019,18 @@
   if (permanentDeleteConfirmInput) permanentDeleteConfirmInput.addEventListener('input', updateDeleteModalButtonState);
 
   async function deleteSingleItemRequest(movie, { mode, reason, confirmTitle }) {
+    const isPerm = mode === 'permanent';
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const res = await fetch(`/api/drive/movies/${encodeURIComponent(movie.id)}`, {
         method: 'DELETE',
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ mode, reason, confirmTitle })
+        body: JSON.stringify({
+          mode,
+          permanent: isPerm,
+          confirm: isPerm ? confirmTitle || movie.title : undefined,
+          reason,
+          confirmTitle
+        })
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 409 && attempt < 2) {
@@ -4047,12 +4076,19 @@
     let perItemOutcomes = null;
     if (moviesToDelete.length > 1) {
       try {
+        const isPermBulk = mode === 'permanent';
+        const confirmationsMap = {};
+        if (isPermBulk) {
+          for (const m of moviesToDelete) confirmationsMap[m.id] = m.title;
+        }
         const bulkRes = await fetch('/api/drive/movies/bulk-delete', {
           method: 'POST',
           headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             ids: moviesToDelete.map((m) => m.id),
             mode,
+            permanent: isPermBulk,
+            confirmations: isPermBulk ? confirmationsMap : undefined,
             reason,
             confirmTitle
           })
@@ -4109,8 +4145,10 @@
           (mode === 'permanent' ? (adminDriveState.writable ? 'deleted_permanently' : 'catalog_only') : adminDriveState.writable ? 'trashed' : 'catalog_only');
         const srvAction = rawSrvAction === 'skipped_no_credentials' ? 'catalog_only' : rawSrvAction;
         let resultLabel = '✔ Enviado para a lixeira';
-        if (srvAction === 'moved_to_removed_folder' || srvAction === 'moved_to_removed') {
+        if (srvAction === 'moved_to_removed_folder' || srvAction === 'moved_to_removed' || srvAction === 'moved') {
           resultLabel = '↪ Movido para _Removidos';
+        } else if (srvAction === 'queued') {
+          resultLabel = '⏳ Tentando de novo';
         } else if (srvAction === 'deleted_permanently') {
           resultLabel = '✔ Excluído definitivamente do Drive';
         } else if (srvAction === 'catalog_only' || !adminDriveState.writable) {
@@ -4788,6 +4826,7 @@
       if (data.poster) {
         singleMoviePoster.value = data.poster;
         pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
         setCoverPreviewState(data.poster, 'Capa encontrada automaticamente.', 'ok');
       }
       if (data.backdrop) singleMovieBackdrop.value = data.backdrop;
@@ -4842,10 +4881,33 @@
         : '/api/drive/movies';
       const method = editingId ? 'PUT' : 'POST';
 
-      const res = await fetch(endpoint, {
-        method,
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
+      let res;
+      if (editingId && adminDriveApiV2Available && pendingUploadedCoverBlob) {
+        const fd = new FormData();
+        fd.append('posterFile', pendingUploadedCoverBlob, 'poster.jpg');
+        fd.append(
+          'metadata',
+          JSON.stringify({
+            title,
+            rawUrl,
+            category: singleMovieCategory.value,
+            year: singleMovieYear.value.trim(),
+            backdrop: singleMovieBackdrop.value.trim(),
+            overview: singleMovieOverview.value.trim(),
+            rename: renameInDrive,
+            renameDriveFile: renameInDrive
+          })
+        );
+        res = await fetch(endpoint, {
+          method,
+          headers: getAdminAuthHeaders(),
+          body: fd
+        });
+      } else {
+        const tmdbPathMatch = /^https?:\/\/image\.tmdb\.org\/t\/p\/[^/]+(\/.+)$/i.exec(posterVal);
+        const existingObj = editingId ? allDriveMovies.find((m) => m.id === editingId) : null;
+        const posterChanged = !existingObj || String(existingObj.poster || '').trim() !== posterVal;
+        const payload = {
           title,
           rawUrl,
           category: singleMovieCategory.value,
@@ -4854,9 +4916,19 @@
           backdrop: singleMovieBackdrop.value.trim(),
           overview: singleMovieOverview.value.trim(),
           autoFetchCover: !editingId && !posterVal,
+          rename: renameInDrive,
           renameDriveFile: renameInDrive
-        })
-      });
+        };
+        if (editingId && adminDriveApiV2Available && posterChanged) {
+          if (tmdbPathMatch) payload.tmdbPosterPath = tmdbPathMatch[1];
+          else if (/^https:\/\//i.test(posterVal)) payload.posterUrl = posterVal;
+        }
+        res = await fetch(endpoint, {
+          method,
+          headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(payload)
+        });
+      }
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
