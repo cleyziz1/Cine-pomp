@@ -67,3 +67,5 @@
 ## 2026-11-25 · Admin e Google Drive, Fase 1
 
 O catálogo aplicava descobertas antigas após uma exclusão e o Worker recompunha o estado pela semente. A exclusão agora grava uma lápide por ID, inclusive no histórico legado normalizado. O Durable Object usa revisão de snapshot. O fallback da SPA também lê o catálogo efetivo. A lista administrativa e a restauração estão em API_CONTRACT.md. A escrita no Google Drive depende da próxima fase e de teste em pasta isolada.
+
+O smoke pós-merge confirmou que a Vercel dava precedência ao arquivo estático sobre o rewrite de `/drive_catalog.json`. O comando de build da Vercel agora move a semente para fora da saída publicada. O caminho permanece disponível via Worker e o build do Cloudflare continua incluindo a semente.
