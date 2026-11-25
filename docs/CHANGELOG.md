@@ -1,5 +1,11 @@
 # Changelog — Front-end Cine Pompeia (Antigravity)
 
+## 2026-11-25 — Capas verificadas e auditoria de backend
+
+- O catálogo deixou de apresentar notas padrão e caminhos de capa inexistentes para filmes sem identificação. A fila persistente verifica bytes da arte, preserva edições manuais e registra a próxima tentativa.
+- Health publica a presença da configuração TMDB e o Admin informa os estados de capa e reprodução com base em evidência.
+- As duas rodadas locais em Node e Worker identificaram Carros 2 no TMDB real e serviram a arte por armazenamento isolado. O pareamento de previews e o lote de reparo de produção permanecem pendentes.
+
 ## 2026-11-23 — Bloco 1: Auditoria e Handoff de Back-end
 - **O que mudou**: Criados `docs/BACKEND_HANDOFF.md`, `docs/FRONTEND_REQUESTS.md` e `docs/DECISIONS.md`.
 - **Auditoria do baseline**: Front-end legado em `public/` soma **564.04 KB** (HTML+JS+CSS sem minificação ou code-splitting: `app.js` 236.55 KB, `watch-together.js` 148.36 KB, 5 CSS 114.79 KB, `index.html` 63.53 KB).
@@ -69,9 +75,3 @@
 O catálogo aplicava descobertas antigas após uma exclusão e o Worker recompunha o estado pela semente. A exclusão agora grava uma lápide por ID, inclusive no histórico legado normalizado. O Durable Object usa revisão de snapshot. O fallback da SPA também lê o catálogo efetivo. A lista administrativa e a restauração estão em API_CONTRACT.md. A escrita no Google Drive depende da próxima fase e de teste em pasta isolada.
 
 O smoke pós-merge confirmou que a Vercel dava precedência ao arquivo estático sobre o rewrite de `/drive_catalog.json`. O comando de build da Vercel agora move a semente para fora da saída publicada. O caminho permanece disponível via Worker e o build do Cloudflare continua incluindo a semente.
-
-## 2026-11-25 — Capas verificadas e auditoria de backend
-
-- O catálogo deixou de apresentar notas padrão e caminhos de capa inexistentes para filmes sem identificação. A fila persistente verifica bytes da arte, preserva edições manuais e registra a próxima tentativa.
-- Health publica a presença da configuração TMDB e o Admin informa os estados de capa e reprodução com base em evidência.
-- As duas rodadas locais em Node e Worker identificaram Carros 2 no TMDB real e serviram a arte por armazenamento isolado. O pareamento de previews e o lote de reparo de produção permanecem pendentes.
