@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800&family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/design-tokens.css?v=6.1.0" />
-  <link rel="stylesheet" href="/style.css?v=6.7.0" />
+  <link rel="stylesheet" href="/style.css?v=6.8.0" />
   <link rel="stylesheet" href="/theme-redesign.css?v=6.7.0" />
   <link rel="stylesheet" href="/watch-together.css?v=6.6.0" />
   <link rel="stylesheet" href="/portal.css?v=6.1.0" />
@@ -140,23 +140,31 @@
       </div>
 
       <div class="detail-body" style="padding-top: 0.75rem;">
+        <div id="adminDriveStatusBanner" class="admin-drive-status-banner readonly" role="status" aria-live="polite">
+          <div class="admin-drive-status-main">
+            <span id="adminDriveStatusText">Verificando estado do Google Drive...</span>
+            <a id="adminDriveRunbookLink" href="/docs/ADMIN_DRIVE.md" target="_blank" rel="noopener noreferrer" class="admin-runbook-link">docs/ADMIN_DRIVE.md</a>
+          </div>
+          <button type="button" id="refreshDriveStatusBtn" class="btn-secondary btn-xs">↻ Verificar Drive</button>
+        </div>
+
         <div class="detail-actions-grid">
           
           <div class="action-option-card" style="border-color: rgba(82, 123, 255, 0.5);">
             <div class="option-header">
               <span class="option-icon">📂</span>
               <div>
-                <h4>Sincronizar Pasta Inteira do Google Drive (Automático)</h4>
+                <h4>Sincronizar Pasta Inteira do Google Drive (Sob Demanda)</h4>
                 <p>
                   1. Crie uma pasta no seu Google Drive e coloque seus filmes lá.<br/>
                   2. Clique com botão direito na pasta → <strong>Compartilhar</strong> → <strong>"Qualquer pessoa com o link"</strong>.<br/>
-                  3. Cole o link da pasta abaixo: o Pompeia importa os novos vídeos e remove os que foram excluídos!
+                  3. A sincronização ocorre somente quando você clicar abaixo, preservando as exclusões (lápides).
                 </p>
               </div>
             </div>
 
-            <div id="autoSyncStatusBadge" style="margin-bottom:0.65rem; padding:0.5rem 0.75rem; border-radius:8px; background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.35); color:#6ee7b7; font-size:0.76rem; display:flex; align-items:center; justify-content:space-between; gap:0.5rem; flex-wrap:wrap;">
-              <span>⚡ <strong>Sincronização Automática Ativa</strong> com a pasta configurada no servidor</span>
+            <div id="autoSyncStatusBadge" style="margin-bottom:0.65rem; padding:0.5rem 0.75rem; border-radius:8px; background:rgba(59,130,246,0.12); border:1px solid rgba(59,130,246,0.32); color:#bfdbfe; font-size:0.76rem; display:flex; align-items:center; justify-content:space-between; gap:0.5rem; flex-wrap:wrap;">
+              <span>🔒 <strong>Sincronização Manual Controlada</strong> — filmes excluídos não voltam ao atualizar a página</span>
             </div>
 
             <form id="syncFolderForm" class="option-controls">
@@ -196,8 +204,7 @@
               <div>
                 <h4 id="singleMovieFormHeading">Adicionar / Editar Filme do Google Drive</h4>
                 <p>
-                  Cole o link de compartilhamento de um vídeo do seu Google Drive (com permissão "Qualquer pessoa com o link").
-                  A capa, fundo widescreen e sinopse são preenchidos automaticamente!
+                  Edite metadados, troque a capa por arquivo, URL ou TMDB com pré-visualização e acompanhe o salvamento no catálogo e no Drive.
                 </p>
               </div>
             </div>
@@ -241,22 +248,58 @@
                 <input type="text" id="singleMovieYear" class="detail-input" placeholder="Ano" />
               </div>
 
-              <input
-                type="text"
-                id="singleMoviePoster"
-                class="detail-input"
-                placeholder="URL da Capa/Pôster (Deixe vazio para preencher sozinho)"
-              />
-              <input
-                type="hidden"
-                id="singleMovieBackdrop"
-              />
+              <div class="admin-cover-editor">
+                <div class="admin-cover-tabs" role="tablist" aria-label="Origem da capa">
+                  <button type="button" class="admin-cover-tab active" data-cover-tab="url">🔗 Colar URL</button>
+                  <button type="button" class="admin-cover-tab" data-cover-tab="upload">📤 Enviar imagem</button>
+                  <button type="button" class="admin-cover-tab" data-cover-tab="tmdb" id="openCoverTmdbPickerBtn">🎯 Escolher do TMDB / Cenas</button>
+                </div>
+
+                <div id="coverTabUrlPane" class="admin-cover-pane">
+                  <input
+                    type="text"
+                    id="singleMoviePoster"
+                    class="detail-input"
+                    placeholder="URL da Capa/Pôster (https://... ou deixe vazio para automático)"
+                  />
+                </div>
+
+                <div id="coverTabUploadPane" class="admin-cover-pane hidden">
+                  <input
+                    type="file"
+                    id="coverFileUploadInput"
+                    accept="image/jpeg,image/png,image/webp"
+                    class="detail-input"
+                  />
+                  <div style="font-size:0.7rem; color:var(--text-muted); margin-top:3px;">Formatos aceitos: JPG, PNG ou WebP (máx. 5 MB).</div>
+                </div>
+
+                <div class="admin-cover-preview-row">
+                  <img id="editCoverPreviewImg" src="/assets/poster-placeholder.svg" alt="Pré-visualização da capa" class="admin-cover-preview-thumb" />
+                  <div style="min-width:0; flex:1;">
+                    <div style="font-size:0.74rem; color:#e2e8f0; font-weight:600;">Pré-visualização da capa</div>
+                    <div id="editCoverValidationMsg" class="admin-cover-validation">Nenhuma alteração pendente de capa.</div>
+                  </div>
+                </div>
+              </div>
+
+              <input type="hidden" id="singleMovieBackdrop" />
               <textarea
                 id="singleMovieOverview"
                 class="detail-input"
                 rows="2"
                 placeholder="Sinopse (Deixe vazio para preencher sozinho)"
               ></textarea>
+
+              <label class="admin-checkbox-row" id="renameDriveFileRow">
+                <input type="checkbox" id="renameDriveFileCheckbox" />
+                <span>Renomear o arquivo no Drive</span>
+              </label>
+
+              <div id="editSaveStatusRow" class="admin-save-status-row hidden" aria-live="polite">
+                <span id="saveStatusCatalogBadge" class="admin-save-pill">Catálogo: —</span>
+                <span id="saveStatusDriveBadge" class="admin-save-pill">Drive: —</span>
+              </div>
 
               <div style="display:flex; gap:0.5rem;">
                 <button type="submit" id="saveSingleMovieBtn" class="btn-gold btn-large" style="flex:1;">
@@ -270,10 +313,103 @@
           </div>
         </div>
 
-        
-        <div style="margin-top: 0.5rem;">
-          <h4 style="color:#fff; margin-bottom: 0.65rem;">🎞️ Filmes Cadastrados no Seu Catálogo (<span id="managerMoviesCount">0</span>)</h4>
-          <div id="managerMoviesList" class="stremio-addons-list" style="max-height: 210px;"></div>
+        <div class="admin-catalog-tabs-wrap" style="margin-top: 0.75rem;">
+          <div class="admin-catalog-tabs" role="tablist" aria-label="Abas do gerenciador">
+            <button type="button" id="adminTabActiveBtn" class="admin-tab-btn active" role="tab" aria-selected="true">
+              🎞️ Filmes no Catálogo (<span id="managerMoviesCount">0</span>)
+            </button>
+            <button type="button" id="adminTabRemovedBtn" class="admin-tab-btn" role="tab" aria-selected="false">
+              🗑️ Removidos (<span id="removedMoviesCount">0</span>)
+            </button>
+            <button type="button" id="adminTabUploadBtn" class="admin-tab-btn" role="tab" aria-selected="false">
+              ☁️ Enviar / Substituir Arquivo
+            </button>
+          </div>
+
+          <div id="adminActiveMoviesPanel" role="tabpanel">
+            <div class="admin-list-filter-bar">
+              <label class="admin-checkbox-row" style="margin:0;">
+                <input type="checkbox" id="mgrSelectAllVisibleCheckbox" />
+                <span>Selecionar visíveis</span>
+              </label>
+              <input
+                type="search"
+                id="mgrSearchFilterInput"
+                class="detail-input"
+                style="max-width:220px; padding:0.32rem 0.6rem; font-size:0.76rem;"
+                placeholder="Filtrar filmes..."
+                aria-label="Filtrar lista administrativa"
+              />
+              <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
+                <button type="button" id="mgrFilterAllBtn" class="btn-secondary btn-xs active">Todos</button>
+                <button type="button" id="mgrFilterAudioIssuesBtn" class="btn-secondary btn-xs">
+                  🔊 Com problema de áudio (<span id="mgrAudioIssuesCount">0</span>)
+                </button>
+              </div>
+            </div>
+
+            <div id="adminBulkActionBar" class="admin-bulk-bar hidden" role="region" aria-label="Ações em massa">
+              <span id="adminBulkSelectedCount">0 selecionados</span>
+              <div style="display:flex; gap:0.45rem; align-items:center;">
+                <button type="button" id="adminBulkDeleteBtn" class="btn-danger-solid btn-sm">🗑️ Excluir selecionados</button>
+                <button type="button" id="adminBulkClearBtn" class="btn-secondary btn-xs">Limpar seleção</button>
+              </div>
+            </div>
+
+            <div id="adminBulkResultsPanel" class="admin-bulk-results hidden" aria-live="polite"></div>
+
+            <div id="managerMoviesList" class="stremio-addons-list" style="max-height: 290px;"></div>
+          </div>
+
+          <div id="adminRemovedMoviesPanel" class="hidden" role="tabpanel">
+            <p style="font-size:0.76rem; color:var(--text-muted); margin-bottom:0.5rem;">
+              Lápides registradas impedem que filmes excluídos voltem ao atualizar o catálogo. Restaure quando desejar.
+            </p>
+            <div id="removedMoviesList" class="stremio-addons-list" style="max-height: 260px;"></div>
+          </div>
+
+          <div id="adminUploadPanel" class="hidden" role="tabpanel">
+            <div id="uploadReplaceContextBanner" class="admin-replace-banner hidden">
+              <span id="uploadReplaceContextText">Substituindo arquivo</span>
+              <button type="button" id="cancelReplaceModeBtn" class="btn-secondary btn-xs">Cancelar substituição</button>
+            </div>
+            <form id="adminResumableUploadForm" class="option-controls" style="gap:0.55rem;">
+              <input type="hidden" id="uploadReplaceMovieIdInput" value="" />
+              <div style="display:grid; grid-template-columns:1fr 110px; gap:0.45rem;">
+                <input type="text" id="uploadVideoTitleInput" class="detail-input" placeholder="Título do filme" required />
+                <input type="text" id="uploadVideoYearInput" class="detail-input" placeholder="Ano" />
+              </div>
+              <select id="uploadVideoCategorySelect" class="toolbar-select">
+                <option value="Lançamentos & Destaques">🍿 Lançamentos & Destaques</option>
+                <option value="Ação & Aventura">💥 Ação & Aventura</option>
+                <option value="Ficção & Fantasia">🚀 Ficção & Fantasia</option>
+                <option value="Terror & Suspense">😱 Terror & Suspense</option>
+                <option value="Comédia">😂 Comédia</option>
+                <option value="Animação & Família">🎨 Animação & Família</option>
+                <option value="Drama & Aclamados">🏆 Drama & Aclamados</option>
+              </select>
+              <input
+                type="file"
+                id="uploadVideoFileInput"
+                accept="video/*,.mkv,.mp4,.webm,.mov,.m4v"
+                class="detail-input"
+                required
+              />
+              <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+                <button type="submit" id="startResumableUploadBtn" class="btn-gold btn-sm">☁️ Enviar filme</button>
+                <button type="button" id="pauseUploadBtn" class="btn-secondary btn-sm hidden">⏸ Pausar</button>
+                <button type="button" id="resumeUploadBtn" class="btn-blue-pill btn-sm hidden">▶ Retomar</button>
+                <button type="button" id="retryUploadBtn" class="btn-secondary btn-sm hidden">↻ Tentar de novo</button>
+              </div>
+              <div id="uploadProgressBox" class="admin-upload-progress hidden">
+                <div class="admin-upload-bar-track">
+                  <div id="uploadProgressBarFill" class="admin-upload-bar-fill" style="width:0%;"></div>
+                </div>
+                <div id="uploadProgressLabel" style="font-size:0.73rem; color:#cbd5e1; margin-top:4px;">0%</div>
+              </div>
+              <div id="uploadStatusMessage" class="status-msg hidden"></div>
+            </form>
+          </div>
         </div>
 
         
@@ -318,6 +454,60 @@
         </div>
       </div>
     </div>
+  </div>
+
+  <div id="adminDeleteConfirmModal" class="modal-backdrop hidden" style="z-index: 10060;">
+    <div class="detail-modal-card" style="max-width: 540px;">
+      <div class="modal-header" style="padding: 1rem 1.4rem 0.5rem;">
+        <h3 style="color: var(--gold); margin:0;">🗑️ Excluir Filme do Catálogo</h3>
+        <button type="button" id="closeDeleteModalBtn" class="btn-icon" title="Fechar">✕</button>
+      </div>
+      <div class="detail-body" style="padding-top: 0.65rem; display:flex; flex-direction:column; gap:0.75rem;">
+        <div id="deleteModalTargetSummary" style="font-size:0.86rem; color:#f8fafc; font-weight:600;"></div>
+
+        <label class="admin-delete-option safe-option">
+          <input type="radio" name="adminDeleteMode" id="deleteModeTrashRadio" value="trash" checked />
+          <div>
+            <strong>Enviar para a lixeira (Padrão seguro)</strong>
+            <p>Remove do Cine Pompeia e envia o arquivo para a lixeira do Google Drive (recuperável por 30 dias).</p>
+            <div id="deleteModalReadOnlyHint" class="admin-readonly-inline-note hidden">
+              Modo somente leitura ativo: remove do catálogo do Cine Pompeia (com lápide para não voltar), sem alterar o arquivo no Drive.
+            </div>
+          </div>
+        </label>
+
+        <div>
+          <label for="deleteModalReasonInput" style="font-size:0.74rem; color:var(--text-muted); display:block; margin-bottom:4px;">Motivo da exclusão (opcional, exibido na aba Removidos):</label>
+          <input type="text" id="deleteModalReasonInput" class="detail-input" placeholder="Ex.: Sem áudio compatível, duplicado..." maxlength="120" />
+        </div>
+
+        <div id="permanentDeleteDangerBox" class="admin-delete-danger-box">
+          <label class="admin-delete-option danger-option">
+            <input type="radio" name="adminDeleteMode" id="deleteModePermanentRadio" value="permanent" />
+            <div>
+              <strong>Excluir definitivamente do Drive</strong>
+              <p>Ação irreversível: remove o item do catálogo e apaga o arquivo permanentemente do Google Drive.</p>
+            </div>
+          </label>
+          <div id="permanentDeleteConfirmWrap" class="hidden" style="margin-top:0.55rem;">
+            <div style="font-size:0.74rem; color:#fecaca; margin-bottom:4px;">
+              Digite exatamente o título <strong id="permanentDeleteExpectedTitle" style="color:#fff;"></strong> para liberar a exclusão definitiva:
+            </div>
+            <input type="text" id="permanentDeleteConfirmInput" class="detail-input" autocomplete="off" placeholder="Digite o título exato do filme" />
+          </div>
+        </div>
+
+        <div style="display:flex; justify-content:flex-end; gap:0.5rem; margin-top:0.25rem;">
+          <button type="button" id="cancelDeleteModalBtn" class="btn-secondary btn-sm">Cancelar</button>
+          <button type="button" id="confirmDeleteModalBtn" class="btn-gold btn-sm">🗑️ Mover para a lixeira</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="adminUndoToast" class="admin-undo-toast hidden" role="status" aria-live="polite">
+    <span id="adminUndoToastText">Filme excluído.</span>
+    <button type="button" id="adminUndoToastBtn" class="btn-gold btn-xs">Desfazer</button>
   </div>
 
   
@@ -1224,6 +1414,6 @@
 
   <script defer src="/poster-renderer.js?v=6.7.0"></script>
   <script defer src="/watch-together.js?v=6.6.0"></script>
-  <script defer src="/app.js?v=6.7.2"></script>
+  <script defer src="/app.js?v=6.8.0"></script>
 </body>
 </html>
