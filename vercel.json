@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "installCommand": "npm install --include=dev",
-  "buildCommand": "npm run build:vercel",
+  "buildCommand": "npm run build:vercel -- --exclude-drive-seed",
   "outputDirectory": "public",
   "cleanUrls": false,
   "rewrites": [
