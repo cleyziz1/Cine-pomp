@@ -24,3 +24,10 @@ A Fase 1 retorna `drive.status: "skipped_no_credentials"` com detalhe indicando 
 - `POST /api/drive/movies/bulk-delete` aceita até 25 IDs. Responde `{success:true,results:[{id,success,removedId,drive}...]}`; falhas individuais incluem `code`, `status` e `error`. Exclusão permanente em lote usa `confirmations`, objeto de títulos indexado pelos IDs enviados.
 - Na restauração, uma operação remota concorrente retorna 409. Falha temporária devolve 202 com `drive.status: "queued"`. A lápide é removida após a restauração confirmada. Adição por link pede restauração primeiro se o arquivo foi removido fisicamente.
 - `GET /api/admin/actions` devolve `{success:true,actions:[{at,action,driveFileId,title,status}]}` com até 200 eventos. Rotas de escrita gravam o resultado sem segredos.
+
+## Edição e imagem de capa
+
+- `PUT /api/drive/movies/:id` aceita o JSON existente e devolve `{success:true,movie,drive:{status,detail}}`. Exemplo JSON com capa do TMDB e sem renomear no Drive: `{"title":"Novo título","tmdbPosterPath":"/exemplo.jpg","rename":false}`.
+- Envie apenas uma fonte de imagem: `posterFile` como JPEG em `multipart/form-data`, `posterUrl` como URL HTTPS de uma origem aprovada ou `tmdbPosterPath` como caminho de imagem do TMDB. O multipart aceita os demais campos de edição em `metadata` (objeto JSON). JPEG inválido retorna 400, imagem acima de 1,5 MiB retorna 413 e download indisponível retorna 502. O campo legado `poster` continua aceitando referência de catálogo.
+- Com Google habilitado a edição registra `updated` ou `failed`. Em modo `none`, a capa e os metadados continuam salvos localmente e a resposta indica `skipped_no_credentials`. A miniatura interna do Google é uma tentativa separada.
+- `GET /api/drive/movies/:id/poster-local/:version.jpg` serve JPEG somente para a capa vigente de um filme presente no catálogo. A versão é o SHA-256 da imagem e compõe o ETag. Esse GET público permite que o catálogo exiba a capa.
