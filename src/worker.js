@@ -2195,14 +2195,6 @@ export default {
     }
 
     if (path === '/api/drive/sync-status' && request.method === 'GET') {
-      const nowMs = Date.now();
-      const isStale = nowMs - (lastAutoSyncState.lastCompletedMs || 0) >= DRIVE_AUTO_SYNC_TTL_MS;
-      if (isStale) {
-        const bgSync = reconcileDriveFolderWorker(env, request.url, { trigger: 'status_poll' }).catch(() => {});
-        if (ctx && typeof ctx.waitUntil === 'function') {
-          ctx.waitUntil(bgSync);
-        }
-      }
       const cat = await getCatalog(env, request.url);
       return jsonResponse(
         {

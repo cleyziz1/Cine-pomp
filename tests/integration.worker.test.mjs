@@ -36,6 +36,17 @@ function buildEmbedHtml(entries) {
   return entries.map((e) => `<div id="entry-${e.id}"><div class="flip-entry-title">${e.name}</div></div>`).join('\n');
 }
 
+test('Worker Drive sync-status is read-only even before the first sync', async (t) => {
+  const driveFetch = t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 503 }));
+  const waitUntil = t.mock.fn();
+  const response = await worker.fetch(new Request('https://cine-pomp.workers.dev/api/drive/sync-status'),
+    makeEnv(), { waitUntil });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(waitUntil.mock.callCount(), 0);
+  assert.equal(driveFetch.mock.callCount(), 0);
+});
+
 test('Worker attaches security headers, X-Request-Id, enforces RBAC 401 and login rate limit 429', async () => {
   const env = makeEnv();
 

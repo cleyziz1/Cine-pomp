@@ -2320,6 +2320,77 @@
 
   let lastKnownCatalogReconciledAt = null;
   let lastKnownCatalogCount = -1;
+  const CP_ADMIN_TOMBSTONES_KEY = 'cp_admin_tombstones_v1';
+  const adminHealthByMovieId = new Map();
+  let removedTombstones = [];
+  let pickerOpenedForEditForm = false;
+
+  function loadStoredTombstones() {
+    try {
+      const raw = localStorage.getItem(CP_ADMIN_TOMBSTONES_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function persistStoredTombstones(list) {
+    try {
+      localStorage.setItem(CP_ADMIN_TOMBSTONES_KEY, JSON.stringify(list.slice(0, 120)));
+    } catch (_) {}
+  }
+
+  removedTombstones = loadStoredTombstones();
+
+  function isMovieTombstonedLocally(movieId, driveFileId) {
+    return removedTombstones.some(
+      (t) => (movieId && t.id === movieId) || (driveFileId && t.driveFileId && t.driveFileId === driveFileId)
+    );
+  }
+
+  function mergeServerTombstones(serverList, { authoritative = false } = {}) {
+    if (!Array.isArray(serverList)) return;
+    const prevById = new Map();
+    for (const item of removedTombstones) {
+      if (item && item.id) prevById.set(item.id, item);
+    }
+    const nextById = authoritative ? new Map() : new Map(prevById);
+    for (const srv of serverList) {
+      if (!srv) continue;
+      const tid = srv.id || (srv.driveFileId ? `drive_${srv.driveFileId}` : '');
+      if (!tid) continue;
+      const prev = prevById.get(tid) || {};
+      const srvReason = String(srv.reason || '').trim();
+      const prevCustomReason =
+        prev.reason && prev.reason !== 'removed_by_admin' && prev.reason !== 'Excluído pelo administrador'
+          ? prev.reason
+          : '';
+      const humanReason =
+        !srvReason || srvReason === 'removed_by_admin'
+          ? prevCustomReason || 'Excluído pelo administrador'
+          : srvReason;
+      const srvDriveSt =
+        (srv.drive && typeof srv.drive === 'object' ? srv.drive.status : '') ||
+        srv.driveState ||
+        srv.driveAction ||
+        prev.driveState ||
+        'catalog_only';
+      nextById.set(tid, {
+        ...prev,
+        ...srv,
+        id: tid,
+        title: srv.title || prev.title || srv.fileName || tid,
+        removedAt: srv.removedAt || srv.deletedAt || prev.removedAt || new Date().toISOString(),
+        reason: humanReason,
+        driveState: srvDriveSt === 'skipped_no_credentials' ? 'catalog_only' : srvDriveSt
+      });
+    }
+    removedTombstones = Array.from(nextById.values()).sort(
+      (a, b) => new Date(b.removedAt || 0).getTime() - new Date(a.removedAt || 0).getTime()
+    );
+    persistStoredTombstones(removedTombstones);
+  }
 
   async function loadDriveStreamingCatalog(category = 'all', query = '') {
     currentCategory = category;
@@ -2337,9 +2408,22 @@
           if (Array.isArray(data.movies)) {
             loadedFromServer = true;
             lastKnownCatalogCount = data.movies.length;
+            const activeIds = new Set();
+            const activeDriveIds = new Set();
             for (const m of data.movies) {
               if (m && m.id && m.id !== 'demo_1' && m.id !== 'demo_2' && m.status !== 'unavailable') {
+                activeIds.add(m.id);
+                if (m.driveFileId) activeDriveIds.add(m.driveFileId);
                 mergedMap.set(m.id, m);
+              }
+            }
+            if (removedTombstones.length > 0) {
+              const cleaned = removedTombstones.filter(
+                (t) => !activeIds.has(t.id) && (!t.driveFileId || !activeDriveIds.has(t.driveFileId))
+              );
+              if (cleaned.length !== removedTombstones.length) {
+                removedTombstones = cleaned;
+                persistStoredTombstones(removedTombstones);
               }
             }
           }
@@ -2355,7 +2439,7 @@
           if (Array.isArray(staticData.movies)) {
             loadedFromServer = true;
             for (const m of staticData.movies) {
-              if (m && m.id && m.status !== 'unavailable') {
+              if (m && m.id && m.status !== 'unavailable' && !isMovieTombstonedLocally(m.id, m.driveFileId)) {
                 mergedMap.set(m.id, m);
               }
             }
@@ -2367,7 +2451,7 @@
     if (!loadedFromServer) {
       const localSaved = loadLocalMoviesBackup();
       for (const m of localSaved) {
-        if (m && m.id && m.status !== 'unavailable') {
+        if (m && m.id && m.status !== 'unavailable' && !isMovieTombstonedLocally(m.id, m.driveFileId)) {
           mergedMap.set(m.id, m);
         }
       }
@@ -2744,9 +2828,37 @@
     renderCatalogFromMoviesList(allDriveMovies, 'all', '');
   });
 
+  const renameDriveFileCheckbox = document.getElementById('renameDriveFileCheckbox');
+  const editCoverPreviewImg = document.getElementById('editCoverPreviewImg');
+  const editCoverValidationMsg = document.getElementById('editCoverValidationMsg');
+  const editSaveStatusRow = document.getElementById('editSaveStatusRow');
+  const saveStatusCatalogBadge = document.getElementById('saveStatusCatalogBadge');
+  const saveStatusDriveBadge = document.getElementById('saveStatusDriveBadge');
+  const coverFileUploadInput = document.getElementById('coverFileUploadInput');
+  let pendingUploadedCoverDataUrl = '';
+  let pendingUploadedCoverBlob = null;
+  let adminDriveApiV2Available = false;
+
+  function setCoverPreviewState(srcUrl, messageText, stateKind = '') {
+    if (editCoverPreviewImg) {
+      editCoverPreviewImg.onerror = () => {
+        editCoverPreviewImg.onerror = null;
+        editCoverPreviewImg.src = '/assets/poster-placeholder.svg';
+      };
+      editCoverPreviewImg.src = srcUrl || '/assets/poster-placeholder.svg';
+    }
+    if (editCoverValidationMsg) {
+      editCoverValidationMsg.textContent = messageText || '';
+      editCoverValidationMsg.classList.remove('error', 'ok');
+      if (stateKind === 'error' || stateKind === 'ok') {
+        editCoverValidationMsg.classList.add(stateKind);
+      }
+    }
+  }
+
   function resetSingleMovieForm() {
     if (singleMovieIdInput) singleMovieIdInput.value = '';
-    if (singleMovieFormHeading) singleMovieFormHeading.textContent = '🎬 Ou Adicionar / Editar Filme Individual';
+    if (singleMovieFormHeading) singleMovieFormHeading.textContent = 'Adicionar / Editar Filme do Google Drive';
     if (cancelEditMovieBtn) cancelEditMovieBtn.classList.add('hidden');
     if (saveSingleMovieBtn) saveSingleMovieBtn.textContent = '➕ Salvar no Catálogo do Drive';
     singleMovieTitle.value = '';
@@ -2755,6 +2867,12 @@
     singleMoviePoster.value = '';
     singleMovieBackdrop.value = '';
     singleMovieOverview.value = '';
+    pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
+    if (coverFileUploadInput) coverFileUploadInput.value = '';
+    if (renameDriveFileCheckbox) renameDriveFileCheckbox.checked = false;
+    if (editSaveStatusRow) editSaveStatusRow.classList.add('hidden');
+    setCoverPreviewState('/assets/poster-placeholder.svg', 'Nenhuma alteração pendente de capa.');
   }
 
   function populateSingleMovieFormForEdit(movie) {
@@ -2770,6 +2888,12 @@
     singleMoviePoster.value = movie.poster || '';
     singleMovieBackdrop.value = movie.backdrop || '';
     singleMovieOverview.value = movie.overview || '';
+    pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
+    if (coverFileUploadInput) coverFileUploadInput.value = '';
+    if (renameDriveFileCheckbox) renameDriveFileCheckbox.checked = false;
+    if (editSaveStatusRow) editSaveStatusRow.classList.add('hidden');
+    setCoverPreviewState(movie.poster || '/assets/poster-placeholder.svg', 'Capa atual carregada para pré-visualização.');
     driveManagerModal.classList.remove('hidden');
     singleMovieTitle.focus();
   }
@@ -2842,6 +2966,15 @@
       }
 
       const list = Array.isArray(data.movies) ? data.movies : [];
+      adminHealthByMovieId.clear();
+      for (const m of list) {
+        const aItem = auditByFileId.get(m.driveFileId) || null;
+        adminHealthByMovieId.set(m.id, { health: m, audit: aItem });
+        if (m.driveFileId) adminHealthByMovieId.set(`drive_${m.driveFileId}`, { health: m, audit: aItem });
+      }
+      if (typeof renderManagerMoviesList === 'function') {
+        renderManagerMoviesList(allDriveMovies);
+      }
       adminMoviesHealthList.innerHTML = list
         .map((m) => {
           const aItem = auditByFileId.get(m.driveFileId);
@@ -3029,7 +3162,18 @@
     tmdbPickerResults.querySelectorAll('.pick-tmdb-cand-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const cand = candidates[Number(btn.dataset.candIdx)];
-        if (!cand || !movieId) return;
+        if (!cand) return;
+        if (pickerOpenedForEditForm) {
+          pickerOpenedForEditForm = false;
+          if (cand.poster) singleMoviePoster.value = cand.poster;
+          if (cand.backdrop) singleMovieBackdrop.value = cand.backdrop;
+          pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
+          setCoverPreviewState(cand.poster || cand.backdrop || '/assets/poster-placeholder.svg', 'Capa do TMDB aplicada à pré-visualização. Clique em Salvar para gravar.', 'ok');
+          if (tmdbPickerModal) tmdbPickerModal.classList.add('hidden');
+          return;
+        }
+        if (!movieId) return;
         btn.disabled = true;
         btn.textContent = 'Salvando...';
         await fetch(`/api/admin/movie-identification/select/${encodeURIComponent(movieId)}`, {
@@ -3044,20 +3188,37 @@
     });
   }
 
-  function openTmdbPickerModal(item) {
+  function openTmdbPickerModal(item, { forEditForm = false } = {}) {
     if (!tmdbPickerModal) return;
-    activePickerMovieId = item.id;
-    if (tmdbPickerTitle) tmdbPickerTitle.textContent = `Correspondência: ${item.title}`;
-    if (tmdbPickerSubtitle) tmdbPickerSubtitle.textContent = item.fileName || item.id;
-    if (tmdbPickerQueryInput) tmdbPickerQueryInput.value = item.title || '';
-    if (tmdbPickerYearInput) tmdbPickerYearInput.value = item.year || '';
-    if (tmdbManualPosterInput) tmdbManualPosterInput.value = item.poster || '';
-    renderTmdbPickerCandidates(item.matchCandidates || [], item.id);
+    pickerOpenedForEditForm = Boolean(forEditForm);
+    activePickerMovieId = (item && item.id) || '__form_picker__';
+    if (tmdbPickerTitle) tmdbPickerTitle.textContent = `Correspondência: ${(item && item.title) || 'Filme'}`;
+    if (tmdbPickerSubtitle) tmdbPickerSubtitle.textContent = (item && (item.fileName || item.year)) || '';
+    if (tmdbPickerQueryInput) tmdbPickerQueryInput.value = (item && item.title) || '';
+    if (tmdbPickerYearInput) tmdbPickerYearInput.value = (item && item.year) || '';
+    if (tmdbManualPosterInput) tmdbManualPosterInput.value = (item && item.poster) || '';
+    const sceneCands = [];
+    if (forEditForm && item && item.driveFileId) {
+      sceneCands.push({
+        title: `${item.title || 'Cena'} — Quadro Extraído`,
+        year: item.year || '',
+        originalTitle: 'Cena real do arquivo',
+        poster: `/media_cache/${encodeURIComponent(item.driveFileId)}/poster_fallback.jpg`,
+        backdrop: item.backdrop || '',
+        overview: 'Miniatura gerada a partir do arquivo de vídeo.',
+        confidence: 1
+      });
+    }
+    const baseCands = Array.isArray(item && item.matchCandidates) ? item.matchCandidates : [];
+    renderTmdbPickerCandidates([...sceneCands, ...baseCands], activePickerMovieId);
     tmdbPickerModal.classList.remove('hidden');
   }
 
   if (closeTmdbPickerBtn && tmdbPickerModal) {
-    closeTmdbPickerBtn.addEventListener('click', () => tmdbPickerModal.classList.add('hidden'));
+    closeTmdbPickerBtn.addEventListener('click', () => {
+      pickerOpenedForEditForm = false;
+      tmdbPickerModal.classList.add('hidden');
+    });
   }
 
   if (tmdbPickerSearchForm) {
@@ -3075,7 +3236,7 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        tmdbPickerResults.innerHTML = `<p style="font-size:0.78rem; color:#fca5a5;">${escapeHtml(data.error || 'Erro ao pesquisar TMDB.')}</p>`;
+        tmdbPickerResults.innerHTML = `<p style="font-size:0.78rem; color:#fca5a5;">${escapeHtml(translateAdminDriveError(res.status, data))}</p>`;
         return;
       }
       renderTmdbPickerCandidates(data.candidates || [], activePickerMovieId);
@@ -3084,12 +3245,21 @@
 
   if (saveManualPosterBtn) {
     saveManualPosterBtn.addEventListener('click', async () => {
-      if (!activePickerMovieId) return;
       const posterUrl = (tmdbManualPosterInput && tmdbManualPosterInput.value.trim()) || '';
       if (!posterUrl) {
-        alert('Informe uma URL de imagem válida.');
+        setCoverPreviewState(singleMoviePoster.value, 'Informe uma URL de imagem válida.', 'error');
         return;
       }
+      if (pickerOpenedForEditForm) {
+        pickerOpenedForEditForm = false;
+        singleMoviePoster.value = posterUrl;
+        pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
+        setCoverPreviewState(posterUrl, 'URL manual aplicada à pré-visualização. Clique em Salvar para gravar.', 'ok');
+        if (tmdbPickerModal) tmdbPickerModal.classList.add('hidden');
+        return;
+      }
+      if (!activePickerMovieId) return;
       await fetch(`/api/admin/movie-identification/select/${encodeURIComponent(activePickerMovieId)}`, {
         method: 'POST',
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -3220,6 +3390,1261 @@
     });
   }
 
+  const adminDriveStatusBanner = document.getElementById('adminDriveStatusBanner');
+  const adminDriveStatusText = document.getElementById('adminDriveStatusText');
+  const adminDriveRunbookLink = document.getElementById('adminDriveRunbookLink');
+  const refreshDriveStatusBtn = document.getElementById('refreshDriveStatusBtn');
+  const adminTabActiveBtn = document.getElementById('adminTabActiveBtn');
+  const adminTabRemovedBtn = document.getElementById('adminTabRemovedBtn');
+  const adminTabUploadBtn = document.getElementById('adminTabUploadBtn');
+  const adminActiveMoviesPanel = document.getElementById('adminActiveMoviesPanel');
+  const adminRemovedMoviesPanel = document.getElementById('adminRemovedMoviesPanel');
+  const adminUploadPanel = document.getElementById('adminUploadPanel');
+  const removedMoviesCountEl = document.getElementById('removedMoviesCount');
+  const removedMoviesListEl = document.getElementById('removedMoviesList');
+  const mgrSelectAllVisibleCheckbox = document.getElementById('mgrSelectAllVisibleCheckbox');
+  const mgrSearchFilterInput = document.getElementById('mgrSearchFilterInput');
+  const mgrFilterAllBtn = document.getElementById('mgrFilterAllBtn');
+  const mgrFilterAudioIssuesBtn = document.getElementById('mgrFilterAudioIssuesBtn');
+  const mgrAudioIssuesCount = document.getElementById('mgrAudioIssuesCount');
+  const adminBulkActionBar = document.getElementById('adminBulkActionBar');
+  const adminBulkSelectedCount = document.getElementById('adminBulkSelectedCount');
+  const adminBulkDeleteBtn = document.getElementById('adminBulkDeleteBtn');
+  const adminBulkClearBtn = document.getElementById('adminBulkClearBtn');
+  const adminBulkResultsPanel = document.getElementById('adminBulkResultsPanel');
+  const adminDeleteConfirmModal = document.getElementById('adminDeleteConfirmModal');
+  const closeDeleteModalBtn = document.getElementById('closeDeleteModalBtn');
+  const cancelDeleteModalBtn = document.getElementById('cancelDeleteModalBtn');
+  const confirmDeleteModalBtn = document.getElementById('confirmDeleteModalBtn');
+  const deleteModalTargetSummary = document.getElementById('deleteModalTargetSummary');
+  const deleteModeTrashRadio = document.getElementById('deleteModeTrashRadio');
+  const deleteModePermanentRadio = document.getElementById('deleteModePermanentRadio');
+  const deleteModalReadOnlyHint = document.getElementById('deleteModalReadOnlyHint');
+  const deleteModalReasonInput = document.getElementById('deleteModalReasonInput');
+  const permanentDeleteConfirmWrap = document.getElementById('permanentDeleteConfirmWrap');
+  const permanentDeleteExpectedTitle = document.getElementById('permanentDeleteExpectedTitle');
+  const permanentDeleteConfirmInput = document.getElementById('permanentDeleteConfirmInput');
+  const adminUndoToast = document.getElementById('adminUndoToast');
+  const adminUndoToastText = document.getElementById('adminUndoToastText');
+  const adminUndoToastBtn = document.getElementById('adminUndoToastBtn');
+  const openCoverTmdbPickerBtn = document.getElementById('openCoverTmdbPickerBtn');
+  const coverTabUrlPane = document.getElementById('coverTabUrlPane');
+  const coverTabUploadPane = document.getElementById('coverTabUploadPane');
+  const uploadReplaceContextBanner = document.getElementById('uploadReplaceContextBanner');
+  const uploadReplaceContextText = document.getElementById('uploadReplaceContextText');
+  const cancelReplaceModeBtn = document.getElementById('cancelReplaceModeBtn');
+  const adminResumableUploadForm = document.getElementById('adminResumableUploadForm');
+  const uploadReplaceMovieIdInput = document.getElementById('uploadReplaceMovieIdInput');
+  const uploadVideoTitleInput = document.getElementById('uploadVideoTitleInput');
+  const uploadVideoYearInput = document.getElementById('uploadVideoYearInput');
+  const uploadVideoCategorySelect = document.getElementById('uploadVideoCategorySelect');
+  const uploadVideoFileInput = document.getElementById('uploadVideoFileInput');
+  const startResumableUploadBtn = document.getElementById('startResumableUploadBtn');
+  const pauseUploadBtn = document.getElementById('pauseUploadBtn');
+  const resumeUploadBtn = document.getElementById('resumeUploadBtn');
+  const retryUploadBtn = document.getElementById('retryUploadBtn');
+  const cancelResumableUploadBtn = document.getElementById('cancelResumableUploadBtn');
+  const uploadProgressBox = document.getElementById('uploadProgressBox');
+  const uploadProgressBarFill = document.getElementById('uploadProgressBarFill');
+  const uploadProgressLabel = document.getElementById('uploadProgressLabel');
+  const uploadStatusMessage = document.getElementById('uploadStatusMessage');
+
+  let adminDriveState = { writable: false, canDeletePermanently: false, mode: 'read_only', checked: false };
+  const selectedManagerMovieIds = new Set();
+  let mgrOnlyAudioIssues = false;
+  let mgrSearchQuery = '';
+  let pendingDeleteTargets = [];
+  let undoToastTimer = null;
+  let lastDeletedTombstoneIds = [];
+  const bulkResultsRecords = new Map();
+  let activeUploadSession = null;
+  let uploadRequestInFlight = false;
+
+  function sanitizeClientErrorText(raw) {
+    return String(raw || '')
+      .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, '[credencial omitida]')
+      .replace(/([?&](?:key|api_key|token|access_token)=)[^&\s]+/gi, '$1[omitido]')
+      .replace(/[A-Za-z0-9_-]{38,}/g, '[id]')
+      .trim();
+  }
+
+  function translateAdminDriveError(status, data) {
+    const code = String((data && (data.code || data.reason)) || '').toLowerCase();
+    const rawMsg = sanitizeClientErrorText((data && (data.error || data.message)) || '');
+    if (status === 401 || code === 'unauthorized') {
+      return 'Sessão administrativa expirada ou inválida. Faça login novamente.';
+    }
+    if (code === 'insufficientfilepermissions' || code === 'drive_permission_denied' || status === 403) {
+      return 'Sem permissão de escrita na pasta do Google Drive. Compartilhe a pasta com a conta de serviço como Editor.';
+    }
+    if (code === 'missing_drive_credentials' || code === 'service_account_missing' || code === 'read_only') {
+      return 'Credencial de escrita do Google Drive não configurada (modo somente leitura).';
+    }
+    if (code === 'folder_not_found' || code === 'wrong_folder' || code === 'notfound' || status === 404) {
+      return rawMsg || 'Pasta ou arquivo não encontrado no Google Drive. Verifique a pasta configurada.';
+    }
+    if (code === 'catalog_conflict' || status === 409) {
+      return rawMsg || 'O catálogo mudou durante a operação. Tente de novo.';
+    }
+    if (status === 429 || code === 'rate_limited') {
+      return 'Muitas solicitações seguidas ao Google Drive. Aguarde alguns segundos e tente de novo.';
+    }
+    if (status === 501 || code === 'not_implemented') {
+      return 'Recurso ainda não habilitado no servidor.';
+    }
+    if (!status || status >= 500 || code === 'temporary_failure') {
+      return rawMsg || 'Falha temporária de comunicação com o servidor ou Google Drive. Tente de novo.';
+    }
+    return rawMsg || 'Não foi possível concluir a operação.';
+  }
+
+  async function loadAdminDriveStatus() {
+    if (!adminDriveStatusBanner || !isAdminUser()) return;
+    adminDriveStatusBanner.classList.remove('writable', 'readonly', 'error');
+    adminDriveStatusBanner.classList.add('readonly');
+    if (adminDriveStatusText) adminDriveStatusText.textContent = 'Verificando permissão do Google Drive...';
+    try {
+      const res = await fetch('/api/admin/drive/status', {
+        headers: getAdminAuthHeaders(),
+        cache: 'no-store'
+      });
+      const data = await res.json().catch(() => ({}));
+      if (adminDriveRunbookLink && data && typeof data.docsUrl === 'string' && /^https:\/\//i.test(data.docsUrl.trim())) {
+        adminDriveRunbookLink.href = data.docsUrl.trim();
+      }
+      if (res.status === 404 || res.status === 501) {
+        adminDriveApiV2Available = false;
+        adminDriveState = { writable: false, mode: 'read_only', checked: true };
+        adminDriveStatusBanner.classList.remove('writable', 'error');
+        adminDriveStatusBanner.classList.add('readonly');
+        adminDriveStatusText.textContent = 'Somente leitura ⚠️: configurar conta de serviço (veja docs/ADMIN_DRIVE.md)';
+        return;
+      }
+      adminDriveApiV2Available = res.ok;
+      if (!res.ok || data.status === 'error') {
+        adminDriveState = { writable: false, mode: 'error', checked: true };
+        adminDriveStatusBanner.classList.remove('writable', 'readonly');
+        adminDriveStatusBanner.classList.add('error');
+        adminDriveStatusText.textContent = `⚠ Estado do Drive: ${translateAdminDriveError(res.status, data)}`;
+        return;
+      }
+      const isWritable = Boolean(
+        data.write === true || data.writable === true || data.writeEnabled === true || data.mode === 'read_write'
+      );
+      adminDriveState = {
+        writable: isWritable,
+        canDeletePermanently: isWritable && data.canDeletePermanently === true,
+        mode: isWritable ? 'read_write' : 'read_only',
+        checked: true
+      };
+      adminDriveStatusBanner.classList.remove('writable', 'readonly', 'error');
+      if (isWritable) {
+        adminDriveStatusBanner.classList.add('writable');
+        adminDriveStatusText.textContent = 'Drive: escrita liberada ✅';
+      } else {
+        adminDriveStatusBanner.classList.add('readonly');
+        adminDriveStatusText.textContent = 'Somente leitura ⚠️: configurar conta de serviço (veja docs/ADMIN_DRIVE.md)';
+      }
+    } catch (_) {
+      adminDriveState = { writable: false, mode: 'error', checked: true };
+      adminDriveStatusBanner.classList.remove('writable', 'readonly');
+      adminDriveStatusBanner.classList.add('error');
+      adminDriveStatusText.textContent = '⚠ Estado do Drive: Não foi possível falar com o servidor.';
+    } finally {
+      if (pendingDeleteTargets.length) updateDeleteModalButtonState();
+    }
+  }
+
+  if (refreshDriveStatusBtn) {
+    refreshDriveStatusBtn.addEventListener('click', () => loadAdminDriveStatus());
+  }
+
+  async function loadAdminRemovedMovies() {
+    if (!isAdminUser()) return;
+    try {
+      let res = await fetch('/api/drive/removed', { headers: getAdminAuthHeaders(), cache: 'no-store' });
+      if (res.status === 404) {
+        res = await fetch('/api/admin/drive/removed', { headers: getAdminAuthHeaders(), cache: 'no-store' });
+      }
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const list = Array.isArray(data) ? data : data.removedMovies || data.items || [];
+        mergeServerTombstones(list, { authoritative: true });
+      }
+    } catch (_) {}
+    renderRemovedMoviesTab();
+  }
+
+  function switchAdminCatalogTab(tabName) {
+    const isAct = tabName === 'active';
+    const isRem = tabName === 'removed';
+    const isUpl = tabName === 'upload';
+    if (adminTabActiveBtn) {
+      adminTabActiveBtn.classList.toggle('active', isAct);
+      adminTabActiveBtn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    }
+    if (adminTabRemovedBtn) {
+      adminTabRemovedBtn.classList.toggle('active', isRem);
+      adminTabRemovedBtn.setAttribute('aria-selected', isRem ? 'true' : 'false');
+    }
+    if (adminTabUploadBtn) {
+      adminTabUploadBtn.classList.toggle('active', isUpl);
+      adminTabUploadBtn.setAttribute('aria-selected', isUpl ? 'true' : 'false');
+    }
+    if (adminActiveMoviesPanel) adminActiveMoviesPanel.classList.toggle('hidden', !isAct);
+    if (adminRemovedMoviesPanel) adminRemovedMoviesPanel.classList.toggle('hidden', !isRem);
+    if (adminUploadPanel) adminUploadPanel.classList.toggle('hidden', !isUpl);
+    if (isRem) renderRemovedMoviesTab();
+  }
+
+  if (adminTabActiveBtn) adminTabActiveBtn.addEventListener('click', () => switchAdminCatalogTab('active'));
+  if (adminTabRemovedBtn) adminTabRemovedBtn.addEventListener('click', () => switchAdminCatalogTab('removed'));
+  if (adminTabUploadBtn) adminTabUploadBtn.addEventListener('click', () => switchAdminCatalogTab('upload'));
+
+  document.querySelectorAll('.admin-cover-tab').forEach((tabBtn) => {
+    tabBtn.addEventListener('click', () => {
+      const mode = tabBtn.dataset.coverTab;
+      if (mode === 'tmdb') {
+        const editingId = singleMovieIdInput ? singleMovieIdInput.value.trim() : '';
+        const existing = allDriveMovies.find((m) => m.id === editingId) || {
+          id: editingId || '__new__',
+          title: singleMovieTitle.value.trim(),
+          year: singleMovieYear.value.trim(),
+          poster: singleMoviePoster.value.trim(),
+          driveFileId: extractDriveFileId(singleMovieUrl.value.trim())
+        };
+        openTmdbPickerModal(existing, { forEditForm: true });
+        return;
+      }
+      document.querySelectorAll('.admin-cover-tab').forEach((b) => {
+        if (b.dataset.coverTab !== 'tmdb') b.classList.toggle('active', b === tabBtn);
+      });
+      if (coverTabUrlPane) coverTabUrlPane.classList.toggle('hidden', mode !== 'url');
+      if (coverTabUploadPane) coverTabUploadPane.classList.toggle('hidden', mode !== 'upload');
+    });
+  });
+
+  if (singleMoviePoster) {
+    singleMoviePoster.addEventListener('input', () => {
+      const val = singleMoviePoster.value.trim();
+      pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
+      if (!val) {
+        setCoverPreviewState('/assets/poster-placeholder.svg', 'Capa será preenchida automaticamente se deixada vazia.');
+        return;
+      }
+      if (!/^(https?:\/\/|\/|data:image\/)/i.test(val)) {
+        setCoverPreviewState('/assets/poster-placeholder.svg', 'URL inválida. Use https://... ou caminho /assets/...', 'error');
+        return;
+      }
+      setCoverPreviewState(val, 'Pré-visualização da URL pronta para salvar.', 'ok');
+    });
+  }
+
+  if (coverFileUploadInput) {
+    coverFileUploadInput.addEventListener('change', () => {
+      const file = coverFileUploadInput.files && coverFileUploadInput.files[0];
+      if (!file) return;
+      const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+      if (!allowedTypes.includes(file.type)) {
+        coverFileUploadInput.value = '';
+        pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
+        setCoverPreviewState('/assets/poster-placeholder.svg', 'Formato inválido. Envie JPG, PNG ou WebP.', 'error');
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        coverFileUploadInput.value = '';
+        pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
+        setCoverPreviewState('/assets/poster-placeholder.svg', 'Imagem acima do limite de 5 MB. Escolha um arquivo menor.', 'error');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const rawDataUrl = String(reader.result || '');
+        const img = new Image();
+        img.onload = () => {
+          const maxW = 500;
+          const maxH = 750;
+          let w = img.naturalWidth || maxW;
+          let h = img.naturalHeight || maxH;
+          if (w > maxW || h > maxH) {
+            const ratio = Math.min(maxW / w, maxH / h);
+            w = Math.max(1, Math.round(w * ratio));
+            h = Math.max(1, Math.round(h * ratio));
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+          canvas.toBlob(
+            (blob) => {
+              pendingUploadedCoverBlob = blob || null;
+            },
+            'image/jpeg',
+            0.86
+          );
+          pendingUploadedCoverDataUrl = canvas.toDataURL('image/jpeg', 0.86);
+          singleMoviePoster.value = pendingUploadedCoverDataUrl;
+          setCoverPreviewState(pendingUploadedCoverDataUrl, `Imagem validada (${Math.round(file.size / 1024)} KB) pronta para salvar.`, 'ok');
+        };
+        img.onerror = () => {
+          pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
+          setCoverPreviewState('/assets/poster-placeholder.svg', 'Não foi possível ler a imagem enviada.', 'error');
+        };
+        img.src = rawDataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function computeMovieAudioIssueBadges(movie) {
+    const badges = [];
+    const tracks = Array.isArray(movie && movie.audioTracks) ? movie.audioTracks : [];
+    const codecs = Array.isArray(movie && movie.audioCodecs) ? movie.audioCodecs.map((c) => String(c).toLowerCase()) : [];
+    const healthRec = adminHealthByMovieId.get(movie.id) || (movie.driveFileId ? adminHealthByMovieId.get(`drive_${movie.driveFileId}`) : null);
+    const hItem = healthRec && healthRec.health;
+    const aItem = healthRec && healthRec.audit;
+
+    const allUnsupportedByTracks = tracks.length > 0 && tracks.every((t) => t.browserSupported === false);
+    const hasCompatibleVersion = hItem?.compatibleVersionAvailable === true ||
+      movie.compatibleVersionAvailable === true ||
+      Boolean(movie.compatMp4Url || movie.sidecarAudioHlsUrl || movie.sidecarAudioUrl) ||
+      Boolean(movie.recommendedCustomPlayerUrl?.includes('/media_cache/'));
+    const incompatibleCodecOnly =
+      codecs.length > 0 &&
+      codecs.every((c) => /ac-?3|eac-?3|ec-3|dts|truehd|mlp/.test(c));
+    const healthSaysIncompatible = hItem?.compatibleVersionAvailable === false;
+    if (!hasCompatibleVersion && (allUnsupportedByTracks || incompatibleCodecOnly ||
+        (movie.requiresAudioFallbackOrRemux && healthSaysIncompatible))) {
+      badges.push({ code: 'no_compat_audio', label: 'Sem áudio compatível', cls: 'danger' });
+    }
+
+    if (tracks.length > 0) {
+      const langs = tracks.map((t) => String(t.language || '').trim().toLowerCase());
+      const hasPt = langs.some((l) => l === 'pt' || l === 'por' || l.startsWith('pt-'));
+      const hasEn = langs.some((l) => l === 'en' || l === 'eng' || l.startsWith('en-'));
+      const allUnknown = langs.every((l) => !l || l === 'und' || l === 'unknown' || l === 'unk');
+      if (hasEn && !hasPt) {
+        badges.push({ code: 'english_only', label: 'Áudio em inglês', cls: 'warn' });
+      }
+      if (allUnknown) {
+        badges.push({ code: 'lang_unknown', label: 'Idioma não identificado', cls: 'warn' });
+      }
+    } else if (movie.originalLanguage && String(movie.originalLanguage).toLowerCase() === 'en' && movie.audioLanguageStatus === 'english_only') {
+      badges.push({ code: 'english_only', label: 'Áudio em inglês', cls: 'warn' });
+    }
+
+    const compatMode = (hItem && hItem.compatibleMode) || '';
+    const hasTruncatedAudio =
+      Boolean(aItem && aItem.seekAudioFailure) ||
+      compatMode.includes('truncated') ||
+      Boolean(aItem && String(aItem.durationStatus || '').toLowerCase().includes('diverg')) ||
+      Boolean(movie.possibleTruncatedAudio);
+    if (hasTruncatedAudio) {
+      badges.push({ code: 'truncated_audio', label: 'Possível áudio cortado', cls: 'danger' });
+    }
+    return badges;
+  }
+
+  function getFilteredManagerMovies(movies) {
+    const q = mgrSearchQuery.trim().toLowerCase();
+    return movies.filter((m) => {
+      if (q && !String(m.title || '').toLowerCase().includes(q) && !String(m.year || '').toLowerCase().includes(q)) {
+        return false;
+      }
+      if (mgrOnlyAudioIssues) {
+        return computeMovieAudioIssueBadges(m).length > 0;
+      }
+      return true;
+    });
+  }
+
+  function updateBulkActionBarUi() {
+    for (const selId of Array.from(selectedManagerMovieIds)) {
+      if (!allDriveMovies.some((m) => m.id === selId)) {
+        selectedManagerMovieIds.delete(selId);
+      }
+    }
+    const count = selectedManagerMovieIds.size;
+    if (adminBulkActionBar) {
+      adminBulkActionBar.classList.toggle('hidden', count === 0);
+    }
+    if (adminBulkSelectedCount) {
+      adminBulkSelectedCount.textContent = count === 1 ? '1 selecionado' : `${count} selecionados`;
+    }
+    if (mgrSelectAllVisibleCheckbox) {
+      const visible = getFilteredManagerMovies(allDriveMovies);
+      mgrSelectAllVisibleCheckbox.checked = visible.length > 0 && visible.every((m) => selectedManagerMovieIds.has(m.id));
+    }
+  }
+
+  function removeMovieCardsFromCatalogDomInPlace(movieId) {
+    document.querySelectorAll(`.stream-card[data-id="${CSS.escape(movieId)}"]`).forEach((el) => {
+      el.remove();
+    });
+  }
+
+  function updateMovieCardInCatalogDomInPlace(movie) {
+    document.querySelectorAll(`.stream-card[data-id="${CSS.escape(movie.id)}"]`).forEach((card) => {
+      const titleEl = card.querySelector('.stream-card-title');
+      if (titleEl) titleEl.textContent = movie.title;
+      const hoverTitle = card.querySelector('.card-hover-title');
+      if (hoverTitle) hoverTitle.textContent = movie.title;
+      const yearEl = card.querySelector('.stream-card-year');
+      if (yearEl) yearEl.textContent = `${movie.year || 'HD'} • ${movie.category || 'Filme'}`;
+      const img = card.querySelector('img.poster-img');
+      if (img && movie.poster) {
+        img.removeAttribute('srcset');
+        img.src = movie.poster;
+      }
+    });
+  }
+
+  function formatDriveStateHumanLabel(driveState) {
+    const st = String(driveState || '').toLowerCase();
+    if (st === 'trashed' || st === 'trash') return '✔ Enviado para a lixeira';
+    if (st === 'moved_to_removed_folder' || st === 'moved_to_removed' || st === 'moved') return '↪ Movido para _Removidos';
+    if (st === 'queued' || st === 'pending') return '⏳ Na fila para tentar de novo no Drive';
+    if (st === 'deleted_permanently' || st === 'permanent') return '🗑️ Excluído definitivamente do Drive';
+    return '📋 Removido apenas do catálogo (Drive somente leitura)';
+  }
+
+  function renderBulkResultsPanel() {
+    if (!adminBulkResultsPanel) return;
+    if (bulkResultsRecords.size === 0) {
+      adminBulkResultsPanel.classList.add('hidden');
+      adminBulkResultsPanel.innerHTML = '';
+      return;
+    }
+    adminBulkResultsPanel.classList.remove('hidden');
+    adminBulkResultsPanel.innerHTML = Array.from(bulkResultsRecords.values())
+      .map((rec) => {
+        const retryBtnHtml =
+          rec.state === 'failed'
+            ? `<button type="button" class="btn-secondary btn-xs retry-bulk-item-btn" data-movie-id="${escapeHtml(rec.id)}">Tentar de novo</button>`
+            : '';
+        return `
+          <div class="admin-bulk-result-item" data-result-movie-id="${escapeHtml(rec.id)}">
+            <span><strong>${escapeHtml(rec.title)}:</strong> ${escapeHtml(rec.label)}</span>
+            ${retryBtnHtml}
+          </div>
+        `;
+      })
+      .join('');
+
+    adminBulkResultsPanel.querySelectorAll('.retry-bulk-item-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mid = btn.dataset.movieId;
+        const rec = bulkResultsRecords.get(mid);
+        if (!rec || !rec.movieSnapshot) return;
+        bulkResultsRecords.set(mid, { ...rec, state: 'retrying', label: '⏳ Tentando de novo' });
+        renderBulkResultsPanel();
+        executeMoviesDeletion([rec.movieSnapshot], {
+          mode: rec.mode || 'trash',
+          reason: rec.reason || '',
+          confirmTitle: rec.confirmTitle || '',
+          isRetry: true
+        });
+      });
+    });
+  }
+
+  function showUndoDeleteToast(tombstoneIds, labelText) {
+    lastDeletedTombstoneIds = Array.isArray(tombstoneIds) ? tombstoneIds.filter(Boolean) : [tombstoneIds].filter(Boolean);
+    if (!adminUndoToast || lastDeletedTombstoneIds.length === 0) return;
+    if (undoToastTimer) clearTimeout(undoToastTimer);
+    if (adminUndoToastText) adminUndoToastText.textContent = labelText || 'Filme excluído.';
+    adminUndoToast.classList.remove('hidden');
+    undoToastTimer = setTimeout(() => {
+      adminUndoToast.classList.add('hidden');
+      lastDeletedTombstoneIds = [];
+    }, 10000);
+  }
+
+  async function restoreTombstoneMovie(tombstoneId) {
+    if (!isAdminUser() || !tombstoneId) return;
+    const tomb = removedTombstones.find((t) => t.id === tombstoneId);
+    if (!tomb) return;
+
+    let restoredMovie = null;
+    try {
+      const res = await fetch(`/api/drive/movies/${encodeURIComponent(tombstoneId)}/restore`, {
+        method: 'POST',
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ id: tombstoneId, driveFileId: tomb.driveFileId })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(translateAdminDriveError(res.status, data));
+        return;
+      }
+      if (res.status === 202 || data.drive?.status === 'queued') {
+        alert('Restauração aguardando o Google Drive. O filme reaparecerá após a confirmação.');
+        return;
+      }
+      if (!data.movie?.id) {
+        alert('O servidor não confirmou a restauração do filme.');
+        return;
+      }
+      restoredMovie = data.movie;
+    } catch (_) {
+      alert('Não foi possível falar com o servidor para restaurar o filme.');
+      return;
+    }
+
+    removedTombstones = removedTombstones.filter((t) => t.id !== tombstoneId);
+    persistStoredTombstones(removedTombstones);
+    lastDeletedTombstoneIds = lastDeletedTombstoneIds.filter((id) => id !== tombstoneId);
+    if (adminUndoToast && lastDeletedTombstoneIds.length === 0) {
+      adminUndoToast.classList.add('hidden');
+    }
+
+    if (!allDriveMovies.some((m) => m.id === restoredMovie.id)) {
+      allDriveMovies.unshift(restoredMovie);
+    }
+    saveLocalMoviesBackup(allDriveMovies);
+    renderCatalogFromMoviesList(allDriveMovies, currentCategory, '');
+    renderManagerMoviesList(allDriveMovies);
+    renderRemovedMoviesTab();
+  }
+
+  if (adminUndoToastBtn) {
+    adminUndoToastBtn.addEventListener('click', async () => {
+      const batch = lastDeletedTombstoneIds.slice();
+      lastDeletedTombstoneIds = [];
+      if (adminUndoToast) adminUndoToast.classList.add('hidden');
+      for (const tid of batch) {
+        await restoreTombstoneMovie(tid);
+      }
+    });
+  }
+
+  function renderRemovedMoviesTab() {
+    if (removedMoviesCountEl) removedMoviesCountEl.textContent = String(removedTombstones.length);
+    if (!removedMoviesListEl) return;
+    if (removedTombstones.length === 0) {
+      removedMoviesListEl.innerHTML =
+        '<p style="font-size:0.8rem; color:var(--text-muted);">Nenhum filme removido registrado.</p>';
+      return;
+    }
+    removedMoviesListEl.innerHTML = removedTombstones
+      .map((t) => {
+        const dt = t.removedAt ? new Date(t.removedAt).toLocaleString('pt-BR') : '-';
+        const isPerm = String(t.driveState || '').includes('permanent');
+        return `
+          <div class="addon-row-item" data-tombstone-id="${escapeHtml(t.id)}">
+            <div style="min-width:0;">
+              <strong style="color:#fff;">${escapeHtml(t.title)} ${t.year ? `(${escapeHtml(t.year)})` : ''}</strong>
+              <div style="font-size:0.71rem; color:var(--text-muted);">Data: ${escapeHtml(dt)} • Motivo: ${escapeHtml(t.reason || 'Exclusão administrativa')}</div>
+              <div style="font-size:0.71rem; color:#cbd5e1; margin-top:2px;">Estado no Drive: ${escapeHtml(formatDriveStateHumanLabel(t.driveState))}</div>
+            </div>
+            <div style="flex-shrink:0;">
+              ${
+                isPerm
+                  ? '<span class="admin-badge danger">Definitivo</span>'
+                  : `<button type="button" class="btn-gold btn-xs restore-tombstone-btn" data-id="${escapeHtml(t.id)}">↩ Restaurar</button>`
+              }
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    removedMoviesListEl.querySelectorAll('.restore-tombstone-btn').forEach((btn) => {
+      btn.addEventListener('click', () => restoreTombstoneMovie(btn.dataset.id));
+    });
+  }
+
+  function syncHeroBannerWithActiveCatalog(preferredId) {
+    if (!heroBanner) return;
+    const preferred = preferredId && allDriveMovies.find((movie) => movie.id === preferredId);
+    if (!preferred && currentHeroMovie && allDriveMovies.some((m) => m.id === currentHeroMovie.id)) {
+      return;
+    }
+    const nextHero = preferred || allDriveMovies.find((m) => m.featured && m.backdrop) || allDriveMovies[0] || null;
+    currentHeroMovie = nextHero;
+    if (!nextHero) {
+      heroBanner.classList.add('hidden');
+      return;
+    }
+    heroBanner.classList.remove('hidden');
+    const bgUrl = nextHero.backdrop || nextHero.poster || '/assets/poster-placeholder.svg';
+    heroBanner.style.backgroundImage = `url('${bgUrl}')`;
+    const hasValidHeroRating = nextHero.rating && !Number.isNaN(Number(nextHero.rating)) && Number(nextHero.rating) > 0;
+    if (heroRating) {
+      heroRating.textContent = hasValidHeroRating ? `⭐ ${nextHero.rating}` : '';
+      heroRating.classList.toggle('hidden', !hasValidHeroRating);
+    }
+    if (heroYear) heroYear.textContent = nextHero.year || 'HD';
+    if (heroTitle) heroTitle.textContent = nextHero.title;
+    if (heroOverview) heroOverview.textContent = nextHero.overview || '';
+  }
+
+  function updateDeleteModalButtonState() {
+    if (!confirmDeleteModalBtn) return;
+    const canPermDelete = adminDriveState.canDeletePermanently === true && pendingDeleteTargets.length === 1;
+    if (deleteModePermanentRadio) {
+      deleteModePermanentRadio.disabled = !canPermDelete;
+      if (!canPermDelete && deleteModePermanentRadio.checked) {
+        deleteModePermanentRadio.checked = false;
+        if (deleteModeTrashRadio) deleteModeTrashRadio.checked = true;
+      }
+    }
+    const isPerm = Boolean(canPermDelete && deleteModePermanentRadio && deleteModePermanentRadio.checked);
+    if (permanentDeleteConfirmWrap) permanentDeleteConfirmWrap.classList.toggle('hidden', !isPerm);
+    if (deleteModalReadOnlyHint) {
+      deleteModalReadOnlyHint.classList.toggle('hidden', adminDriveState.writable);
+    }
+    const batchHint = document.getElementById('permanentDeleteBatchHint');
+    if (batchHint) batchHint.classList.toggle('hidden', pendingDeleteTargets.length <= 1);
+    if (isPerm) {
+      const expected = permanentDeleteExpectedTitle ? permanentDeleteExpectedTitle.textContent.trim() : '';
+      const typed = permanentDeleteConfirmInput ? permanentDeleteConfirmInput.value.trim() : '';
+      confirmDeleteModalBtn.textContent = '🗑️ Excluir definitivamente do Drive';
+      confirmDeleteModalBtn.className = 'btn-danger-solid btn-sm';
+      confirmDeleteModalBtn.disabled = !expected || typed !== expected;
+    } else {
+      confirmDeleteModalBtn.textContent = !adminDriveState.writable
+        ? 'Remover do catálogo'
+        : pendingDeleteTargets.length > 1
+          ? `🗑️ Mover ${pendingDeleteTargets.length} para a lixeira`
+          : '🗑️ Mover para a lixeira';
+      confirmDeleteModalBtn.className = 'btn-gold btn-sm';
+      confirmDeleteModalBtn.disabled = false;
+    }
+  }
+
+  function openAdminDeleteModal(moviesArr) {
+    if (!isAdminUser() || !Array.isArray(moviesArr) || moviesArr.length === 0) return;
+    pendingDeleteTargets = moviesArr.slice();
+    const firstTitle = String(moviesArr[0].title || '').trim();
+    if (deleteModalTargetSummary) {
+      deleteModalTargetSummary.textContent =
+        moviesArr.length === 1
+          ? `Filme selecionado: "${firstTitle}"`
+          : `${moviesArr.length} filmes selecionados (incluindo "${firstTitle}")`;
+    }
+    if (deleteModeTrashRadio) deleteModeTrashRadio.checked = true;
+    if (deleteModePermanentRadio) deleteModePermanentRadio.checked = false;
+    if (deleteModalReasonInput) deleteModalReasonInput.value = '';
+    if (permanentDeleteExpectedTitle) permanentDeleteExpectedTitle.textContent = firstTitle;
+    if (permanentDeleteConfirmInput) permanentDeleteConfirmInput.value = '';
+    updateDeleteModalButtonState();
+    if (adminDeleteConfirmModal) adminDeleteConfirmModal.classList.remove('hidden');
+  }
+
+  function closeAdminDeleteModal() {
+    pendingDeleteTargets = [];
+    if (adminDeleteConfirmModal) adminDeleteConfirmModal.classList.add('hidden');
+  }
+
+  if (closeDeleteModalBtn) closeDeleteModalBtn.addEventListener('click', closeAdminDeleteModal);
+  if (cancelDeleteModalBtn) cancelDeleteModalBtn.addEventListener('click', closeAdminDeleteModal);
+  if (deleteModeTrashRadio) deleteModeTrashRadio.addEventListener('change', updateDeleteModalButtonState);
+  if (deleteModePermanentRadio) deleteModePermanentRadio.addEventListener('change', updateDeleteModalButtonState);
+  if (permanentDeleteConfirmInput) permanentDeleteConfirmInput.addEventListener('input', updateDeleteModalButtonState);
+
+  async function deleteSingleItemRequest(movie, { mode, reason, confirmTitle }) {
+    const isPerm = mode === 'permanent';
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const res = await fetch(`/api/drive/movies/${encodeURIComponent(movie.id)}`, {
+        method: 'DELETE',
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          mode,
+          permanent: isPerm,
+          confirm: isPerm ? confirmTitle : undefined,
+          reason,
+          confirmTitle
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409 && attempt < 2) {
+        await new Promise((r) => setTimeout(r, 60 * (attempt + 1)));
+        continue;
+      }
+      return { status: res.status, ok: res.ok, data };
+    }
+    return { status: 409, ok: false, data: { code: 'catalog_conflict' } };
+  }
+
+  async function executeMoviesDeletion(moviesToDelete, { mode = 'trash', reason = '', confirmTitle = '', isRetry = false } = {}) {
+    if (!isAdminUser() || !Array.isArray(moviesToDelete) || moviesToDelete.length === 0) return;
+    if (mode === 'permanent' && (adminDriveState.canDeletePermanently !== true || moviesToDelete.length !== 1 ||
+        !confirmTitle || confirmTitle !== String(moviesToDelete[0].title || '').trim())) return;
+    if (!isRetry) bulkResultsRecords.clear();
+
+    const originalPositions = new Map(allDriveMovies.map((movie, index) => [movie.id, index]));
+    const originalHeroId = currentHeroMovie?.id;
+    const removedDomPlacements = new Map();
+    const catalogNodes = Array.from(document.querySelectorAll('.stream-card[data-id]'));
+    for (const mv of moviesToDelete) {
+      selectedManagerMovieIds.delete(mv.id);
+      allDriveMovies = allDriveMovies.filter((x) => x.id !== mv.id);
+      const existingNodes = catalogNodes.filter((node) => node.dataset.id === mv.id)
+        .map((node) => ({ node, parent: node.parentNode, following: catalogNodes.slice(catalogNodes.indexOf(node) + 1) }));
+      removedDomPlacements.set(mv.id, existingNodes);
+      removeMovieCardsFromCatalogDomInPlace(mv.id);
+      if (managerMoviesList) {
+        const rowEl = managerMoviesList.querySelector(`.addon-row-item[data-movie-id="${CSS.escape(mv.id)}"]`);
+        if (rowEl) rowEl.remove();
+      }
+      bulkResultsRecords.set(mv.id, {
+        id: mv.id,
+        title: mv.title,
+        state: 'pending',
+        label: isRetry ? '⏳ Tentando de novo' : '⏳ Processando...',
+        movieSnapshot: mv,
+        mode,
+        reason,
+        confirmTitle
+      });
+    }
+    if (managerMoviesCount) managerMoviesCount.textContent = String(allDriveMovies.length);
+    syncHeroBannerWithActiveCatalog();
+    saveLocalMoviesBackup(allDriveMovies);
+    updateBulkActionBarUi();
+    renderBulkResultsPanel();
+
+    let perItemOutcomes = null;
+    if (moviesToDelete.length > 1) {
+      try {
+        const bulkRes = await fetch('/api/drive/movies/bulk-delete', {
+          method: 'POST',
+          headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            ids: moviesToDelete.map((m) => m.id),
+            mode: 'trash',
+            permanent: false,
+            reason
+          })
+        });
+        if (bulkRes.ok) {
+          const bulkData = await bulkRes.json().catch(() => ({}));
+          if (Array.isArray(bulkData.results)) {
+            perItemOutcomes = new Map();
+            for (const r of bulkData.results) {
+              perItemOutcomes.set(r.id || r.removedId, {
+                ok: Boolean(r.success !== false && !r.error),
+                status: r.status || (r.error ? 502 : 200),
+                data: r
+              });
+            }
+          }
+        } else if (bulkRes.status !== 404 && bulkRes.status !== 405) {
+          const errData = await bulkRes.json().catch(() => ({}));
+          perItemOutcomes = new Map();
+          for (const mv of moviesToDelete) {
+            perItemOutcomes.set(mv.id, { ok: false, status: bulkRes.status, data: errData });
+          }
+        }
+      } catch (_) {}
+    }
+
+    const reversibleTombstoneIds = [];
+    let successCount = 0;
+
+    for (const mv of moviesToDelete) {
+      let outcome = perItemOutcomes ? perItemOutcomes.get(mv.id) : null;
+      if (!outcome) {
+        try {
+          outcome = await deleteSingleItemRequest(mv, { mode, reason, confirmTitle });
+          if (!outcome.ok && outcome.status >= 500 && !isRetry) {
+            bulkResultsRecords.set(mv.id, {
+              ...bulkResultsRecords.get(mv.id),
+              state: 'retrying',
+              label: '⏳ Tentando de novo'
+            });
+            renderBulkResultsPanel();
+            outcome = await deleteSingleItemRequest(mv, { mode, reason, confirmTitle });
+          }
+        } catch (_) {
+          outcome = { ok: false, status: 0, data: {} };
+        }
+      }
+
+      if (outcome && (outcome.ok || (outcome.data?.success === true && outcome.data.removedId))) {
+        successCount += 1;
+        const rawSrvAction =
+          (outcome.data && outcome.data.drive && outcome.data.drive.status) ||
+          (outcome.data && (outcome.data.driveAction || outcome.data.driveState)) ||
+          'catalog_only';
+        const srvAction = rawSrvAction === 'skipped_no_credentials' ? 'catalog_only' : rawSrvAction;
+        let resultLabel = '✔ Enviado para a lixeira';
+        if (srvAction === 'moved_to_removed_folder' || srvAction === 'moved_to_removed' || srvAction === 'moved') {
+          resultLabel = '↪ Movido para _Removidos';
+        } else if (srvAction === 'queued') {
+          resultLabel = '⏳ Tentando de novo';
+        } else if (srvAction === 'deleted_permanently') {
+          resultLabel = '✔ Excluído definitivamente do Drive';
+        } else if (srvAction === 'failed') {
+          resultLabel = `⚠ Removido do catálogo. Drive: ${translateAdminDriveError(0, { error: outcome.data?.drive?.detail })}`;
+        } else if (srvAction === 'catalog_only') {
+          resultLabel = '✔ Removido apenas do catálogo';
+        }
+
+        bulkResultsRecords.set(mv.id, {
+          id: mv.id,
+          title: mv.title,
+          state: 'ok',
+          label: resultLabel,
+          movieSnapshot: mv,
+          mode,
+          reason,
+          confirmTitle
+        });
+
+        const tomb = (outcome.data && outcome.data.tombstone) || {
+          id: mv.id,
+          driveFileId: mv.driveFileId || extractDriveFileId(mv.rawUrl || mv.streamUrl || ''),
+          title: mv.title,
+          year: mv.year,
+          category: mv.category,
+          poster: mv.poster,
+          backdrop: mv.backdrop,
+          overview: mv.overview,
+          rawUrl: mv.rawUrl,
+          removedAt: new Date().toISOString(),
+          reason: reason || 'Excluído pelo administrador',
+          driveState: srvAction
+        };
+        mergeServerTombstones([tomb]);
+        if (mode !== 'permanent' && srvAction !== 'deleted_permanently') {
+          reversibleTombstoneIds.push(tomb.id);
+        }
+      } else {
+        const failReason = translateAdminDriveError(outcome ? outcome.status : 0, outcome ? outcome.data : {});
+        const originalIndex = originalPositions.get(mv.id) ?? Infinity;
+        if (!allDriveMovies.some((x) => x.id === mv.id)) {
+          const nextIndex = allDriveMovies.findIndex((movie) => (originalPositions.get(movie.id) ?? Infinity) > originalIndex);
+          allDriveMovies.splice(nextIndex < 0 ? allDriveMovies.length : nextIndex, 0, mv);
+        }
+        const placements = removedDomPlacements.get(mv.id) || [];
+        for (const p of placements) {
+          if (p.parent && p.parent.isConnected) {
+            const refNode = p.following.find((node) => node.parentNode === p.parent) || null;
+            p.parent.insertBefore(p.node, refNode);
+          }
+        }
+        syncHeroBannerWithActiveCatalog(mv.id === originalHeroId ? originalHeroId : undefined);
+        saveLocalMoviesBackup(allDriveMovies);
+        renderManagerMoviesList(allDriveMovies);
+        bulkResultsRecords.set(mv.id, {
+          id: mv.id,
+          title: mv.title,
+          state: 'failed',
+          label: `⚠ Falhou: ${failReason}`,
+          movieSnapshot: mv,
+          mode,
+          reason,
+          confirmTitle
+        });
+      }
+    }
+
+    if (managerMoviesCount) managerMoviesCount.textContent = String(allDriveMovies.length);
+    if (removedMoviesCountEl) removedMoviesCountEl.textContent = String(removedTombstones.length);
+    renderBulkResultsPanel();
+
+    if (successCount > 0) {
+      if (reversibleTombstoneIds.length > 0) {
+        const toastMsg =
+          reversibleTombstoneIds.length === 1
+            ? 'Filme excluído.'
+            : `${reversibleTombstoneIds.length} filmes excluídos.`;
+        showUndoDeleteToast(reversibleTombstoneIds, toastMsg);
+      }
+      if (movieDetailModal && !movieDetailModal.classList.contains('hidden')) {
+        movieDetailModal.classList.add('hidden');
+      }
+    }
+  }
+
+  if (confirmDeleteModalBtn) {
+    confirmDeleteModalBtn.addEventListener('click', () => {
+      if (pendingDeleteTargets.length === 0) return;
+      const mode = deleteModePermanentRadio && deleteModePermanentRadio.checked ? 'permanent' : 'trash';
+      const reason = deleteModalReasonInput ? deleteModalReasonInput.value.trim() : '';
+      const confirmTitle = permanentDeleteConfirmInput ? permanentDeleteConfirmInput.value.trim() : '';
+      const targets = pendingDeleteTargets.slice();
+      closeAdminDeleteModal();
+      executeMoviesDeletion(targets, { mode, reason, confirmTitle });
+    });
+  }
+
+  if (mgrSearchFilterInput) {
+    mgrSearchFilterInput.addEventListener('input', () => {
+      mgrSearchQuery = mgrSearchFilterInput.value || '';
+      renderManagerMoviesList(allDriveMovies);
+    });
+  }
+  if (mgrFilterAllBtn) {
+    mgrFilterAllBtn.addEventListener('click', () => {
+      mgrOnlyAudioIssues = false;
+      mgrFilterAllBtn.classList.add('active');
+      if (mgrFilterAudioIssuesBtn) mgrFilterAudioIssuesBtn.classList.remove('active');
+      renderManagerMoviesList(allDriveMovies);
+    });
+  }
+  if (mgrFilterAudioIssuesBtn) {
+    mgrFilterAudioIssuesBtn.addEventListener('click', () => {
+      mgrOnlyAudioIssues = !mgrOnlyAudioIssues;
+      mgrFilterAudioIssuesBtn.classList.toggle('active', mgrOnlyAudioIssues);
+      if (mgrFilterAllBtn) mgrFilterAllBtn.classList.toggle('active', !mgrOnlyAudioIssues);
+      renderManagerMoviesList(allDriveMovies);
+    });
+  }
+  if (mgrSelectAllVisibleCheckbox) {
+    mgrSelectAllVisibleCheckbox.addEventListener('change', () => {
+      const visible = getFilteredManagerMovies(allDriveMovies);
+      if (mgrSelectAllVisibleCheckbox.checked) {
+        for (const m of visible) selectedManagerMovieIds.add(m.id);
+      } else {
+        for (const m of visible) selectedManagerMovieIds.delete(m.id);
+      }
+      renderManagerMoviesList(allDriveMovies);
+    });
+  }
+  if (adminBulkClearBtn) {
+    adminBulkClearBtn.addEventListener('click', () => {
+      selectedManagerMovieIds.clear();
+      renderManagerMoviesList(allDriveMovies);
+    });
+  }
+  if (adminBulkDeleteBtn) {
+    adminBulkDeleteBtn.addEventListener('click', () => {
+      const selectedMovies = allDriveMovies.filter((m) => selectedManagerMovieIds.has(m.id));
+      if (selectedMovies.length > 0) openAdminDeleteModal(selectedMovies);
+    });
+  }
+
+  function openReplaceMovieUploadTab(movie) {
+    if (!movie) return;
+    switchAdminCatalogTab('upload');
+    if (activeUploadSession || uploadRequestInFlight) return;
+    clearReplaceMovieUploadMode();
+    if (uploadReplaceMovieIdInput) uploadReplaceMovieIdInput.value = movie.id;
+    if (uploadVideoTitleInput) uploadVideoTitleInput.value = movie.title || '';
+    if (uploadVideoYearInput) uploadVideoYearInput.value = movie.year || '';
+    if (uploadVideoCategorySelect && movie.category) {
+      if (!Array.from(uploadVideoCategorySelect.options).some((option) => option.value === movie.category)) {
+        const option = new Option(movie.category, movie.category);
+        option.dataset.replacementCategory = 'true';
+        uploadVideoCategorySelect.add(option);
+      }
+      uploadVideoCategorySelect.value = movie.category;
+    }
+    if (uploadReplaceContextBanner) uploadReplaceContextBanner.classList.remove('hidden');
+    if (uploadReplaceContextText) {
+      uploadReplaceContextText.textContent = `🔄 Substituindo arquivo de "${movie.title}" — título e capa serão preservados e o arquivo antigo irá para a lixeira do Drive.`;
+    }
+    if (startResumableUploadBtn) startResumableUploadBtn.textContent = '🔄 Substituir arquivo';
+  }
+
+  function clearReplaceMovieUploadMode() {
+    if (uploadReplaceMovieIdInput) uploadReplaceMovieIdInput.value = '';
+    uploadVideoCategorySelect?.querySelectorAll('[data-replacement-category]').forEach((option) => option.remove());
+    if (uploadReplaceContextBanner) uploadReplaceContextBanner.classList.add('hidden');
+    if (startResumableUploadBtn) startResumableUploadBtn.textContent = '☁️ Enviar filme';
+  }
+
+  if (cancelReplaceModeBtn) {
+    cancelReplaceModeBtn.addEventListener('click', clearReplaceMovieUploadMode);
+  }
+
+  function updateUploadControls() {
+    const locked = Boolean(activeUploadSession || uploadRequestInFlight);
+    const transferring = uploadRequestInFlight || activeUploadSession?.resuming || activeUploadSession?.transferring;
+    if (startResumableUploadBtn) startResumableUploadBtn.disabled = locked;
+    if (cancelReplaceModeBtn) cancelReplaceModeBtn.disabled = locked;
+    if (resumeUploadBtn) resumeUploadBtn.disabled = Boolean(transferring);
+    if (retryUploadBtn) retryUploadBtn.disabled = Boolean(transferring);
+    if (cancelResumableUploadBtn) {
+      cancelResumableUploadBtn.classList.toggle('hidden', !activeUploadSession || Boolean(transferring));
+    }
+  }
+
+  async function pumpResumableUploadSession(session) {
+    if (activeUploadSession !== session || session.paused || session.transferring) return;
+    session.transferring = true;
+    updateUploadControls();
+    try {
+      await transferResumableUpload(session);
+    } finally {
+      session.transferring = false;
+      updateUploadControls();
+    }
+  }
+
+  async function transferResumableUpload(session) {
+    session.aborted = false;
+    if (pauseUploadBtn) pauseUploadBtn.classList.remove('hidden');
+    if (resumeUploadBtn) resumeUploadBtn.classList.add('hidden');
+    if (retryUploadBtn) retryUploadBtn.classList.add('hidden');
+    if (uploadProgressBox) uploadProgressBox.classList.remove('hidden');
+    if (uploadStatusMessage) uploadStatusMessage.classList.add('hidden');
+
+    const total = session.file.size;
+    const chunkSize = session.chunkSize || 2 * 1024 * 1024;
+
+    while (session.offset < total && !session.paused) {
+      const end = Math.min(total, session.offset + chunkSize);
+      const chunkBlob = session.file.slice(session.offset, end);
+      const controller = new AbortController();
+      session.controller = controller;
+      try {
+        const putRes = await fetch(session.uploadUrl, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': session.file.type || 'video/mp4',
+            'Content-Range': `bytes ${session.offset}-${end - 1}/${total}`
+          },
+          body: chunkBlob,
+          signal: controller.signal
+        });
+        if (putRes.status === 308 || (putRes.status >= 200 && putRes.status < 300)) {
+          const previousOffset = session.offset;
+          await applyResumableUploadResponse(session, putRes);
+          if (session.offset <= previousOffset) throw new Error('O Drive não confirmou o bloco enviado.');
+          const pct = Math.min(100, Math.round((session.offset / total) * 100));
+          if (uploadProgressBarFill) uploadProgressBarFill.style.width = `${pct}%`;
+          if (uploadProgressLabel) {
+            uploadProgressLabel.textContent = `${pct}% (${(session.offset / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB)`;
+          }
+        } else {
+          const errBody = await putRes.json().catch(() => ({}));
+          throw new Error(translateAdminDriveError(putRes.status, errBody));
+        }
+      } catch (err) {
+        if (session.paused || (err && err.name === 'AbortError')) {
+          if (uploadProgressLabel) uploadProgressLabel.textContent += ' • Pausado';
+          return;
+        }
+        if (pauseUploadBtn) pauseUploadBtn.classList.add('hidden');
+        if (retryUploadBtn) retryUploadBtn.classList.remove('hidden');
+        if (uploadStatusMessage) {
+          uploadStatusMessage.classList.remove('hidden');
+          uploadStatusMessage.style.background = 'rgba(239,68,68,0.18)';
+          uploadStatusMessage.style.color = '#fca5a5';
+          uploadStatusMessage.textContent = `⚠ Falhou durante o envio: ${sanitizeClientErrorText(err && err.message) || 'Falha de rede.'}`;
+        }
+        return;
+      }
+    }
+
+    if (session.offset >= total) {
+      if (pauseUploadBtn) pauseUploadBtn.classList.add('hidden');
+      try {
+        const compRes = await fetch('/api/admin/drive/uploads/complete', {
+          method: 'POST',
+          headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            sessionId: session.sessionId,
+            driveFileId: session.uploadedDriveFileId || undefined,
+            title: session.title,
+            year: session.year,
+            category: session.category,
+            replaceMovieId: session.replaceMovieId || undefined,
+            trashOldFile: Boolean(session.replaceMovieId)
+          })
+        });
+        const compData = await compRes.json().catch(() => ({}));
+        if (!compRes.ok) {
+          throw new Error(translateAdminDriveError(compRes.status, compData));
+        }
+        if (compData.movie) {
+          const idx = allDriveMovies.findIndex((m) => m.id === (session.replaceMovieId || compData.movie.id));
+          if (idx >= 0) {
+            const prevMovie = allDriveMovies[idx];
+            allDriveMovies[idx] = {
+              ...prevMovie,
+              ...compData.movie,
+              title: session.replaceMovieId ? prevMovie.title : compData.movie.title,
+              poster: session.replaceMovieId ? prevMovie.poster : compData.movie.poster
+            };
+            updateMovieCardInCatalogDomInPlace(allDriveMovies[idx]);
+          } else {
+            allDriveMovies.unshift(compData.movie);
+            renderCatalogFromMoviesList(allDriveMovies, currentCategory, '');
+          }
+          saveLocalMoviesBackup(allDriveMovies);
+          renderManagerMoviesList(allDriveMovies);
+        }
+        if (uploadStatusMessage) {
+          uploadStatusMessage.classList.remove('hidden');
+          uploadStatusMessage.style.background = 'rgba(16,185,129,0.2)';
+          uploadStatusMessage.style.color = '#86efac';
+          uploadStatusMessage.textContent = session.replaceMovieId
+            ? '✔ Arquivo substituído com sucesso! Título e capa mantidos e versão antiga enviada para a lixeira.'
+            : '✔ Filme enviado ao Google Drive e adicionado ao catálogo!';
+        }
+        activeUploadSession = null;
+        clearReplaceMovieUploadMode();
+      } catch (err) {
+        if (retryUploadBtn) retryUploadBtn.classList.remove('hidden');
+        if (uploadStatusMessage) {
+          uploadStatusMessage.classList.remove('hidden');
+          uploadStatusMessage.style.background = 'rgba(239,68,68,0.18)';
+          uploadStatusMessage.style.color = '#fca5a5';
+          uploadStatusMessage.textContent = `⚠ Falhou ao finalizar envio: ${sanitizeClientErrorText(err && err.message)}`;
+        }
+      }
+    }
+  }
+
+  if (adminResumableUploadForm) {
+    adminResumableUploadForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!isAdminUser() || uploadRequestInFlight || activeUploadSession) return;
+      const file = uploadVideoFileInput && uploadVideoFileInput.files && uploadVideoFileInput.files[0];
+      if (!file) return;
+      const replaceMovieId = uploadReplaceMovieIdInput ? uploadReplaceMovieIdInput.value.trim() : '';
+      const title = uploadVideoTitleInput ? uploadVideoTitleInput.value.trim() : file.name;
+      const year = uploadVideoYearInput ? uploadVideoYearInput.value.trim() : '';
+      const category = uploadVideoCategorySelect ? uploadVideoCategorySelect.value : 'Filmes do Google Drive';
+
+      if (uploadStatusMessage) {
+        uploadStatusMessage.classList.remove('hidden');
+        uploadStatusMessage.style.background = 'rgba(59,130,246,0.15)';
+        uploadStatusMessage.style.color = '#bfdbfe';
+        uploadStatusMessage.textContent = '⏳ Iniciando sessão retomável no Google Drive...';
+      }
+
+      uploadRequestInFlight = true;
+      updateUploadControls();
+      try {
+        const res = await fetch('/api/admin/drive/uploads/session', {
+          method: 'POST',
+          headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            fileName: file.name,
+            mimeType: file.type || 'video/mp4',
+            sizeBytes: file.size,
+            title,
+            year,
+            category,
+            replaceMovieId: replaceMovieId || undefined,
+            trashOldFile: Boolean(replaceMovieId)
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 404 || res.status === 501) {
+          uploadStatusMessage.style.background = 'rgba(245,158,11,0.15)';
+          uploadStatusMessage.style.color = '#fde68a';
+          uploadStatusMessage.textContent =
+            'Envio direto retomável aguarda liberação da rota /api/admin/drive/uploads/session no servidor (veja docs/ADMIN_DRIVE.md).';
+          return;
+        }
+        if (!res.ok || !data.uploadUrl) {
+          uploadStatusMessage.style.background = 'rgba(239,68,68,0.18)';
+          uploadStatusMessage.style.color = '#fca5a5';
+          uploadStatusMessage.textContent = `⚠ ${translateAdminDriveError(res.status, data)}`;
+          return;
+        }
+        activeUploadSession = {
+          sessionId: data.sessionId || `up_${Date.now()}`,
+          uploadUrl: data.uploadUrl,
+          chunkSize: Number(data.chunkSizeBytes) || 2 * 1024 * 1024,
+          file,
+          title,
+          year,
+          category,
+          replaceMovieId,
+          offset: 0,
+          paused: false,
+          controller: null,
+          uploadedDriveFileId: ''
+        };
+        await pumpResumableUploadSession(activeUploadSession);
+      } catch (_) {
+        uploadStatusMessage.style.background = 'rgba(239,68,68,0.18)';
+        uploadStatusMessage.style.color = '#fca5a5';
+        uploadStatusMessage.textContent = '⚠ Não foi possível falar com o servidor para iniciar o envio.';
+      } finally {
+        uploadRequestInFlight = false;
+        updateUploadControls();
+      }
+    });
+  }
+
+  if (pauseUploadBtn) {
+    pauseUploadBtn.addEventListener('click', () => {
+      if (!activeUploadSession) return;
+      activeUploadSession.paused = true;
+      if (activeUploadSession.controller) {
+        try { activeUploadSession.controller.abort(); } catch (_) {}
+      }
+      pauseUploadBtn.classList.add('hidden');
+      if (resumeUploadBtn) resumeUploadBtn.classList.remove('hidden');
+    });
+  }
+
+  async function applyResumableUploadResponse(session, response) {
+    if (response.ok) {
+      const data = await response.json().catch(() => ({}));
+      session.uploadedDriveFileId = data.id || session.uploadedDriveFileId;
+      session.offset = session.file.size;
+      return;
+    }
+    if (response.status !== 308) throw new Error('Não foi possível confirmar o progresso no Drive.');
+    const range = response.headers.get('Range');
+    const match = range && /^bytes=0-(\d+)$/i.exec(range.trim());
+    const offset = match ? Number(match[1]) + 1 : 0;
+    if ((range && !match) || offset >= session.file.size) throw new Error('Posição de envio inválida no Drive.');
+    session.offset = offset;
+  }
+
+  async function resumeAdminUpload() {
+    const session = activeUploadSession;
+    if (!session?.uploadUrl || session.resuming || session.transferring) return;
+    session.resuming = true;
+    updateUploadControls();
+    try {
+      if (session.offset < session.file.size) {
+        const probe = await fetch(session.uploadUrl, {
+          method: 'PUT',
+          headers: { 'Content-Range': `bytes */${session.file.size}` }
+        });
+        await applyResumableUploadResponse(session, probe);
+      }
+      if (activeUploadSession !== session) return;
+      session.paused = false;
+      await pumpResumableUploadSession(session);
+    } catch (_) {
+      if (activeUploadSession === session && uploadStatusMessage) {
+        uploadStatusMessage.classList.remove('hidden');
+        uploadStatusMessage.textContent = '⚠ Não foi possível consultar o progresso do envio. Tente novamente.';
+      }
+    } finally {
+      session.resuming = false;
+      updateUploadControls();
+    }
+  }
+
+  if (resumeUploadBtn) resumeUploadBtn.addEventListener('click', resumeAdminUpload);
+  if (retryUploadBtn) retryUploadBtn.addEventListener('click', resumeAdminUpload);
+  if (cancelResumableUploadBtn) {
+    cancelResumableUploadBtn.addEventListener('click', () => {
+      const session = activeUploadSession;
+      if (!session || uploadRequestInFlight || session.resuming || session.transferring) return;
+      activeUploadSession = null;
+      if (resumeUploadBtn) resumeUploadBtn.classList.add('hidden');
+      if (retryUploadBtn) retryUploadBtn.classList.add('hidden');
+      if (uploadProgressBox) uploadProgressBox.classList.add('hidden');
+      if (uploadStatusMessage) {
+        uploadStatusMessage.classList.remove('hidden');
+        uploadStatusMessage.textContent = session.offset >= session.file.size
+          ? 'Cadastro cancelado neste painel. O arquivo enviado pode permanecer no Drive.'
+          : 'Envio cancelado neste painel.';
+      }
+      updateUploadControls();
+    });
+  }
+
   function openDriveManager() {
     if (!isAdminUser()) {
       if (adminLoginModal) adminLoginModal.classList.remove('hidden');
@@ -3227,73 +4652,47 @@
     }
     if (syncFolderStatus) syncFolderStatus.classList.add('hidden');
     resetSingleMovieForm();
+    switchAdminCatalogTab('active');
     renderManagerMoviesList(allDriveMovies);
+    renderRemovedMoviesTab();
     driveManagerModal.classList.remove('hidden');
+    loadAdminDriveStatus();
+    loadAdminRemovedMovies();
     loadMovieIdentificationSummary();
     loadAdminMoviesHealth();
-    fetch('/api/drive/sync-status', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((st) => {
-        if (st && autoSyncStatusBadge) {
-          const count =
-            typeof st.totalMovies === 'number'
-              ? st.totalMovies
-              : typeof st.catalogCount === 'number'
-              ? st.catalogCount
-              : allDriveMovies.length;
-          const syncSrc = (st.lastAutoSync && st.lastAutoSync.source) || 'drive';
-          autoSyncStatusBadge.innerHTML = `
-            <span>⚡ <strong>Sincronização Automática Ativa</strong> (${count} filmes • origem: ${escapeHtml(syncSrc)})</span>
-          `;
-        }
-      })
-      .catch(() => {});
   }
-
-  setInterval(() => {
-    if (document.visibilityState !== 'visible') return;
-    fetch('/api/drive/sync-status', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((st) => {
-        if (!st) return;
-        const remoteCount = typeof st.totalMovies === 'number' ? st.totalMovies : st.catalogCount;
-        const remoteReconciled = st.lastReconciledAt || (st.lastAutoSync && st.lastAutoSync.lastCompletedAt) || null;
-        const countChanged = typeof remoteCount === 'number' && lastKnownCatalogCount >= 0 && remoteCount !== lastKnownCatalogCount;
-        const timeChanged =
-          remoteReconciled &&
-          lastKnownCatalogReconciledAt &&
-          remoteReconciled !== lastKnownCatalogReconciledAt &&
-          st.lastAutoSync &&
-          ((st.lastAutoSync.addedCount || 0) > 0 ||
-            (st.lastAutoSync.removedCount || 0) > 0 ||
-            (st.lastAutoSync.renamedCount || 0) > 0);
-        if (countChanged || timeChanged) {
-          const q = typeof catalogSearchInput !== 'undefined' && catalogSearchInput ? catalogSearchInput.value : '';
-          loadDriveStreamingCatalog(currentCategory || 'all', q || '');
-        }
-      })
-      .catch(() => {});
-  }, 60000);
 
   openDriveManagerBtn.addEventListener('click', openDriveManager);
   openDriveFromRoomBtn.addEventListener('click', openDriveManager);
   closeDriveManagerBtn.addEventListener('click', () => driveManagerModal.classList.add('hidden'));
 
   function renderManagerMoviesList(movies) {
-    managerMoviesCount.textContent = String(movies.length);
-    if (movies.length === 0) {
+    if (managerMoviesCount) managerMoviesCount.textContent = String(movies.length);
+    if (removedMoviesCountEl) removedMoviesCountEl.textContent = String(removedTombstones.length);
+    const totalWithAudioIssues = movies.filter((m) => computeMovieAudioIssueBadges(m).length > 0).length;
+    if (mgrAudioIssuesCount) mgrAudioIssuesCount.textContent = String(totalWithAudioIssues);
+
+    const visibleMovies = getFilteredManagerMovies(movies);
+    updateBulkActionBarUi();
+
+    if (visibleMovies.length === 0) {
       managerMoviesList.innerHTML =
-        '<p style="font-size:0.8rem; color:var(--text-muted);">Nenhum filme cadastrado ainda.</p>';
+        '<p style="font-size:0.8rem; color:var(--text-muted);">Nenhum filme encontrado para o filtro selecionado.</p>';
       return;
     }
 
     const adminControls = isAdminUser();
-    managerMoviesList.innerHTML = movies
+    managerMoviesList.innerHTML = visibleMovies
       .map((m) => {
-        const hasRealPoster = Boolean(m.poster && !String(m.poster).includes('placehold.co') && !String(m.poster).includes('poster-placeholder'));
+        const hasRealPoster = Boolean(
+          m.poster && !String(m.poster).includes('placehold.co') && !String(m.poster).includes('poster-placeholder')
+        );
         const posterBadge = hasRealPoster
           ? '<span class="admin-badge ok">Capa OK</span>'
           : '<span class="admin-badge warn">Fallback</span>';
+        const issueBadgesHtml = computeMovieAudioIssueBadges(m)
+          .map((b) => `<span class="admin-badge ${b.cls} audio-issue-badge" data-issue="${escapeHtml(b.code)}">${escapeHtml(b.label)}</span>`)
+          .join('');
         const tracks = Array.isArray(m.audioTracks) ? m.audioTracks : [];
         const tracksSummary =
           tracks.length > 0
@@ -3321,26 +4720,34 @@
           typeof window.renderPoster === 'function'
             ? `<div style="width:34px;flex-shrink:0;border-radius:4px;overflow:hidden;">${window.renderPoster(m, { title: m.title })}</div>`
             : `<img src="${escapeHtml(m.poster || '/assets/poster-placeholder.svg')}" alt="" style="width:34px;height:51px;object-fit:cover;border-radius:4px;" />`;
+        const isChecked = selectedManagerMovieIds.has(m.id) ? ' checked' : '';
 
         return `
-        <div class="addon-row-item">
-          <div style="display:flex; align-items:center; gap:0.65rem; min-width:0;">
+        <div class="addon-row-item" data-movie-id="${escapeHtml(m.id)}">
+          <div style="display:flex; align-items:center; gap:0.6rem; min-width:0;">
+            ${
+              adminControls
+                ? `<input type="checkbox" class="mgr-select-checkbox" data-id="${escapeHtml(m.id)}" aria-label="Selecionar ${escapeHtml(m.title)}"${isChecked} />`
+                : ''
+            }
             ${thumbHtml}
             <div style="min-width:0;">
               <strong>${escapeHtml(m.title)} (${escapeHtml(m.year || 'HD')})</strong>
-              <div style="font-size:0.72rem; color:var(--text-muted);">${escapeHtml(m.category)}</div>
+              <div style="font-size:0.72rem; color:var(--text-muted);">${escapeHtml(m.category || 'Filme')}</div>
               <div class="admin-audio-meta">
                 ${posterBadge}
-                <span class="admin-badge" title="${escapeHtml(tracksSummary)}">${escapeHtml(tracksSummary.slice(0, 64))}</span>
+                ${issueBadgesHtml}
+                <span class="admin-badge" title="${escapeHtml(tracksSummary)}">${escapeHtml(tracksSummary.slice(0, 56))}</span>
                 ${defaultTrackSelect}
               </div>
             </div>
           </div>
-          <div style="display:flex; gap:0.4rem; flex-shrink:0;">
+          <div style="display:flex; gap:0.35rem; flex-shrink:0; align-items:center; flex-wrap:wrap;">
             <button type="button" class="btn-blue-pill btn-xs play-mgr-btn" data-id="${escapeHtml(m.id)}">▶ Projetar</button>
             ${
               adminControls
-                ? `<button type="button" class="btn-secondary btn-xs edit-mgr-btn" data-id="${escapeHtml(m.id)}" title="Editar Filme">✏️</button>
+                ? `<button type="button" class="btn-secondary btn-xs replace-mgr-btn" data-id="${escapeHtml(m.id)}" title="Substituir arquivo de vídeo mantendo título e capa">🔄 Substituir</button>
+                   <button type="button" class="btn-secondary btn-xs edit-mgr-btn" data-id="${escapeHtml(m.id)}" title="Editar Filme">✏️</button>
                    <button type="button" class="btn-secondary btn-xs del-mgr-btn" data-id="${escapeHtml(m.id)}" style="color:#fca5a5;" title="Excluir Filme">🗑️</button>`
                 : ''
             }
@@ -3349,6 +4756,15 @@
       `;
       })
       .join('');
+
+    managerMoviesList.querySelectorAll('.mgr-select-checkbox').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const mid = cb.dataset.id;
+        if (cb.checked) selectedManagerMovieIds.add(mid);
+        else selectedManagerMovieIds.delete(mid);
+        updateBulkActionBarUi();
+      });
+    });
 
     managerMoviesList.querySelectorAll('.admin-default-track-select').forEach((sel) => {
       sel.addEventListener('change', async () => {
@@ -3362,7 +4778,7 @@
             body: JSON.stringify({ defaultAudioTrack: trackIdx })
           });
           if (!res.ok) {
-            showAudioDiagBanner('Endpoint /api/admin/movies/:id/audio-default ainda não disponível no servidor (registrado em docs/FRONTEND_REQUESTS.md).', false);
+            showAudioDiagBanner('Rota de faixa padrão ainda não habilitada no servidor.', false);
           }
         } catch (_) {}
       });
@@ -3378,6 +4794,14 @@
       });
     });
 
+    managerMoviesList.querySelectorAll('.replace-mgr-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!isAdminUser()) return;
+        const movie = allDriveMovies.find((x) => x.id === btn.dataset.id);
+        if (movie) openReplaceMovieUploadTab(movie);
+      });
+    });
+
     managerMoviesList.querySelectorAll('.edit-mgr-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         if (!isAdminUser()) return;
@@ -3387,175 +4811,63 @@
     });
 
     managerMoviesList.querySelectorAll('.del-mgr-btn').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        if (!isAdminUser()) {
-          alert('Acesso negado: apenas administradores podem excluir filmes.');
-          return;
-        }
-        const idToRemove = btn.dataset.id;
-        try {
-          const res = await fetch(`/api/drive/movies/${encodeURIComponent(idToRemove)}`, {
-            method: 'DELETE',
-            headers: getAdminAuthHeaders()
-          });
-          if (!res.ok) {
-            const errData = await res.json().catch(() => ({}));
-            alert(errData.error || 'Acesso negado ao excluir filme.');
-            return;
-          }
-          allDriveMovies = allDriveMovies.filter((m) => m.id !== idToRemove);
-          saveLocalMoviesBackup(allDriveMovies);
-          renderCatalogFromMoviesList(allDriveMovies, currentCategory, '');
-        } catch (err) {
-          alert('Erro ao excluir filme: ' + err.message);
-        }
+      btn.addEventListener('click', () => {
+        if (!isAdminUser()) return;
+        const movie = allDriveMovies.find((x) => x.id === btn.dataset.id);
+        if (movie) openAdminDeleteModal([movie]);
       });
     });
   }
 
-  async function scanDriveFolderClientSide(folderUrl, defaultCategory) {
-    const folderId = extractDriveFolderId(folderUrl);
-    if (!folderId) {
-      throw new Error('Link de pasta inválido. Use um link de pasta compartilhada do Google Drive.');
-    }
-
-    const targetUrl = `https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(folderId)}#list`;
-    const proxyUrls = [
-      `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
-      `https://corsproxy.io/?${encodeURIComponent(targetUrl)}`
-    ];
-
-    let html = '';
-    for (const pUrl of proxyUrls) {
-      try {
-        const r = await fetch(pUrl);
-        if (r.ok) {
-          const text = await r.text();
-          if (text && text.includes('flip-entry')) {
-            html = text;
-            break;
-          }
-        }
-      } catch (_) {}
-    }
-
-    if (!html) {
-      throw new Error(
-        'Não foi possível ler a pasta pública. Verifique se ela está compartilhada como "Qualquer pessoa com o link".'
-      );
-    }
-
-    const entryRegex = /id="entry-([a-zA-Z0-9_-]+)"[\s\S]*?<div class="flip-entry-title">([^<]+)<\/div>/g;
-    const discoveredFiles = [];
-    let match;
-    while ((match = entryRegex.exec(html)) !== null) {
-      const fileId = match[1];
-      const fileName = match[2].trim();
-      if (!/\.(jpg|jpeg|png|gif|srt|vtt|txt|nfo|pdf|zip|rar)$/i.test(fileName)) {
-        discoveredFiles.push({ fileId, fileName });
-      }
-    }
-
-    let addedCount = 0;
-    for (const file of discoveredFiles) {
-      if (allDriveMovies.some((m) => m.driveFileId === file.fileId)) continue;
-      const parsed = parseMovieFilenameClient(file.fileName);
-      const newMovie = {
-        id: `drive_${file.fileId}`,
-        title: parsed.title,
-        year: parsed.year,
-        rating: '8.5',
-        category: defaultCategory !== 'Auto' ? defaultCategory : 'Filmes do Google Drive',
-        featured: addedCount === 0,
-        driveFileId: file.fileId,
-        rawUrl: `https://drive.google.com/file/d/${file.fileId}/view`,
-        streamUrl: `/api/videos/${file.fileId}/stream`,
-        poster: '/assets/poster-placeholder.svg',
-        backdrop: '',
-        overview: `Arquivo sincronizado da sua pasta do Google Drive (${file.fileName}).`,
-        addedAt: Date.now()
-      };
-      allDriveMovies.unshift(newMovie);
-      addedCount += 1;
-    }
-
-    saveLocalMoviesBackup(allDriveMovies);
-    return {
-      success: true,
-      discoveredCount: discoveredFiles.length,
-      addedCount,
-      movies: allDriveMovies
-    };
-  }
-
   syncFolderForm.addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (!isAdminUser()) {
-      alert('Acesso negado: apenas administradores podem sincronizar pastas.');
-      return;
-    }
+    if (!isAdminUser()) return;
     const folderUrl = driveFolderUrlInput.value.trim();
     if (!folderUrl) return;
 
     syncFolderStatus.classList.remove('hidden');
     syncFolderStatus.style.background = 'rgba(82, 123, 255, 0.16)';
     syncFolderStatus.style.color = '#93b4ff';
-    syncFolderStatus.textContent = '⏳ Escaneando pasta do Google Drive, reconciliando exclusões e buscando capas...';
+    syncFolderStatus.textContent = '⏳ Escaneando pasta do Google Drive (respeitando lápides de exclusão)...';
     syncFolderSubmitBtn.disabled = true;
 
     try {
-      let data = null;
-      let statusHttp = 0;
-      try {
-        const res = await fetch('/api/drive/sync-folder', {
-          method: 'POST',
-          headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({
-            folderUrl,
-            defaultCategory: driveFolderCategorySelect.value
-          })
-        });
-        statusHttp = res.status;
-        const rawText = await res.text();
-        if (rawText && rawText.trim().startsWith('{')) {
-          data = JSON.parse(rawText);
-        }
-      } catch (_) {}
-
-      if (statusHttp === 401 || statusHttp === 403) {
+      const res = await fetch('/api/drive/sync-folder', {
+        method: 'POST',
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          folderUrl,
+          defaultCategory: driveFolderCategorySelect.value
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) {
         syncFolderStatus.style.background = 'rgba(239, 68, 68, 0.2)';
         syncFolderStatus.style.color = '#fca5a5';
-        syncFolderStatus.textContent = (data && data.error) || 'Acesso negado: faça login como Administrador.';
+        syncFolderStatus.textContent = translateAdminDriveError(res.status, data);
         return;
       }
 
-      if (!data || (!data.success && !data.error)) {
-        data = await scanDriveFolderClientSide(folderUrl, driveFolderCategorySelect.value);
+      if (Array.isArray(data.movies)) {
+        allDriveMovies = data.movies.filter(
+          (m) => m && m.id && m.id !== 'demo_1' && m.id !== 'demo_2' && !isMovieTombstonedLocally(m.id, m.driveFileId)
+        );
+        saveLocalMoviesBackup(allDriveMovies);
       }
-
-      if (data.error) {
-        syncFolderStatus.style.background = 'rgba(239, 68, 68, 0.2)';
-        syncFolderStatus.style.color = '#fca5a5';
-        syncFolderStatus.textContent = data.error;
-      } else {
-        if (Array.isArray(data.movies)) {
-          allDriveMovies = data.movies.filter((m) => m && m.id && m.id !== 'demo_1' && m.id !== 'demo_2');
-          saveLocalMoviesBackup(allDriveMovies);
-        }
-        const removedMsg = data.removedCount ? `, ${data.removedCount} removido(s)` : '';
-        syncFolderStatus.style.background = 'rgba(16, 185, 129, 0.2)';
-        syncFolderStatus.style.color = '#34d399';
-        syncFolderStatus.textContent = `✅ Pasta sincronizada! ${data.discoveredCount} vídeo(s) na pasta (${data.addedCount || 0} novo(s)${removedMsg})!`;
-        driveFolderUrlInput.value = '';
-        renderCatalogFromMoviesList(allDriveMovies, 'all', '');
-        if (isP2PHost) {
-          broadcastFromP2PHost('catalog_synced', { movies: allDriveMovies });
-        }
+      const removedMsg = data.removedCount ? `, ${data.removedCount} removido(s)` : '';
+      syncFolderStatus.style.background = 'rgba(16, 185, 129, 0.2)';
+      syncFolderStatus.style.color = '#34d399';
+      syncFolderStatus.textContent = `✅ Pasta sincronizada! ${data.discoveredCount || 0} vídeo(s) na pasta (${data.addedCount || 0} novo(s)${removedMsg}).`;
+      driveFolderUrlInput.value = '';
+      renderCatalogFromMoviesList(allDriveMovies, 'all', '');
+      renderManagerMoviesList(allDriveMovies);
+      if (isP2PHost) {
+        broadcastFromP2PHost('catalog_synced', { movies: allDriveMovies });
       }
-    } catch (err) {
+    } catch (_) {
       syncFolderStatus.style.background = 'rgba(239, 68, 68, 0.2)';
       syncFolderStatus.style.color = '#fca5a5';
-      syncFolderStatus.textContent = 'Erro ao escanear pasta: ' + err.message;
+      syncFolderStatus.textContent = 'Não foi possível falar com o servidor para sincronizar a pasta.';
     } finally {
       syncFolderSubmitBtn.disabled = false;
     }
@@ -3563,14 +4875,11 @@
 
   if (reconcileDriveBtn) {
     reconcileDriveBtn.addEventListener('click', async () => {
-      if (!isAdminUser()) {
-        alert('Acesso negado: apenas administradores podem reconciliar o catálogo.');
-        return;
-      }
+      if (!isAdminUser()) return;
       syncFolderStatus.classList.remove('hidden');
       syncFolderStatus.style.background = 'rgba(82, 123, 255, 0.16)';
       syncFolderStatus.style.color = '#93b4ff';
-      syncFolderStatus.textContent = '🧹 Verificando arquivos excluídos ou sem permissão no Google Drive...';
+      syncFolderStatus.textContent = '🧹 Verificando integridade dos arquivos no Google Drive...';
       reconcileDriveBtn.disabled = true;
 
       try {
@@ -3581,25 +4890,26 @@
             folderUrl: driveFolderUrlInput.value.trim() || undefined
           })
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok || data.error) {
           syncFolderStatus.style.background = 'rgba(239, 68, 68, 0.2)';
           syncFolderStatus.style.color = '#fca5a5';
-          syncFolderStatus.textContent = data.error || 'Falha temporária ao reconciliar com o Google Drive. Catálogo preservado.';
+          syncFolderStatus.textContent = translateAdminDriveError(res.status, data);
         } else {
           if (Array.isArray(data.movies)) {
-            allDriveMovies = data.movies;
+            allDriveMovies = data.movies.filter((m) => m && m.id && !isMovieTombstonedLocally(m.id, m.driveFileId));
             saveLocalMoviesBackup(allDriveMovies);
             renderCatalogFromMoviesList(allDriveMovies, currentCategory, '');
+            renderManagerMoviesList(allDriveMovies);
           }
           syncFolderStatus.style.background = 'rgba(16, 185, 129, 0.2)';
           syncFolderStatus.style.color = '#34d399';
           syncFolderStatus.textContent = `✅ Reconciliação concluída! ${data.removedCount || 0} filme(s) indisponível(is) removido(s), ${data.addedCount || 0} novo(s) adicionado(s). Total: ${allDriveMovies.length} filmes.`;
         }
-      } catch (err) {
+      } catch (_) {
         syncFolderStatus.style.background = 'rgba(239, 68, 68, 0.2)';
         syncFolderStatus.style.color = '#fca5a5';
-        syncFolderStatus.textContent = 'Erro de rede ao reconciliar: ' + err.message;
+        syncFolderStatus.textContent = 'Não foi possível falar com o servidor durante a reconciliação.';
       } finally {
         reconcileDriveBtn.disabled = false;
       }
@@ -3617,7 +4927,6 @@
   autoFillMetaBtn.addEventListener('click', async () => {
     const title = singleMovieTitle.value.trim();
     if (!title) {
-      alert('Digite primeiro o nome do filme para puxar a capa e a sinopse!');
       singleMovieTitle.focus();
       return;
     }
@@ -3628,7 +4937,12 @@
     if (data) {
       if (data.title) singleMovieTitle.value = data.title;
       if (data.year) singleMovieYear.value = data.year;
-      if (data.poster) singleMoviePoster.value = data.poster;
+      if (data.poster) {
+        singleMoviePoster.value = data.poster;
+        pendingUploadedCoverDataUrl = '';
+    pendingUploadedCoverBlob = null;
+        setCoverPreviewState(data.poster, 'Capa encontrada automaticamente.', 'ok');
+      }
       if (data.backdrop) singleMovieBackdrop.value = data.backdrop;
       if (data.overview) singleMovieOverview.value = data.overview;
       if (data.category) singleMovieCategory.value = data.category;
@@ -3641,16 +4955,39 @@
     }, 2000);
   });
 
+  function setEditSaveStatusBadges({ catalogState, catalogText, driveState, driveText }) {
+    if (editSaveStatusRow) editSaveStatusRow.classList.remove('hidden');
+    if (saveStatusCatalogBadge) {
+      saveStatusCatalogBadge.className = `admin-save-pill ${catalogState || ''}`.trim();
+      saveStatusCatalogBadge.textContent = catalogText;
+    }
+    if (saveStatusDriveBadge) {
+      saveStatusDriveBadge.className = `admin-save-pill ${driveState || ''}`.trim();
+      saveStatusDriveBadge.textContent = driveText;
+    }
+  }
+
   addSingleMovieForm.addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (!isAdminUser()) {
-      alert('Acesso negado: apenas administradores podem adicionar ou editar filmes.');
-      return;
-    }
+    if (!isAdminUser()) return;
     const editingId = singleMovieIdInput ? singleMovieIdInput.value.trim() : '';
     const title = singleMovieTitle.value.trim();
     const rawUrl = singleMovieUrl.value.trim();
     if (!title || !rawUrl) return;
+
+    const posterVal = (pendingUploadedCoverDataUrl || singleMoviePoster.value).trim();
+    if (posterVal && !/^(https?:\/\/|\/|data:image\/)/i.test(posterVal)) {
+      setCoverPreviewState('/assets/poster-placeholder.svg', 'Corrija a URL da capa antes de salvar.', 'error');
+      return;
+    }
+    const renameInDrive = Boolean(renameDriveFileCheckbox && renameDriveFileCheckbox.checked);
+
+    setEditSaveStatusBadges({
+      catalogState: 'pending',
+      catalogText: 'Catálogo: ⏳ salvando...',
+      driveState: 'pending',
+      driveText: renameInDrive ? 'Salvo no Drive ⏳' : 'Drive: verificando...'
+    });
 
     try {
       const endpoint = editingId
@@ -3658,50 +4995,136 @@
         : '/api/drive/movies';
       const method = editingId ? 'PUT' : 'POST';
 
-      const res = await fetch(endpoint, {
-        method,
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
+      let res;
+      if (editingId && adminDriveApiV2Available && pendingUploadedCoverBlob) {
+        const fd = new FormData();
+        fd.append('posterFile', pendingUploadedCoverBlob, 'poster.jpg');
+        fd.append(
+          'metadata',
+          JSON.stringify({
+            title,
+            rawUrl,
+            category: singleMovieCategory.value,
+            year: singleMovieYear.value.trim(),
+            backdrop: singleMovieBackdrop.value.trim(),
+            overview: singleMovieOverview.value.trim(),
+            rename: renameInDrive,
+            renameDriveFile: renameInDrive
+          })
+        );
+        res = await fetch(endpoint, {
+          method,
+          headers: getAdminAuthHeaders(),
+          body: fd
+        });
+      } else {
+        const tmdbPathMatch = /^https?:\/\/image\.tmdb\.org\/t\/p\/[^/]+(\/.+)$/i.exec(posterVal);
+        const existingObj = editingId ? allDriveMovies.find((m) => m.id === editingId) : null;
+        const posterChanged = !existingObj || String(existingObj.poster || '').trim() !== posterVal;
+        const payload = {
           title,
           rawUrl,
           category: singleMovieCategory.value,
           year: singleMovieYear.value.trim(),
-          poster: singleMoviePoster.value.trim(),
+          poster: posterVal,
           backdrop: singleMovieBackdrop.value.trim(),
           overview: singleMovieOverview.value.trim(),
-          autoFetchCover: !editingId
-        })
-      });
+          autoFetchCover: !editingId && !posterVal,
+          rename: renameInDrive,
+          renameDriveFile: renameInDrive
+        };
+        if (editingId && adminDriveApiV2Available && posterChanged) {
+          if (tmdbPathMatch) payload.tmdbPosterPath = tmdbPathMatch[1];
+          else if (/^https:\/\//i.test(posterVal)) payload.posterUrl = posterVal;
+        }
+        res = await fetch(endpoint, {
+          method,
+          headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(payload)
+        });
+      }
 
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        alert(data.error || 'Erro ao salvar filme no catálogo.');
+      if (!res.ok && !(data.success === true && data.movie)) {
+        setEditSaveStatusBadges({
+          catalogState: 'warn',
+          catalogText: `Catálogo ⚠: ${translateAdminDriveError(res.status, data)}`,
+          driveState: 'warn',
+          driveText: 'Salvo no Drive ⚠ (não executado)'
+        });
         return;
       }
 
+      const driveSync = data.driveSync || data.drive || null;
+      let driveBadgeState = 'warn';
+      let driveBadgeText = 'Salvo no Drive ⚠ (somente leitura)';
+      if (driveSync && (driveSync.status === 'saved' || driveSync.status === 'renamed' || driveSync.status === 'updated')) {
+        driveBadgeState = 'ok';
+        driveBadgeText = 'Salvo no Drive ✔';
+      } else if (driveSync && ['pending', 'queued'].includes(driveSync.status)) {
+        driveBadgeState = 'pending';
+        driveBadgeText = 'Salvo no Drive ⏳';
+      } else if (driveSync && driveSync.status === 'failed') {
+        driveBadgeState = 'warn';
+        driveBadgeText = `Salvo no Drive ⚠ (${translateAdminDriveError(0, { error: driveSync.error || driveSync.detail })})`;
+      }
+
+      setEditSaveStatusBadges({
+        catalogState: 'ok',
+        catalogText: 'Salvo no catálogo ✔',
+        driveState: driveBadgeState,
+        driveText: driveBadgeText
+      });
+
       const savedMovie = data.movie;
       if (savedMovie) {
+        if (!editingId) {
+          removedTombstones = removedTombstones.filter(
+            (t) => t.id !== savedMovie.id && (!savedMovie.driveFileId || t.driveFileId !== savedMovie.driveFileId)
+          );
+          persistStoredTombstones(removedTombstones);
+        }
         const existingIdx = allDriveMovies.findIndex((m) => m.id === savedMovie.id);
         if (existingIdx >= 0) {
+          const prevMovie = allDriveMovies[existingIdx];
+          const categoryChanged = String(prevMovie.category || '') !== String(savedMovie.category || '');
+          const isCurrentHero = Boolean(currentHeroMovie && currentHeroMovie.id === savedMovie.id);
           allDriveMovies[existingIdx] = savedMovie;
+          if (categoryChanged || isCurrentHero) {
+            renderCatalogFromMoviesList(
+              allDriveMovies,
+              currentCategory,
+              globalSearchInput ? globalSearchInput.value.trim() : ''
+            );
+          } else {
+            updateMovieCardInCatalogDomInPlace(savedMovie);
+          }
         } else {
           allDriveMovies.unshift(savedMovie);
+          renderCatalogFromMoviesList(allDriveMovies, 'all', '');
         }
         saveLocalMoviesBackup(allDriveMovies);
-        renderCatalogFromMoviesList(allDriveMovies, 'all', '');
+        renderManagerMoviesList(allDriveMovies);
 
         if (isP2PHost) {
           broadcastFromP2PHost('catalog_synced', { movies: allDriveMovies });
         }
 
-        resetSingleMovieForm();
-        driveManagerModal.classList.add('hidden');
         if (!editingId) {
+          resetSingleMovieForm();
+          driveManagerModal.classList.add('hidden');
           projectDriveMovieToRoom(savedMovie);
+        } else if (renameDriveFileCheckbox) {
+          renameDriveFileCheckbox.checked = false;
         }
       }
-    } catch (err) {
-      alert('Erro ao salvar filme: ' + err.message);
+    } catch (_) {
+      setEditSaveStatusBadges({
+        catalogState: 'warn',
+        catalogText: 'Catálogo ⚠: Não foi possível falar com o servidor.',
+        driveState: 'warn',
+        driveText: 'Salvo no Drive ⚠'
+      });
     }
   });
 
@@ -3827,31 +5250,9 @@
     });
   }
 
-  deleteDriveMovieBtn.addEventListener('click', async () => {
-    if (!selectedDetailMovie) return;
-    if (!isAdminUser()) {
-      alert('Acesso negado: apenas administradores podem excluir filmes.');
-      return;
-    }
-    if (!confirm(`Remover "${selectedDetailMovie.title}" do catálogo?`)) return;
-    const idToRemove = selectedDetailMovie.id;
-    try {
-      const res = await fetch(`/api/drive/movies/${encodeURIComponent(idToRemove)}`, {
-        method: 'DELETE',
-        headers: getAdminAuthHeaders()
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        alert(errData.error || 'Não foi possível excluir o filme.');
-        return;
-      }
-      allDriveMovies = allDriveMovies.filter((m) => m.id !== idToRemove);
-      saveLocalMoviesBackup(allDriveMovies);
-      renderCatalogFromMoviesList(allDriveMovies, currentCategory, '');
-      movieDetailModal.classList.add('hidden');
-    } catch (err) {
-      alert('Erro ao excluir filme: ' + err.message);
-    }
+  deleteDriveMovieBtn.addEventListener('click', () => {
+    if (!selectedDetailMovie || !isAdminUser()) return;
+    openAdminDeleteModal([selectedDetailMovie]);
   });
 
   let currentDiagnostics = null;
