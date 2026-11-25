@@ -3457,7 +3457,7 @@
   let mgrSearchQuery = '';
   let pendingDeleteTargets = [];
   let undoToastTimer = null;
-  let lastDeletedTombstoneId = '';
+  let lastDeletedTombstoneIds = [];
   const bulkResultsRecords = new Map();
   let activeUploadSession = null;
 
@@ -3844,15 +3844,15 @@
     });
   }
 
-  function showUndoDeleteToast(tombstoneId, labelText) {
-    lastDeletedTombstoneId = tombstoneId;
-    if (!adminUndoToast) return;
+  function showUndoDeleteToast(tombstoneIds, labelText) {
+    lastDeletedTombstoneIds = Array.isArray(tombstoneIds) ? tombstoneIds.filter(Boolean) : [tombstoneIds].filter(Boolean);
+    if (!adminUndoToast || lastDeletedTombstoneIds.length === 0) return;
     if (undoToastTimer) clearTimeout(undoToastTimer);
     if (adminUndoToastText) adminUndoToastText.textContent = labelText || 'Filme excluído.';
     adminUndoToast.classList.remove('hidden');
     undoToastTimer = setTimeout(() => {
       adminUndoToast.classList.add('hidden');
-      lastDeletedTombstoneId = '';
+      lastDeletedTombstoneIds = [];
     }, 10000);
   }
 
@@ -3909,9 +3909,9 @@
 
     removedTombstones = removedTombstones.filter((t) => t.id !== tombstoneId);
     persistStoredTombstones(removedTombstones);
-    if (adminUndoToast && lastDeletedTombstoneId === tombstoneId) {
+    lastDeletedTombstoneIds = lastDeletedTombstoneIds.filter((id) => id !== tombstoneId);
+    if (adminUndoToast && lastDeletedTombstoneIds.length === 0) {
       adminUndoToast.classList.add('hidden');
-      lastDeletedTombstoneId = '';
     }
 
     const finalMovie = restoredMovie || {
@@ -3937,8 +3937,13 @@
   }
 
   if (adminUndoToastBtn) {
-    adminUndoToastBtn.addEventListener('click', () => {
-      if (lastDeletedTombstoneId) restoreTombstoneMovie(lastDeletedTombstoneId);
+    adminUndoToastBtn.addEventListener('click', async () => {
+      const batch = lastDeletedTombstoneIds.slice();
+      lastDeletedTombstoneIds = [];
+      if (adminUndoToast) adminUndoToast.classList.add('hidden');
+      for (const tid of batch) {
+        await restoreTombstoneMovie(tid);
+      }
     });
   }
 
@@ -4166,7 +4171,7 @@
       } catch (_) {}
     }
 
-    let lastSuccessTombstoneId = '';
+    const reversibleTombstoneIds = [];
     let successCount = 0;
 
     for (const mv of moviesToDelete) {
@@ -4232,7 +4237,9 @@
           driveState: srvAction
         };
         mergeServerTombstones([tomb]);
-        lastSuccessTombstoneId = tomb.id;
+        if (mode !== 'permanent' && srvAction !== 'deleted_permanently') {
+          reversibleTombstoneIds.push(tomb.id);
+        }
       } else {
         const failReason = translateAdminDriveError(outcome ? outcome.status : 0, outcome ? outcome.data : {});
         const restoreIdx = originalPositions.get(mv.id) || 0;
@@ -4266,10 +4273,14 @@
     if (removedMoviesCountEl) removedMoviesCountEl.textContent = String(removedTombstones.length);
     renderBulkResultsPanel();
 
-    if (successCount > 0 && lastSuccessTombstoneId) {
-      const toastMsg =
-        successCount === 1 ? 'Filme excluído.' : `${successCount} filmes excluídos.`;
-      showUndoDeleteToast(lastSuccessTombstoneId, toastMsg);
+    if (successCount > 0) {
+      if (reversibleTombstoneIds.length > 0) {
+        const toastMsg =
+          reversibleTombstoneIds.length === 1
+            ? 'Filme excluído.'
+            : `${reversibleTombstoneIds.length} filmes excluídos.`;
+        showUndoDeleteToast(reversibleTombstoneIds, toastMsg);
+      }
       if (movieDetailModal && !movieDetailModal.classList.contains('hidden')) {
         movieDetailModal.classList.add('hidden');
       }
