@@ -299,6 +299,15 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
           audioTracks: [{ index: 0, language: 'pt-BR', codec: 'aac', browserSupported: true, languageConfidence: 'tag' }]
         },
         {
+          id: 'drive_1AudioWithSidecar06',
+          driveFileId: '1AudioWithSidecar06',
+          title: 'Filme com versão de áudio compatível',
+          category: 'Ação',
+          poster: '/assets/poster-placeholder.svg',
+          audioCodecs: ['eac3'],
+          audioTracks: [{ index: 0, language: 'pt-BR', codec: 'eac3', browserSupported: false }]
+        },
+        {
           id: 'drive_1AudioNoCompat0002',
           driveFileId: '1AudioNoCompat0002',
           title: 'Filme Codec EAC3 Puro',
@@ -355,6 +364,9 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
     await page.route('**/api/drive/movies/bulk-delete', async (route) => {
       await route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'not_found' }) });
     });
+    await page.route('**/api/admin/movies-health', (route) => route.fulfill({
+      json: { movies: [{ id: 'drive_1AudioWithSidecar06', driveFileId: '1AudioWithSidecar06', compatibleVersionAvailable: true }] }
+    }));
 
     let failTruncatedOnce = true;
     await page.route('**/api/drive/movies/drive_*', async (route) => {
@@ -414,6 +426,7 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
     await page.click('#mgrFilterAudioIssuesBtn');
     await expect(page.locator('#managerMoviesList .addon-row-item')).toHaveCount(4);
     await expect(page.locator('#managerMoviesList')).not.toContainText('Filme Dublado PT-BR Integro');
+    await expect(page.locator('#managerMoviesList')).not.toContainText('Filme com versão de áudio compatível');
 
     await page.check('#mgrSelectAllVisibleCheckbox');
     await expect(page.locator('#adminBulkActionBar')).toBeVisible();

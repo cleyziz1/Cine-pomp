@@ -3708,13 +3708,16 @@
     const aItem = healthRec && healthRec.audit;
 
     const allUnsupportedByTracks = tracks.length > 0 && tracks.every((t) => t.browserSupported === false);
+    const hasCompatibleVersion = hItem?.compatibleVersionAvailable === true ||
+      movie.compatibleVersionAvailable === true ||
+      Boolean(movie.compatMp4Url || movie.sidecarAudioHlsUrl || movie.sidecarAudioUrl) ||
+      Boolean(movie.recommendedCustomPlayerUrl?.includes('/media_cache/'));
     const incompatibleCodecOnly =
       codecs.length > 0 &&
-      codecs.every((c) => /ac-?3|eac-?3|ec-3|dts|truehd|mlp/.test(c)) &&
-      !(hItem && hItem.compatibleVersionAvailable) &&
-      !movie.recommendedCustomPlayerUrl?.includes('/media_cache/');
-    const healthSaysIncompatible = Boolean(hItem && hItem.compatibleVersionAvailable === false);
-    if (allUnsupportedByTracks || incompatibleCodecOnly || (Boolean(movie.requiresAudioFallbackOrRemux) && healthSaysIncompatible)) {
+      codecs.every((c) => /ac-?3|eac-?3|ec-3|dts|truehd|mlp/.test(c));
+    const healthSaysIncompatible = hItem?.compatibleVersionAvailable === false;
+    if (!hasCompatibleVersion && (allUnsupportedByTracks || incompatibleCodecOnly ||
+        (movie.requiresAudioFallbackOrRemux && healthSaysIncompatible))) {
       badges.push({ code: 'no_compat_audio', label: 'Sem áudio compatível', cls: 'danger' });
     }
 
