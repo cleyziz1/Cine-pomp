@@ -158,11 +158,12 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
     await page.click('#cancelDeleteModalBtn');
     await expect(delModal).toBeHidden();
 
+    let canDeletePermanently = false;
     await page.route('**/api/admin/drive/status', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ read: true, write: true, writable: true, mode: 'read_write' })
+        body: JSON.stringify({ read: true, write: true, canDeletePermanently })
       });
     });
     await page.click('#refreshDriveStatusBtn');
@@ -170,6 +171,12 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
 
     await row.locator('.del-mgr-btn').click();
     await expect(delModal).toBeVisible();
+    await expect(page.locator('#deleteModePermanentRadio')).toBeDisabled();
+    await page.click('#cancelDeleteModalBtn');
+    canDeletePermanently = true;
+    await page.click('#refreshDriveStatusBtn');
+    await expect(page.locator('#adminDriveStatusText')).toHaveText('Drive: escrita liberada ✅');
+    await row.locator('.del-mgr-btn').click();
     await expect(page.locator('#deleteModePermanentRadio')).toBeEnabled();
 
     await page.check('#deleteModePermanentRadio');
@@ -217,6 +224,17 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
 
     const restoreBtn = tombRow.locator('.restore-tombstone-btn');
     await expect(restoreBtn).toBeVisible();
+    const restorePath = '**/api/drive/movies/' + createdMovie.id + '/restore';
+    await page.route(restorePath, (route) => route.fulfill({ status: 202, json: { success: true, drive: { status: 'queued' } } }));
+    const dialogMessage = new Promise((resolve) => page.once('dialog', async (dialog) => {
+      await dialog.accept();
+      resolve(dialog.message());
+    }));
+    await restoreBtn.click();
+    expect(await dialogMessage).toContain('Restauração aguardando o Google Drive');
+    await expect(tombRow).toBeVisible();
+    await expect(page.locator(`.stream-card[data-id="${createdMovie.id}"]`)).toHaveCount(0);
+    await page.unroute(restorePath);
     await restoreBtn.click();
 
     await expect(page.locator(`#removedMoviesList .addon-row-item[data-tombstone-id="${createdMovie.id}"]`)).toHaveCount(0);
@@ -284,6 +302,8 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
           year: '2021',
           category: 'Terror',
           poster: '/assets/poster-placeholder.svg',
+          backdrop: '/assets/poster-placeholder.svg',
+          featured: true,
           possibleTruncatedAudio: true,
           audioCodecs: ['aac'],
           audioTracks: [{ index: 0, language: 'pt-BR', codec: 'aac', browserSupported: true, languageConfidence: 'tag' }]
@@ -345,8 +365,12 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
     await loginAsAdminInUi(page, adminPw);
     await page.evaluate(() => localStorage.removeItem('cp_admin_tombstones_v1'));
     await page.reload({ waitUntil: 'networkidle' });
+    await expect(page.locator('#heroTitle')).toHaveText('Filme Audio Cortado Final');
 
     await ensureDriveManagerOpen(page);
+    await page.route('**/api/admin/drive/status', (route) => route.fulfill({ json: { write: true, canDeletePermanently: true } }));
+    await page.click('#refreshDriveStatusBtn');
+    await expect(page.locator('#adminDriveStatusText')).toHaveText('Drive: escrita liberada ✅');
     await expect(page.locator('#mgrAudioIssuesCount')).toHaveText('4');
 
     await expect(page.locator('#managerMoviesList')).toContainText('Sem áudio compatível');
@@ -365,6 +389,8 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
     const healthyCardHandle = await page.locator('.stream-card[data-id="drive_1AudioOkPtBr000001"]').first().elementHandle();
     await page.click('#adminBulkDeleteBtn');
     await expect(page.locator('#adminDeleteConfirmModal')).toBeVisible();
+    await expect(page.locator('#deleteModePermanentRadio')).toBeDisabled();
+    await expect(page.locator('#permanentDeleteBatchHint')).toBeVisible();
     await page.click('#confirmDeleteModalBtn');
 
     await expect(page.locator('#adminBulkResultsPanel')).toBeVisible();
@@ -383,6 +409,7 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
       page.locator('.stream-card[data-id="drive_1AudioTruncated005"]').first(),
       'Card cuja exclusão falhou deve ser restaurado cirurgicamente no catálogo'
     ).toBeAttached();
+    await expect(page.locator('#heroTitle')).toHaveText('Filme Audio Cortado Final');
 
     const retryBtn = page.locator('#adminBulkResultsPanel .retry-bulk-item-btn[data-movie-id="drive_1AudioTruncated005"]');
     await expect(retryBtn).toBeVisible();
@@ -392,6 +419,7 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
     await expect(
       page.locator('#adminBulkResultsPanel [data-result-movie-id="drive_1AudioTruncated005"]')
     ).toContainText('✔ Enviado para a lixeira');
+    await expect(page.locator('#heroTitle')).toHaveText('Filme Dublado PT-BR Integro');
   });
 
   test('Tarefas 5 & 7 — Edição com 3 modos de capa + prévia + status Catálogo/Drive separados, e Upload retomável / Substituir arquivo', async ({
@@ -480,10 +508,13 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
       });
     });
 
-    let putCalls = 0;
+    const sentRanges = [];
     await page.route('**/api/admin/drive/uploads/mock-put', async (route) => {
-      putCalls += 1;
-      if (putCalls === 1) {
+      const range = route.request().headers()['content-range'];
+      sentRanges.push(range);
+      if (sentRanges.length === 1 || sentRanges.length === 3) {
+        await route.abort('failed');
+      } else if (sentRanges.length === 2) {
         await route.fulfill({ status: 308, headers: { Range: 'bytes=0-1023' }, body: '' });
       } else {
         await route.fulfill({
@@ -524,11 +555,15 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
       buffer: Buffer.alloc(2048, 0x42)
     });
     await page.click('#startResumableUploadBtn');
+    await expect(page.locator('#retryUploadBtn')).toBeVisible();
+    await page.click('#retryUploadBtn');
+    await expect(page.locator('#retryUploadBtn')).toBeVisible();
+    await page.click('#retryUploadBtn');
 
     await expect(page.locator('#uploadStatusMessage')).toContainText(
       'Arquivo substituído com sucesso! Título e capa mantidos'
     );
-    expect(putCalls).toBe(2);
+    expect(sentRanges).toEqual(['bytes 0-1023/2048', 'bytes */2048', 'bytes 1024-2047/2048', 'bytes */2048']);
 
     await page.request.delete(`${apiURL}/api/drive/movies/${encodeURIComponent(movie.id)}`, {
       headers: { Authorization: `Bearer ${token}` }

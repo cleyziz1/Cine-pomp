@@ -3451,7 +3451,7 @@
   const uploadProgressLabel = document.getElementById('uploadProgressLabel');
   const uploadStatusMessage = document.getElementById('uploadStatusMessage');
 
-  let adminDriveState = { writable: false, mode: 'read_only', checked: false };
+  let adminDriveState = { writable: false, canDeletePermanently: false, mode: 'read_only', checked: false };
   const selectedManagerMovieIds = new Set();
   let mgrOnlyAudioIssues = false;
   let mgrSearchQuery = '';
@@ -3521,7 +3521,7 @@
         adminDriveStatusText.textContent = 'Somente leitura ⚠️: configurar conta de serviço (veja docs/ADMIN_DRIVE.md)';
         return;
       }
-      adminDriveApiV2Available = true;
+      adminDriveApiV2Available = res.ok;
       if (!res.ok || data.status === 'error') {
         adminDriveState = { writable: false, mode: 'error', checked: true };
         adminDriveStatusBanner.classList.remove('writable', 'readonly');
@@ -3532,7 +3532,12 @@
       const isWritable = Boolean(
         data.write === true || data.writable === true || data.writeEnabled === true || data.mode === 'read_write'
       );
-      adminDriveState = { writable: isWritable, mode: isWritable ? 'read_write' : 'read_only', checked: true };
+      adminDriveState = {
+        writable: isWritable,
+        canDeletePermanently: isWritable && data.canDeletePermanently === true,
+        mode: isWritable ? 'read_write' : 'read_only',
+        checked: true
+      };
       adminDriveStatusBanner.classList.remove('writable', 'readonly', 'error');
       if (isWritable) {
         adminDriveStatusBanner.classList.add('writable');
@@ -3546,6 +3551,8 @@
       adminDriveStatusBanner.classList.remove('writable', 'readonly');
       adminDriveStatusBanner.classList.add('error');
       adminDriveStatusText.textContent = '⚠ Estado do Drive: Não foi possível falar com o servidor.';
+    } finally {
+      if (pendingDeleteTargets.length) updateDeleteModalButtonState();
     }
   }
 
@@ -3870,6 +3877,10 @@
       });
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
+        if (res.status === 202 || data.drive?.status === 'queued') {
+          alert('Restauração aguardando o Google Drive. O filme reaparecerá após a confirmação.');
+          return;
+        }
         restoredMovie = data.movie || null;
       } else if (res.status === 404 || res.status === 405) {
         const rawUrl = tomb.rawUrl || (tomb.driveFileId ? `https://drive.google.com/file/d/${tomb.driveFileId}/view` : '');
@@ -3983,12 +3994,13 @@
     });
   }
 
-  function syncHeroBannerWithActiveCatalog() {
+  function syncHeroBannerWithActiveCatalog(preferredId) {
     if (!heroBanner) return;
-    if (currentHeroMovie && allDriveMovies.some((m) => m.id === currentHeroMovie.id)) {
+    const preferred = preferredId && allDriveMovies.find((movie) => movie.id === preferredId);
+    if (!preferred && currentHeroMovie && allDriveMovies.some((m) => m.id === currentHeroMovie.id)) {
       return;
     }
-    const nextHero = allDriveMovies.find((m) => m.featured && m.backdrop) || allDriveMovies[0] || null;
+    const nextHero = preferred || allDriveMovies.find((m) => m.featured && m.backdrop) || allDriveMovies[0] || null;
     currentHeroMovie = nextHero;
     if (!nextHero) {
       heroBanner.classList.add('hidden');
@@ -4009,7 +4021,7 @@
 
   function updateDeleteModalButtonState() {
     if (!confirmDeleteModalBtn) return;
-    const canPermDelete = Boolean(adminDriveState.writable);
+    const canPermDelete = adminDriveState.canDeletePermanently === true && pendingDeleteTargets.length === 1;
     if (deleteModePermanentRadio) {
       deleteModePermanentRadio.disabled = !canPermDelete;
       if (!canPermDelete && deleteModePermanentRadio.checked) {
@@ -4020,8 +4032,10 @@
     const isPerm = Boolean(canPermDelete && deleteModePermanentRadio && deleteModePermanentRadio.checked);
     if (permanentDeleteConfirmWrap) permanentDeleteConfirmWrap.classList.toggle('hidden', !isPerm);
     if (deleteModalReadOnlyHint) {
-      deleteModalReadOnlyHint.classList.toggle('hidden', canPermDelete || isPerm);
+      deleteModalReadOnlyHint.classList.toggle('hidden', adminDriveState.writable);
     }
+    const batchHint = document.getElementById('permanentDeleteBatchHint');
+    if (batchHint) batchHint.classList.toggle('hidden', pendingDeleteTargets.length <= 1);
     if (isPerm) {
       const expected = permanentDeleteExpectedTitle ? permanentDeleteExpectedTitle.textContent.trim() : '';
       const typed = permanentDeleteConfirmInput ? permanentDeleteConfirmInput.value.trim() : '';
@@ -4029,8 +4043,9 @@
       confirmDeleteModalBtn.className = 'btn-danger-solid btn-sm';
       confirmDeleteModalBtn.disabled = !expected || typed !== expected;
     } else {
-      confirmDeleteModalBtn.textContent =
-        pendingDeleteTargets.length > 1
+      confirmDeleteModalBtn.textContent = !adminDriveState.writable
+        ? 'Remover do catálogo'
+        : pendingDeleteTargets.length > 1
           ? `🗑️ Mover ${pendingDeleteTargets.length} para a lixeira`
           : '🗑️ Mover para a lixeira';
       confirmDeleteModalBtn.className = 'btn-gold btn-sm';
@@ -4077,7 +4092,7 @@
         body: JSON.stringify({
           mode,
           permanent: isPerm,
-          confirm: isPerm ? confirmTitle || movie.title : undefined,
+          confirm: isPerm ? confirmTitle : undefined,
           reason,
           confirmTitle
         })
@@ -4094,18 +4109,19 @@
 
   async function executeMoviesDeletion(moviesToDelete, { mode = 'trash', reason = '', confirmTitle = '', isRetry = false } = {}) {
     if (!isAdminUser() || !Array.isArray(moviesToDelete) || moviesToDelete.length === 0) return;
+    if (mode === 'permanent' && (adminDriveState.canDeletePermanently !== true || moviesToDelete.length !== 1 ||
+        !confirmTitle || confirmTitle !== String(moviesToDelete[0].title || '').trim())) return;
     if (!isRetry) bulkResultsRecords.clear();
 
-    const originalPositions = new Map();
+    const originalPositions = new Map(allDriveMovies.map((movie, index) => [movie.id, index]));
+    const originalHeroId = currentHeroMovie?.id;
     const removedDomPlacements = new Map();
+    const catalogNodes = Array.from(document.querySelectorAll('.stream-card[data-id]'));
     for (const mv of moviesToDelete) {
-      const idx = allDriveMovies.findIndex((x) => x.id === mv.id);
-      originalPositions.set(mv.id, idx >= 0 ? idx : 0);
       selectedManagerMovieIds.delete(mv.id);
       allDriveMovies = allDriveMovies.filter((x) => x.id !== mv.id);
-      const existingNodes = Array.from(
-        document.querySelectorAll(`.stream-card[data-id="${CSS.escape(mv.id)}"]`)
-      ).map((node) => ({ node, parent: node.parentNode, nextSibling: node.nextSibling }));
+      const existingNodes = catalogNodes.filter((node) => node.dataset.id === mv.id)
+        .map((node) => ({ node, parent: node.parentNode, following: catalogNodes.slice(catalogNodes.indexOf(node) + 1) }));
       removedDomPlacements.set(mv.id, existingNodes);
       removeMovieCardsFromCatalogDomInPlace(mv.id);
       if (managerMoviesList) {
@@ -4132,21 +4148,14 @@
     let perItemOutcomes = null;
     if (moviesToDelete.length > 1) {
       try {
-        const isPermBulk = mode === 'permanent';
-        const confirmationsMap = {};
-        if (isPermBulk) {
-          for (const m of moviesToDelete) confirmationsMap[m.id] = m.title;
-        }
         const bulkRes = await fetch('/api/drive/movies/bulk-delete', {
           method: 'POST',
           headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             ids: moviesToDelete.map((m) => m.id),
-            mode,
-            permanent: isPermBulk,
-            confirmations: isPermBulk ? confirmationsMap : undefined,
-            reason,
-            confirmTitle
+            mode: 'trash',
+            permanent: false,
+            reason
           })
         });
         if (bulkRes.ok) {
@@ -4193,12 +4202,12 @@
         }
       }
 
-      if (outcome && outcome.ok) {
+      if (outcome && (outcome.ok || (outcome.data?.success === true && outcome.data.removedId))) {
         successCount += 1;
         const rawSrvAction =
           (outcome.data && outcome.data.drive && outcome.data.drive.status) ||
           (outcome.data && (outcome.data.driveAction || outcome.data.driveState)) ||
-          (mode === 'permanent' ? (adminDriveState.writable ? 'deleted_permanently' : 'catalog_only') : adminDriveState.writable ? 'trashed' : 'catalog_only');
+          'catalog_only';
         const srvAction = rawSrvAction === 'skipped_no_credentials' ? 'catalog_only' : rawSrvAction;
         let resultLabel = '✔ Enviado para a lixeira';
         if (srvAction === 'moved_to_removed_folder' || srvAction === 'moved_to_removed' || srvAction === 'moved') {
@@ -4207,8 +4216,10 @@
           resultLabel = '⏳ Tentando de novo';
         } else if (srvAction === 'deleted_permanently') {
           resultLabel = '✔ Excluído definitivamente do Drive';
-        } else if (srvAction === 'catalog_only' || !adminDriveState.writable) {
-          resultLabel = '✔ Enviado para a lixeira (apenas no catálogo — Drive somente leitura)';
+        } else if (srvAction === 'failed') {
+          resultLabel = `⚠ Removido do catálogo. Drive: ${translateAdminDriveError(0, { error: outcome.data?.drive?.detail })}`;
+        } else if (srvAction === 'catalog_only') {
+          resultLabel = '✔ Removido apenas do catálogo';
         }
 
         bulkResultsRecords.set(mv.id, {
@@ -4242,18 +4253,19 @@
         }
       } else {
         const failReason = translateAdminDriveError(outcome ? outcome.status : 0, outcome ? outcome.data : {});
-        const restoreIdx = originalPositions.get(mv.id) || 0;
+        const originalIndex = originalPositions.get(mv.id) ?? Infinity;
         if (!allDriveMovies.some((x) => x.id === mv.id)) {
-          allDriveMovies.splice(Math.min(restoreIdx, allDriveMovies.length), 0, mv);
+          const nextIndex = allDriveMovies.findIndex((movie) => (originalPositions.get(movie.id) ?? Infinity) > originalIndex);
+          allDriveMovies.splice(nextIndex < 0 ? allDriveMovies.length : nextIndex, 0, mv);
         }
         const placements = removedDomPlacements.get(mv.id) || [];
         for (const p of placements) {
           if (p.parent && p.parent.isConnected) {
-            const refNode = p.nextSibling && p.nextSibling.parentNode === p.parent ? p.nextSibling : null;
+            const refNode = p.following.find((node) => node.parentNode === p.parent) || null;
             p.parent.insertBefore(p.node, refNode);
           }
         }
-        syncHeroBannerWithActiveCatalog();
+        syncHeroBannerWithActiveCatalog(mv.id === originalHeroId ? originalHeroId : undefined);
         saveLocalMoviesBackup(allDriveMovies);
         renderManagerMoviesList(allDriveMovies);
         bulkResultsRecords.set(mv.id, {
@@ -4397,15 +4409,13 @@
           signal: controller.signal
         });
         if (putRes.status === 308 || (putRes.status >= 200 && putRes.status < 300)) {
-          session.offset = end;
+          const previousOffset = session.offset;
+          await applyResumableUploadResponse(session, putRes);
+          if (session.offset <= previousOffset) throw new Error('O Drive não confirmou o bloco enviado.');
           const pct = Math.min(100, Math.round((session.offset / total) * 100));
           if (uploadProgressBarFill) uploadProgressBarFill.style.width = `${pct}%`;
           if (uploadProgressLabel) {
             uploadProgressLabel.textContent = `${pct}% (${(session.offset / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB)`;
-          }
-          if (putRes.status >= 200 && putRes.status < 300) {
-            const respJson = await putRes.json().catch(() => ({}));
-            if (respJson && respJson.id) session.uploadedDriveFileId = respJson.id;
           }
         } else {
           const errBody = await putRes.json().catch(() => ({}));
@@ -4570,38 +4580,48 @@
     });
   }
 
-  async function probeResumableUploadOffset(session) {
-    if (!session || !session.uploadUrl) return;
+  async function applyResumableUploadResponse(session, response) {
+    if (response.ok) {
+      const data = await response.json().catch(() => ({}));
+      session.uploadedDriveFileId = data.id || session.uploadedDriveFileId;
+      session.offset = session.file.size;
+      return;
+    }
+    if (response.status !== 308) throw new Error('Não foi possível confirmar o progresso no Drive.');
+    const range = response.headers.get('Range');
+    const match = range && /^bytes=0-(\d+)$/i.exec(range.trim());
+    const offset = match ? Number(match[1]) + 1 : 0;
+    if ((range && !match) || offset >= session.file.size) throw new Error('Posição de envio inválida no Drive.');
+    session.offset = offset;
+  }
+
+  async function resumeAdminUpload() {
+    const session = activeUploadSession;
+    if (!session?.uploadUrl || session.resuming) return;
+    session.resuming = true;
     try {
-      const probe = await fetch(session.uploadUrl, {
-        method: 'PUT',
-        headers: { 'Content-Range': `bytes */${session.file.size}` }
-      });
-      if (probe.status === 308) {
-        const rangeHdr = probe.headers.get('range') || '';
-        const m = /bytes=0-(\d+)/i.exec(rangeHdr);
-        if (m) session.offset = Number(m[1]) + 1;
+      if (session.offset < session.file.size) {
+        const probe = await fetch(session.uploadUrl, {
+          method: 'PUT',
+          headers: { 'Content-Range': `bytes */${session.file.size}` }
+        });
+        await applyResumableUploadResponse(session, probe);
       }
-    } catch (_) {}
+      if (activeUploadSession !== session) return;
+      session.paused = false;
+      await pumpResumableUploadSession(session);
+    } catch (_) {
+      if (activeUploadSession === session && uploadStatusMessage) {
+        uploadStatusMessage.classList.remove('hidden');
+        uploadStatusMessage.textContent = '⚠ Não foi possível consultar o progresso do envio. Tente novamente.';
+      }
+    } finally {
+      session.resuming = false;
+    }
   }
 
-  if (resumeUploadBtn) {
-    resumeUploadBtn.addEventListener('click', async () => {
-      if (!activeUploadSession) return;
-      await probeResumableUploadOffset(activeUploadSession);
-      activeUploadSession.paused = false;
-      await pumpResumableUploadSession(activeUploadSession);
-    });
-  }
-
-  if (retryUploadBtn) {
-    retryUploadBtn.addEventListener('click', async () => {
-      if (!activeUploadSession) return;
-      await probeResumableUploadOffset(activeUploadSession);
-      activeUploadSession.paused = false;
-      await pumpResumableUploadSession(activeUploadSession);
-    });
-  }
+  if (resumeUploadBtn) resumeUploadBtn.addEventListener('click', resumeAdminUpload);
+  if (retryUploadBtn) retryUploadBtn.addEventListener('click', resumeAdminUpload);
 
   function openDriveManager() {
     if (!isAdminUser()) {
@@ -5007,7 +5027,7 @@
       }
 
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
+      if (!res.ok && !(data.success === true && data.movie)) {
         setEditSaveStatusBadges({
           catalogState: 'warn',
           catalogText: `Catálogo ⚠: ${translateAdminDriveError(res.status, data)}`,
@@ -5023,15 +5043,12 @@
       if (driveSync && (driveSync.status === 'saved' || driveSync.status === 'renamed' || driveSync.status === 'updated')) {
         driveBadgeState = 'ok';
         driveBadgeText = 'Salvo no Drive ✔';
-      } else if (driveSync && driveSync.status === 'pending') {
+      } else if (driveSync && ['pending', 'queued'].includes(driveSync.status)) {
         driveBadgeState = 'pending';
         driveBadgeText = 'Salvo no Drive ⏳';
       } else if (driveSync && driveSync.status === 'failed') {
         driveBadgeState = 'warn';
         driveBadgeText = `Salvo no Drive ⚠ (${translateAdminDriveError(0, { error: driveSync.error || driveSync.detail })})`;
-      } else if (!renameInDrive && adminDriveState.writable) {
-        driveBadgeState = 'ok';
-        driveBadgeText = 'Salvo no Drive ✔ (arquivo preservado)';
       }
 
       setEditSaveStatusBadges({
