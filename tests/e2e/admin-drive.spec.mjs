@@ -153,7 +153,24 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
       'Remove do Cine Pompeia e envia o arquivo para a lixeira do Google Drive (recuperável por 30 dias).'
     );
     await expect(page.locator('#deleteModeTrashRadio')).toBeChecked();
+    await expect(page.locator('#deleteModePermanentRadio')).toBeDisabled();
     await expect(page.locator('#confirmDeleteModalBtn')).toBeEnabled();
+    await page.click('#cancelDeleteModalBtn');
+    await expect(delModal).toBeHidden();
+
+    await page.route('**/api/admin/drive/status', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ read: true, write: true, writable: true, mode: 'read_write' })
+      });
+    });
+    await page.click('#refreshDriveStatusBtn');
+    await expect(page.locator('#adminDriveStatusText')).toHaveText('Drive: escrita liberada ✅');
+
+    await row.locator('.del-mgr-btn').click();
+    await expect(delModal).toBeVisible();
+    await expect(page.locator('#deleteModePermanentRadio')).toBeEnabled();
 
     await page.check('#deleteModePermanentRadio');
     await expect(page.locator('#permanentDeleteConfirmWrap')).toBeVisible();
@@ -167,6 +184,7 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
 
     await page.check('#deleteModeTrashRadio');
     await expect(page.locator('#confirmDeleteModalBtn')).toBeEnabled();
+    await page.unroute('**/api/admin/drive/status');
 
     const screenshotDir = process.env.ADMIN_UI_SCREENSHOT_DIR || '';
     if (screenshotDir) {

@@ -2349,27 +2349,34 @@
     );
   }
 
-  function mergeServerTombstones(serverList) {
+  function mergeServerTombstones(serverList, { authoritative = false } = {}) {
     if (!Array.isArray(serverList)) return;
-    const byId = new Map();
+    const prevById = new Map();
     for (const item of removedTombstones) {
-      if (item && item.id) byId.set(item.id, item);
+      if (item && item.id) prevById.set(item.id, item);
     }
+    const nextById = authoritative ? new Map() : new Map(prevById);
     for (const srv of serverList) {
       if (!srv) continue;
       const tid = srv.id || (srv.driveFileId ? `drive_${srv.driveFileId}` : '');
       if (!tid) continue;
-      const prev = byId.get(tid) || {};
-      const rawReason = srv.reason || prev.reason || '';
+      const prev = prevById.get(tid) || {};
+      const srvReason = String(srv.reason || '').trim();
+      const prevCustomReason =
+        prev.reason && prev.reason !== 'removed_by_admin' && prev.reason !== 'Excluído pelo administrador'
+          ? prev.reason
+          : '';
       const humanReason =
-        !rawReason || rawReason === 'removed_by_admin' ? 'Excluído pelo administrador' : rawReason;
+        !srvReason || srvReason === 'removed_by_admin'
+          ? prevCustomReason || 'Excluído pelo administrador'
+          : srvReason;
       const srvDriveSt =
         (srv.drive && typeof srv.drive === 'object' ? srv.drive.status : '') ||
         srv.driveState ||
         srv.driveAction ||
         prev.driveState ||
         'catalog_only';
-      byId.set(tid, {
+      nextById.set(tid, {
         ...prev,
         ...srv,
         id: tid,
@@ -2379,7 +2386,7 @@
         driveState: srvDriveSt === 'skipped_no_credentials' ? 'catalog_only' : srvDriveSt
       });
     }
-    removedTombstones = Array.from(byId.values()).sort(
+    removedTombstones = Array.from(nextById.values()).sort(
       (a, b) => new Date(b.removedAt || 0).getTime() - new Date(a.removedAt || 0).getTime()
     );
     persistStoredTombstones(removedTombstones);
@@ -2404,16 +2411,22 @@
           if (Array.isArray(data.movies)) {
             loadedFromServer = true;
             lastKnownCatalogCount = data.movies.length;
+            const activeIds = new Set();
+            const activeDriveIds = new Set();
             for (const m of data.movies) {
-              if (
-                m &&
-                m.id &&
-                m.id !== 'demo_1' &&
-                m.id !== 'demo_2' &&
-                m.status !== 'unavailable' &&
-                !isMovieTombstonedLocally(m.id, m.driveFileId)
-              ) {
+              if (m && m.id && m.id !== 'demo_1' && m.id !== 'demo_2' && m.status !== 'unavailable') {
+                activeIds.add(m.id);
+                if (m.driveFileId) activeDriveIds.add(m.driveFileId);
                 mergedMap.set(m.id, m);
+              }
+            }
+            if (removedTombstones.length > 0) {
+              const cleaned = removedTombstones.filter(
+                (t) => !activeIds.has(t.id) && (!t.driveFileId || !activeDriveIds.has(t.driveFileId))
+              );
+              if (cleaned.length !== removedTombstones.length) {
+                removedTombstones = cleaned;
+                persistStoredTombstones(removedTombstones);
               }
             }
           }
@@ -3497,8 +3510,8 @@
         cache: 'no-store'
       });
       const data = await res.json().catch(() => ({}));
-      if (adminDriveRunbookLink && data && typeof data.docsUrl === 'string' && data.docsUrl.trim()) {
-        adminDriveRunbookLink.href = data.docsUrl.startsWith('/') ? data.docsUrl : `/${data.docsUrl}`;
+      if (adminDriveRunbookLink && data && typeof data.docsUrl === 'string' && /^https:\/\//i.test(data.docsUrl.trim())) {
+        adminDriveRunbookLink.href = data.docsUrl.trim();
       }
       if (res.status === 404 || res.status === 501) {
         adminDriveApiV2Available = false;
@@ -3550,7 +3563,7 @@
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
         const list = Array.isArray(data) ? data : data.removedMovies || data.items || [];
-        mergeServerTombstones(list);
+        mergeServerTombstones(list, { authoritative: true });
       }
     } catch (_) {}
     renderRemovedMoviesTab();
@@ -3965,12 +3978,44 @@
     });
   }
 
+  function syncHeroBannerWithActiveCatalog() {
+    if (!heroBanner) return;
+    if (currentHeroMovie && allDriveMovies.some((m) => m.id === currentHeroMovie.id)) {
+      return;
+    }
+    const nextHero = allDriveMovies.find((m) => m.featured && m.backdrop) || allDriveMovies[0] || null;
+    currentHeroMovie = nextHero;
+    if (!nextHero) {
+      heroBanner.classList.add('hidden');
+      return;
+    }
+    heroBanner.classList.remove('hidden');
+    const bgUrl = nextHero.backdrop || nextHero.poster || '/assets/poster-placeholder.svg';
+    heroBanner.style.backgroundImage = `url('${bgUrl}')`;
+    const hasValidHeroRating = nextHero.rating && !Number.isNaN(Number(nextHero.rating)) && Number(nextHero.rating) > 0;
+    if (heroRating) {
+      heroRating.textContent = hasValidHeroRating ? `⭐ ${nextHero.rating}` : '';
+      heroRating.classList.toggle('hidden', !hasValidHeroRating);
+    }
+    if (heroYear) heroYear.textContent = nextHero.year || 'HD';
+    if (heroTitle) heroTitle.textContent = nextHero.title;
+    if (heroOverview) heroOverview.textContent = nextHero.overview || '';
+  }
+
   function updateDeleteModalButtonState() {
     if (!confirmDeleteModalBtn) return;
-    const isPerm = Boolean(deleteModePermanentRadio && deleteModePermanentRadio.checked);
+    const canPermDelete = Boolean(adminDriveState.writable);
+    if (deleteModePermanentRadio) {
+      deleteModePermanentRadio.disabled = !canPermDelete;
+      if (!canPermDelete && deleteModePermanentRadio.checked) {
+        deleteModePermanentRadio.checked = false;
+        if (deleteModeTrashRadio) deleteModeTrashRadio.checked = true;
+      }
+    }
+    const isPerm = Boolean(canPermDelete && deleteModePermanentRadio && deleteModePermanentRadio.checked);
     if (permanentDeleteConfirmWrap) permanentDeleteConfirmWrap.classList.toggle('hidden', !isPerm);
     if (deleteModalReadOnlyHint) {
-      deleteModalReadOnlyHint.classList.toggle('hidden', Boolean(adminDriveState.writable) || isPerm);
+      deleteModalReadOnlyHint.classList.toggle('hidden', canPermDelete || isPerm);
     }
     if (isPerm) {
       const expected = permanentDeleteExpectedTitle ? permanentDeleteExpectedTitle.textContent.trim() : '';
@@ -4069,6 +4114,7 @@
       });
     }
     if (managerMoviesCount) managerMoviesCount.textContent = String(allDriveMovies.length);
+    syncHeroBannerWithActiveCatalog();
     saveLocalMoviesBackup(allDriveMovies);
     updateBulkActionBarUi();
     renderBulkResultsPanel();
@@ -4189,6 +4235,11 @@
           allDriveMovies.splice(Math.min(restoreIdx, allDriveMovies.length), 0, mv);
         }
         saveLocalMoviesBackup(allDriveMovies);
+        renderCatalogFromMoviesList(
+          allDriveMovies,
+          currentCategory,
+          globalSearchInput ? globalSearchInput.value.trim() : ''
+        );
         renderManagerMoviesList(allDriveMovies);
         bulkResultsRecords.set(mv.id, {
           id: mv.id,
@@ -4500,20 +4551,25 @@
     });
   }
 
+  async function probeResumableUploadOffset(session) {
+    if (!session || !session.uploadUrl) return;
+    try {
+      const probe = await fetch(session.uploadUrl, {
+        method: 'PUT',
+        headers: { 'Content-Range': `bytes */${session.file.size}` }
+      });
+      if (probe.status === 308) {
+        const rangeHdr = probe.headers.get('range') || '';
+        const m = /bytes=0-(\d+)/i.exec(rangeHdr);
+        if (m) session.offset = Number(m[1]) + 1;
+      }
+    } catch (_) {}
+  }
+
   if (resumeUploadBtn) {
     resumeUploadBtn.addEventListener('click', async () => {
       if (!activeUploadSession) return;
-      try {
-        const probe = await fetch(activeUploadSession.uploadUrl, {
-          method: 'PUT',
-          headers: { 'Content-Range': `bytes */${activeUploadSession.file.size}` }
-        });
-        if (probe.status === 308) {
-          const rangeHdr = probe.headers.get('range') || '';
-          const m = /bytes=0-(\d+)/i.exec(rangeHdr);
-          if (m) activeUploadSession.offset = Number(m[1]) + 1;
-        }
-      } catch (_) {}
+      await probeResumableUploadOffset(activeUploadSession);
       activeUploadSession.paused = false;
       await pumpResumableUploadSession(activeUploadSession);
     });
@@ -4522,6 +4578,7 @@
   if (retryUploadBtn) {
     retryUploadBtn.addEventListener('click', async () => {
       if (!activeUploadSession) return;
+      await probeResumableUploadOffset(activeUploadSession);
       activeUploadSession.paused = false;
       await pumpResumableUploadSession(activeUploadSession);
     });
@@ -4975,8 +5032,19 @@
         }
         const existingIdx = allDriveMovies.findIndex((m) => m.id === savedMovie.id);
         if (existingIdx >= 0) {
+          const prevMovie = allDriveMovies[existingIdx];
+          const categoryChanged = String(prevMovie.category || '') !== String(savedMovie.category || '');
+          const isCurrentHero = Boolean(currentHeroMovie && currentHeroMovie.id === savedMovie.id);
           allDriveMovies[existingIdx] = savedMovie;
-          updateMovieCardInCatalogDomInPlace(savedMovie);
+          if (categoryChanged || isCurrentHero) {
+            renderCatalogFromMoviesList(
+              allDriveMovies,
+              currentCategory,
+              globalSearchInput ? globalSearchInput.value.trim() : ''
+            );
+          } else {
+            updateMovieCardInCatalogDomInPlace(savedMovie);
+          }
         } else {
           allDriveMovies.unshift(savedMovie);
           renderCatalogFromMoviesList(allDriveMovies, 'all', '');
