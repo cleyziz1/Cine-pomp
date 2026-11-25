@@ -1759,7 +1759,7 @@ app.get('/api/admin/movies-health', requireAdmin, (req, res) => {
 // POMPEIA2GETHER — Endpoints Administrativos de Identificação Automática de Filmes (TMDB)
 app.get('/api/admin/tmdb/diagnose', requireAdmin, async (_req, res) => {
   const diag = await diagnoseTmdbConnection(getLocalTmdbAuth());
-  res.status(diag.ok ? 200 : 502).json({
+  res.status(diag.ok || diag.authMode === 'none' ? 200 : 502).json({
     ...diag,
     environment: 'nodejs_local_server'
   });
