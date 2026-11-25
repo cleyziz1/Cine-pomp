@@ -7,6 +7,10 @@
   "cleanUrls": false,
   "rewrites": [
     {
+      "source": "/drive_catalog.json",
+      "destination": "https://cine-pomp.cz-santosf.workers.dev/drive_catalog.json"
+    },
+    {
       "source": "/api/:path*",
       "destination": "https://cine-pomp.cz-santosf.workers.dev/api/:path*"
     },
