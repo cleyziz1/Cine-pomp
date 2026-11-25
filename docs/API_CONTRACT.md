@@ -24,6 +24,7 @@ A Fase 1 retorna `drive.status: "skipped_no_credentials"` com detalhe indicando 
 - `POST /api/drive/movies/bulk-delete` aceita até 25 IDs. Responde `{success:true,results:[{id,success,removedId,drive}...]}`; falhas individuais incluem `code`, `status` e `error`. Exclusão permanente em lote usa `confirmations`, objeto de títulos indexado pelos IDs enviados.
 - Na restauração, uma operação remota concorrente retorna 409. Falha temporária devolve 202 com `drive.status: "queued"`. A lápide é removida após a restauração confirmada. Adição por link pede restauração primeiro se o arquivo foi removido fisicamente.
 - `GET /api/admin/actions` devolve `{success:true,actions:[{at,action,driveFileId,title,status}]}` com até 200 eventos. Rotas de escrita gravam o resultado sem segredos.
+- O Drive deve confirmar o MIME de vídeo e a pasta configurada antes de uma escrita no arquivo. Se a trava recusar a operação, a resposta indica 403 e `drive.status: "failed"`. A lápide do DELETE ou os metadados locais já salvos no PUT continuam registrados. A restauração mantém a lápide até a confirmação.
 
 ## Edição e imagem de capa
 

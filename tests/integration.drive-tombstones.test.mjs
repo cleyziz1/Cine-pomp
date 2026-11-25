@@ -12,6 +12,7 @@ const replacement = 'TEST_DRIVE_VIDEO_00000002';
 const folder = 'TEST_DRIVE_FOLDER_0000001';
 const password = 'fixture-admin-password';
 const signingKey = 'fixture-signing-material-for-catalog';
+const jpeg = Uint8Array.of(255, 216, 255, 0, 255, 217);
 const video = { id: 'film-one', driveFileId: id, folderId: folder, title: 'Mesmo nome', fileName: 'Mesmo nome.mp4' };
 const fixture = () => ({ folders: [{ folderId: folder }], movies: [video], removedMovies: [] });
 
@@ -36,6 +37,23 @@ function adminApi(call, bearer) {
     method, headers: { Authorization: 'Bearer ' + bearer, 'Content-Type': 'application/json' },
     body: payload === undefined ? undefined : JSON.stringify(payload)
   });
+}
+
+async function verifyLocalCover(call, bearer, movieId = video.id) {
+  const form = new FormData();
+  form.set('metadata', JSON.stringify({ title: video.title }));
+  form.set('posterFile', new Blob([jpeg], { type: 'image/jpeg' }), 'test.jpg');
+  const edited = await call('/api/drive/movies/' + movieId, {
+    method: 'PUT', headers: { Authorization: 'Bearer ' + bearer }, body: form
+  });
+  assert.equal(edited.status, 200);
+  const { movie, drive } = await edited.json();
+  assert.equal(drive.status, 'skipped_no_credentials');
+  const image = await call(movie.poster);
+  assert.equal(image.status, 200);
+  assert.match(image.headers.get('content-type'), /^image\/jpeg/);
+  assert.match(image.headers.get('etag'), /^"[a-f0-9]{64}"$/);
+  assert.deepEqual(new Uint8Array(await image.arrayBuffer()), jpeg);
 }
 
 test('legacy tombstones keep exact Drive IDs and do not affect same-name replacements', () => {
@@ -83,7 +101,10 @@ test('Worker keeps tombstones across seed reads, manual sync, restart and concur
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password })
   });
   assert.equal(auth.status, 200);
-  const admin = adminApi(fetchApi, (await auth.json()).token);
+  const { token } = await auth.json();
+  const admin = adminApi(fetchApi, token);
+  assert.equal((await fetchApi('/api/admin/drive/status')).status, 401);
+  assert.equal((await (await admin('/api/admin/drive/status')).json()).mode, 'none');
   const first = await fetchApi('/api/drive/catalog?refresh=1');
   assert.equal(first.status, 200);
   assert.equal(networkCalls, 0);
@@ -116,6 +137,9 @@ test('Worker keeps tombstones across seed reads, manual sync, restart and concur
   });
   assert.equal(add.status, 200);
   assert.deepEqual((await (await admin('/api/drive/removed')).json()).removedMovies, []);
+  await verifyLocalCover(fetchApi, token, (await (await fetchApi('/drive_catalog.json')).json()).movies[0].id);
+  const actions = await (await admin('/api/admin/actions')).json();
+  assert.equal(actions.actions[0].status, 'skipped_no_credentials');
 });
 
 test('Node saves and restores by ID with an isolated catalog file', async t => {
@@ -127,7 +151,8 @@ test('Node saves and restores by ID with an isolated catalog file', async t => {
     const server = require('./server.js').listen(0, '127.0.0.1', () => console.log('TEST_PORT=' + server.address().port));
   `;
   const processUnderTest = spawn(process.execPath, ['-e', code], { env: { ...process.env, VERCEL: '1',
-    ADMIN_PASSWORD: password, ADMIN_TOKEN_SECRET: signingKey, CINE_CATALOG_FILE: file }, stdio: ['ignore', 'pipe', 'pipe'] });
+    ADMIN_PASSWORD: password, ADMIN_TOKEN_SECRET: signingKey, CINE_CATALOG_FILE: file, GOOGLE_SERVICE_ACCOUNT_JSON: '',
+    GOOGLE_OAUTH_CLIENT_ID: '', GOOGLE_OAUTH_CLIENT_SECRET: '', GOOGLE_OAUTH_REFRESH_TOKEN: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(() => processUnderTest.kill());
   const port = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Servidor de teste não iniciou.')), 10_000);
@@ -142,7 +167,10 @@ test('Node saves and restores by ID with an isolated catalog file', async t => {
   const fetchApi = (path, init) => fetch('http://127.0.0.1:' + port + path, init);
   const login = await fetchApi('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ password }) });
-  const api = adminApi(fetchApi, (await login.json()).token);
+  const { token } = await login.json();
+  const api = adminApi(fetchApi, token);
+  assert.equal((await (await api('/api/admin/drive/status')).json()).write, false);
+  await verifyLocalCover(fetchApi, token);
   assert.equal((await api('/api/drive/movies/' + video.id, 'DELETE')).status, 200);
   assert.equal((await api('/api/drive/movies/' + id, 'DELETE')).status, 200);
   const saved = JSON.parse(await readFile(file));
@@ -153,4 +181,6 @@ test('Node saves and restores by ID with an isolated catalog file', async t => {
   const restored = JSON.parse(await readFile(file));
   assert.deepEqual(restored.tombstones, []);
   assert.deepEqual(restored.movies.map(movie => movie.driveFileId), [id]);
+  const result = await (await api('/api/drive/movies/bulk-delete', 'POST', { ids: [id, replacement] })).json();
+  assert.deepEqual(result.results.map(item => item.success), [true, false]);
 });

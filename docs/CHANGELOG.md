@@ -64,6 +64,10 @@
   - Removidas referências à antiga senha padrão das fixtures de teste.
   - Adicionados `"keep_vars": true` em `wrangler.jsonc`, script de pré-voo `scripts/preflight-secrets.mjs`, gerador local `scripts/setup-admin.mjs` (`npm run setup:admin`), workflows `.github/workflows/ci.yml` e `.github/workflows/deploy.yml`, e testes automatizados completos nos dois runtimes (`tests/integration.release-admin.test.mjs`).
 
+## 2026-11-25 · Admin e Google Drive, Fase 2
+
+O acesso do backend ao Google era de leitura. Node e Worker agora compartilham diagnóstico de credencial, trava por pasta e MIME, lixeira com fila de retentativa, restauração e espelhamento de metadados e JPEG. Em modo `none`, o catálogo e suas capas locais continuam editáveis. A escrita real aguarda a conta de serviço na pasta isolada.
+
 ## 2026-11-25 · Admin e Google Drive, Fase 1
 
 O catálogo aplicava descobertas antigas após uma exclusão e o Worker recompunha o estado pela semente. A exclusão agora grava uma lápide por ID, inclusive no histórico legado normalizado. O Durable Object usa revisão de snapshot. O fallback da SPA também lê o catálogo efetivo. A lista administrativa e a restauração estão em API_CONTRACT.md. A escrita no Google Drive depende da próxima fase e de teste em pasta isolada.

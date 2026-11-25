@@ -8,8 +8,11 @@ const zlib = require('zlib');
 const { spawn, execFile } = require('child_process');
 const { Readable } = require('stream');
 const { Server } = require('socket.io');
-const { CatalogError, catalogOnlyDrive, catalogRevision, normalizeTombstones, hiddenDriveIds,
-  listTombstones, addDriveMovie, removeDriveMovie, restoreDriveMovie } = require('./src/shared/catalog-tombstones.mjs');
+const { createDriveClient, driveFolders } = require('./src/shared/drive-write.mjs');
+const { driveCatalogOperations } = require('./src/shared/drive-catalog-ops.mjs');
+const { readDriveEdit, coverVersion, driveCoverPath, coverHeaders, EDIT_LIMIT } = require('./src/shared/drive-cover.mjs');
+const { CatalogError, catalogRevision, normalizeTombstones, hiddenDriveIds,
+  listTombstones, addDriveMovie } = require('./src/shared/catalog-tombstones.mjs');
 const {
   SECURITY_HEADERS,
   generateRequestId,
@@ -334,6 +337,7 @@ app.get('/api/health', (_req, res) => {
     },
     environment: process.env.NODE_ENV || 'development',
     adminConfigured: IS_ADMIN_CONFIGURED,
+    adminDriveWrite: adminDrive.mode !== 'none',
     officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
     totalMovies: Array.isArray(driveCatalog.movies) ? driveCatalog.movies.length : 0,
     timestamp: new Date().toISOString()
@@ -495,13 +499,42 @@ function saveDriveCatalog(catalog) {
   if (PUBLIC_CATALOG_FILE) {
     try {
       // A cópia pública precisa da lápide, mas o snapshot fica no armazenamento administrativo.
-      const { driveChangesPageToken: _token, ...publicCatalog } = next;
+      const { driveChangesPageToken: _token, adminDriveActions: _actions, ...publicCatalog } = next;
       atomicCatalogWrite(PUBLIC_CATALOG_FILE, JSON.stringify({ ...publicCatalog, tombstones: listTombstones(next) }, null, 2));
     } catch (_) {}
   }
 }
 
 let driveCatalog = loadDriveCatalog();
+const adminDrive = createDriveClient(process.env);
+const localDriveOperations = driveCatalogOperations({
+  read: () => driveCatalog,
+  change: apply => {
+    const { catalog, value } = apply(driveCatalog);
+    if (catalog) {
+      saveDriveCatalog(catalog);
+      driveCatalog = catalog;
+    }
+    return value;
+  },
+  client: adminDrive,
+  env: process.env,
+  cleanup: async id => {
+    cleanupRemovedMovieMediaCache(id);
+    if (!process.env.CINE_CATALOG_FILE && isValidDriveFileId(id)) {
+      await fs.promises.rm(path.join(PUBLIC_MEDIA_CACHE_DIR, id), { recursive: true, force: true });
+    }
+  }
+});
+
+app.get('/api/admin/drive/status', requireAdmin, async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(await adminDrive.status(driveFolders(driveCatalog, process.env), true));
+});
+app.get('/api/admin/actions', requireAdmin, (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ success: true, actions: (driveCatalog.adminDriveActions || []).slice(0, 200) });
+});
 
 // Extrai o ID do arquivo do Google Drive a partir de qualquer formato de link
 function extractDriveFileId(input) {
@@ -1008,38 +1041,82 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
   }
 });
 
+const drivePosterRoot = process.env.CINE_CATALOG_FILE
+  ? path.join(path.dirname(DRIVE_CATALOG_FILE), 'posters')
+  : path.join(__dirname, 'public', 'posters');
+
+app.get('/api/drive/movies/:id/poster-local/:version.jpg', (req, res) => {
+  const { id, version } = req.params;
+  if (!isValidDriveFileId(id) || !/^[a-f0-9]{64}$/.test(version) ||
+      !driveCatalog.movies.some(movie => movie.driveFileId === id && movie.poster === driveCoverPath(id, version))) {
+    return res.sendStatus(404);
+  }
+  res.set(coverHeaders(version)).sendFile(path.join(drivePosterRoot, id, version + '.jpg'), { cacheControl: false });
+});
+
 // Editar informações de um filme existente no catálogo (PROTEGIDO POR RBAC: APENAS ADMINISTRADOR)
-app.put('/api/drive/movies/:id', requireAdmin, (req, res) => {
+app.put('/api/drive/movies/:id', requireAdmin, express.raw({ type: 'multipart/form-data', limit: EDIT_LIMIT }), async (req, res, next) => {
   const { id } = req.params;
+  let edit;
+  try {
+    edit = await readDriveEdit(new Request('http://localhost/drive-edit', {
+      method: 'PUT', headers: { 'Content-Type': req.get('content-type') || 'application/json' },
+      body: Buffer.isBuffer(req.body) ? req.body : JSON.stringify(req.body ?? {})
+    }), process.env);
+  } catch (error) {
+    if (error instanceof CatalogError) return res.status(error.status).json({ code: error.code, error: error.message });
+    return next(error);
+  }
   const idx = driveCatalog.movies.findIndex((m) => m.id === id);
   if (idx === -1) {
     return res.status(404).json({ error: 'Filme não encontrado no catálogo.' });
   }
   const existing = driveCatalog.movies[idx];
-  const { title, year, rating, category, poster, backdrop, overview, featured, manualOverride, posterLocked } = req.body || {};
-  const posterEdited = poster !== undefined && String(poster).trim() !== String(existing.poster || '').trim();
+  if (!isValidDriveFileId(existing.driveFileId)) return res.status(400).json({ error: 'Identificador do arquivo inválido.', code: 'invalid_drive_id' });
+  try { await localDriveOperations.reserveEdit(existing); }
+  catch (error) { if (error instanceof CatalogError) return res.status(error.status).json({ code: error.code, error: error.message }); return next(error); }
+  const { title, year, rating, category, backdrop, overview, featured, manualOverride, posterLocked, tmdbId } = edit.fields;
+  let { poster } = edit.fields;
+  if (edit.cover) {
+    const version = await coverVersion(edit.cover);
+    const directory = path.join(drivePosterRoot, existing.driveFileId);
+    fs.mkdirSync(directory, { recursive: true });
+    const target = path.join(directory, version + '.jpg');
+    try { fs.writeFileSync(target, edit.cover, { flag: 'wx' }); }
+    catch (error) { if (error.code !== 'EEXIST') return next(error); }
+    poster = driveCoverPath(existing.driveFileId, version);
+  }
+  const currentIndex = driveCatalog.movies.findIndex(movie => movie.id === id && movie.driveFileId === existing.driveFileId);
+  if (currentIndex === -1) return res.sendStatus(404);
+  const latest = driveCatalog.movies[currentIndex];
+  const posterEdited = poster !== undefined && String(poster).trim() !== String(latest.poster || '').trim();
 
-  driveCatalog.movies[idx] = {
-    ...existing,
-    title: title !== undefined ? String(title).trim() : existing.title,
-    year: year !== undefined ? String(year).trim() : existing.year,
-    rating: rating !== undefined ? String(rating).trim() : existing.rating,
-    category: category !== undefined ? String(category).trim() : existing.category,
-    poster: poster !== undefined ? String(poster).trim() : existing.poster,
-    backdrop: backdrop !== undefined ? String(backdrop).trim() : existing.backdrop,
-    overview: overview !== undefined ? String(overview).trim() : existing.overview,
-    featured: featured !== undefined ? Boolean(featured) : existing.featured,
+  driveCatalog.movies[currentIndex] = {
+    ...latest,
+    title: title !== undefined ? String(title).trim() : latest.title,
+    year: year !== undefined ? String(year).trim() : latest.year,
+    rating: rating !== undefined ? String(rating).trim() : latest.rating,
+    category: category !== undefined ? String(category).trim() : latest.category,
+    poster: poster !== undefined ? String(poster).trim() : latest.poster,
+    backdrop: backdrop !== undefined ? String(backdrop).trim() : latest.backdrop,
+    overview: overview !== undefined ? String(overview).trim() : latest.overview,
+    featured: featured !== undefined ? Boolean(featured) : latest.featured,
+    tmdbId: tmdbId !== undefined ? tmdbId : latest.tmdbId,
     customEdited: true,
-    manualOverride: posterEdited ? true : (manualOverride !== undefined ? Boolean(manualOverride) : Boolean(existing.manualOverride)),
-    posterLocked: posterEdited ? true : (posterLocked !== undefined ? Boolean(posterLocked) : Boolean(existing.posterLocked)),
-    identificationStatus: posterEdited ? IDENTIFICATION_STATUS.MANUAL_LOCKED : existing.identificationStatus,
+    manualOverride: posterEdited ? true : (manualOverride !== undefined ? Boolean(manualOverride) : Boolean(latest.manualOverride)),
+    posterLocked: posterEdited ? true : (posterLocked !== undefined ? Boolean(posterLocked) : Boolean(latest.posterLocked)),
+    identificationStatus: posterEdited ? IDENTIFICATION_STATUS.MANUAL_LOCKED : latest.identificationStatus,
     lastMetadataUpdatedAt: new Date().toISOString(),
     updatedAt: Date.now()
   };
 
   saveDriveCatalog(driveCatalog);
   io.emit('catalog_synced', { movies: driveCatalog.movies });
-  res.json({ success: true, movie: driveCatalog.movies[idx] });
+  const movie = driveCatalog.movies[currentIndex];
+  try {
+    const { httpStatus, ...drive } = await localDriveOperations.reflect(movie, { rename: edit.rename, cover: edit.cover });
+    res.status(httpStatus || 200).json({ success: true, movie, drive });
+  } catch (error) { next(error); }
 });
 
 // Remover um filme do catálogo do Drive (PROTEGIDO POR RBAC: APENAS ADMINISTRADOR)
@@ -1048,32 +1125,38 @@ app.get('/api/drive/removed', requireAdmin, (_req, res) => {
   res.json({ success: true, removedMovies: listTombstones(driveCatalog) });
 });
 
-app.post('/api/drive/movies/:id/restore', requireAdmin, (req, res, next) => {
+app.post('/api/drive/movies/bulk-delete', requireAdmin, async (req, res, next) => {
   try {
-    const result = restoreDriveMovie(driveCatalog, req.params.id);
-    if (result.changed) {
-      saveDriveCatalog(result.catalog);
-      driveCatalog = result.catalog;
-      io.emit('catalog_synced', { movies: driveCatalog.movies });
-    }
-    res.json({ success: true, movie: result.movie, drive: catalogOnlyDrive() });
+    const result = await localDriveOperations.bulk(req.body);
+    io.emit('catalog_synced', { movies: driveCatalog.movies, removedIds: result.results.flatMap(item => item.removedId || []) });
+    res.json(result);
   } catch (error) {
     if (!(error instanceof CatalogError)) return next(error);
     res.status(error.status).json({ error: error.message, code: error.code });
   }
 });
 
-app.delete('/api/drive/movies/:id', requireAdmin, (req, res, next) => {
+app.post('/api/drive/movies/:id/restore', requireAdmin, async (req, res, next) => {
   try {
-    const result = removeDriveMovie(driveCatalog, req.params.id);
-    if (result.changed) {
-      saveDriveCatalog(result.catalog);
-      driveCatalog = result.catalog;
-      driveMetaCache.delete(result.tombstone.driveFileId);
-      codecProbeCache.delete(result.tombstone.driveFileId);
-      io.emit('catalog_synced', { movies: driveCatalog.movies, removedIds: [result.tombstone.id] });
+    const result = await localDriveOperations.restore(req.params.id);
+    if (result.movie) io.emit('catalog_synced', { movies: driveCatalog.movies });
+    res.status(result.drive?.status === 'queued' ? 202 : result.success ? 200 : result.status === 403 ? 403 : 409).json(result);
+  } catch (error) {
+    if (!(error instanceof CatalogError)) return next(error);
+    res.status(error.status).json({ error: error.message, code: error.code });
+  }
+});
+
+app.delete('/api/drive/movies/:id', requireAdmin, async (req, res, next) => {
+  try {
+    const result = await localDriveOperations.remove(req.params.id, req.body);
+    const removed = listTombstones(driveCatalog).find(item => item.id === result.removedId);
+    if (removed) {
+      driveMetaCache.delete(removed.driveFileId);
+      codecProbeCache.delete(removed.driveFileId);
     }
-    res.json({ success: true, removedId: result.tombstone.id, drive: result.tombstone.drive });
+    io.emit('catalog_synced', { movies: driveCatalog.movies, removedIds: [result.removedId] });
+    res.status(result.status === 403 ? 403 : 200).json(result);
   } catch (error) {
     if (!(error instanceof CatalogError)) return next(error);
     res.status(error.status).json({ error: error.message, code: error.code });
@@ -1092,6 +1175,17 @@ function cleanupRemovedMovieMediaCache(fileId) {
 
 // Lista arquivos de uma pasta do Google Drive via API v3 (com paginação completa) ou embeddedfolderview
 async function fetchDriveFolderFiles(folderId) {
+  const authorizedFolders = driveFolders(driveCatalog, process.env);
+  if (adminDrive.mode !== 'none' && authorizedFolders.has(folderId)) {
+    try {
+      const files = await adminDrive.listVideos(folderId, authorizedFolders);
+      return { ok: true, source: 'drive_api_authenticated', partialVisibility: true, files: files.map(file => ({
+        fileId: file.id, fileName: file.name, size: Number(file.size || 0), modifiedTime: file.modifiedTime || null
+      })) };
+    } catch (error) {
+      if (error.retryable) return { ok: false, temporaryError: true, status: 503, error: error.message };
+    }
+  }
   const googleApiKey = (process.env.GOOGLE_DRIVE_API_KEY || '').trim();
   const googleOAuthToken = (process.env.GOOGLE_OAUTH_ACCESS_TOKEN || '').trim();
 
@@ -1257,7 +1351,7 @@ async function syncDriveFolderById(folderId, options = {}) {
 
   // 1. Reconciliação de exclusões: remove filmes da pasta que foram excluídos, enviados para lixeira ou movidos
   const removedMoviesList = [];
-  if (removeMissingFromFolder) {
+  if (removeMissingFromFolder && !folderResult.partialVisibility) {
     const isSingleSyncedFolder =
       !driveCatalog.folders ||
       driveCatalog.folders.length === 0 ||
@@ -2064,7 +2158,7 @@ async function reconcileDriveCatalog(options = {}) {
       temporaryErrors += 1;
       continue;
     }
-    if (fRes.ok && Array.isArray(fRes.files) && fRes.files.length > 0) {
+    if (fRes.ok && !fRes.partialVisibility && Array.isArray(fRes.files) && fRes.files.length > 0) {
       folderFilesMap.set(folder.folderId, new Set(fRes.files.map((x) => x.fileId)));
     }
   }
@@ -4915,6 +5009,7 @@ if (!process.env.VERCEL) {
 
     // Agendador periódico automático (sem necessidade de clicar em "Sincronizar Pasta")
     setInterval(() => {
+      localDriveOperations.drain().catch(() => {});
       runAutomaticDriveFolderSync('scheduler').catch(() => {});
     }, DRIVE_SYNC_INTERVAL_MS);
   });
