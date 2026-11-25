@@ -59,6 +59,11 @@ window.__CINE_ENV__ = Object.freeze({
 `;
 
 fs.writeFileSync(path.join(PUBLIC_DIR, 'env-config.js'), envConfigContent, 'utf8');
+if (process.argv.includes('--exclude-drive-seed')) {
+  // A Vercel serve arquivos estáticos antes de rewrites. O Cloudflare ainda usa a semente.
+  const seed = path.join(PUBLIC_DIR, 'drive_catalog.json');
+  if (fs.existsSync(seed)) fs.renameSync(seed, path.join(ROOT, '.vercel-drive-catalog-seed.json'));
+}
 console.log(
   `[VERCEL_BUILD] Front-end preparado | env=${vercelEnv} | backend=${backendUrl} | proxy=same-origin`
 );
