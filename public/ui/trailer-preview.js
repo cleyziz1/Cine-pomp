@@ -316,6 +316,7 @@ document.addEventListener('click',event=>{
     try {localStorage.setItem('cp_trailer_sound',muted?'1':'0');}catch{ /* storage optional */ }
   }
 },true);
+document.addEventListener('keydown',event=>{if(event.key==='Escape' && active?.mode==='auto')stop();});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();});
 window.addEventListener('popstate',stop);
 window.addEventListener('pagehide',stop);

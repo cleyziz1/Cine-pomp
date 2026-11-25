@@ -35,6 +35,11 @@ test('no YouTube before intent; keeps one muted iframe and stops after leaving',
   await page.mouse.move(3,3);
   await expect(first(page)).not.toHaveClass(/trailer-playing/);
   expect(await page.evaluate(()=>window.trailerTest.state)).toBe(0);
+  await page.keyboard.press('Tab');
+  await first(page).focus();
+  await expect(first(page)).toHaveClass(/trailer-playing/);
+  await page.keyboard.press('Escape');
+  await expect(first(page)).not.toHaveClass(/trailer-playing/);
   const second=page.locator('.stream-card[data-trailer-id]:visible').nth(1);
   await second.hover();
   await page.mouse.move(5,5);

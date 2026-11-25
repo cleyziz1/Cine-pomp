@@ -21,4 +21,5 @@ A busca sem chave não confirmou Looney Tunes O Filme, Pinóquio, A Odisseia, O 
 
 - Node localhost na porta 3390 e Wrangler na porta 8890. A bateria de Chrome com transporte do YouTube simulado passou duas vezes em cada origem. Ela cobre ausência de requisição antes de hover, reprodução muda e parada simuladas, reaproveitamento de um iframe, economia de dados, toque e erro 150.
 - Com o IFrame API real, o Chrome observou o evento PLAYING do trailer de F1 nas duas rodadas em Node e nas duas rodadas em Worker. Algumas requisições auxiliares do YouTube tiveram erro de protocolo HTTP/2 ou resposta 499. A reprodução observada continuou.
+- O catálogo experimental /v2 também exibiu o trailer real de F1 no Chrome. O Worker local retornou 503 para uma tentativa de seleção manual contra o oEmbed real. A rota passou com uma resposta simulada e persistiu o bloqueio da seleção.
 - O gate exige um Worker com catálogo e pasta de teste e um preview Vercel pareado no mesmo SHA. As prévias automáticas começam bloqueadas por padrão. A verificação remota e o lote oficial continuam pendentes.

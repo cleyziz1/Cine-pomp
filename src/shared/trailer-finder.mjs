@@ -114,7 +114,8 @@ export function trailerScore(movie, video, channels = DEFAULT_CHANNELS) {
   if (!YOUTUBE_ID.test(video.youtubeId || '') || video.durationSec < 45 || video.durationSec > 240 ||
       !Number.isFinite(video.durationSec) || !/\b(?:trailer|teaser)\b/.test(title) || OFF_TOPIC.test(title)) return 0;
   const movieTitle = titleForTrailer(movie);
-  const names = [movieTitle.title, movieTitle.original].map(normalizeTrailerText).filter(Boolean);
+  const names = [movieTitle.title,movieTitle.original].map(normalizeTrailerText)
+    .flatMap(name=>[name,name.replace(/ (?:o filme|the movie)$/,'')]).filter(Boolean);
   const words = new Set(title.split(' '));
   const wordsMatch = names.some(name => {
     const required=name.split(' ').filter(word=>!['a','o','de','da','do','e','the'].includes(word));

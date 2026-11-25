@@ -13,6 +13,7 @@ const embed=()=>Response.json({type:'video',title:trailer.title,author_name:trai
 test('selects official dubbed videos above subtitles and rejects reactions, shorts, wrong films and durations',()=>{
   const best=trailerScore(movie,trailer);
   assert.ok(best>80);
+  assert.ok(trailerScore({...movie,originalTitle:''},trailer)>80);
   assert.ok(best>trailerScore(movie,{...trailer,title:'F1 Trailer Oficial Legendado'}));
   for (const other of [
     {...trailer,title:'Reação ao F1 Trailer Oficial'}, {...trailer,title:'F1 Trailer #Shorts'},
