@@ -28,3 +28,15 @@ jobs:
         run: npm run build:vercel
       - name: Testes automatizados (Node + Worker + Admin RBAC)
         run: npm test
+      - name: Instalar Chrome para o teste de trailers
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts @playwright/test@1.65.1
+          npx playwright install --with-deps chrome
+      - name: Verificar a prévia de trailer no Chrome
+        run: |
+          set -euo pipefail
+          node scripts/serve-trailer-fixture.cjs &
+          fixture_pid=$!
+          trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
+          curl --silent --fail --retry 10 --retry-connrefused http://127.0.0.1:3390/api/health > /dev/null
+          npx playwright test tests/e2e/trailer-preview.spec.mjs --workers=1 --repeat-each=2

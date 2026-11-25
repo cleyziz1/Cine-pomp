@@ -8,15 +8,18 @@
   "rewrites": [
     {
       "source": "/drive_catalog.json",
-      "destination": "https://cine-pomp.cz-santosf.workers.dev/drive_catalog.json"
+      "destination": "https://cine-pomp.cz-santosf.workers.dev/drive_catalog.json",
+      "has": [{"type": "host", "value": "^cine-pomp\\.vercel\\.app$"}]
     },
     {
       "source": "/api/:path*",
-      "destination": "https://cine-pomp.cz-santosf.workers.dev/api/:path*"
+      "destination": "https://cine-pomp.cz-santosf.workers.dev/api/:path*",
+      "has": [{"type": "host", "value": "^cine-pomp\\.vercel\\.app$"}]
     },
     {
       "source": "/media_cache/:path*",
-      "destination": "https://cine-pomp.cz-santosf.workers.dev/media_cache/:path*"
+      "destination": "https://cine-pomp.cz-santosf.workers.dev/media_cache/:path*",
+      "has": [{"type": "host", "value": "^cine-pomp\\.vercel\\.app$"}]
     },
     {
       "source": "/filmes",

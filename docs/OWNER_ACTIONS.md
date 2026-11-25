@@ -28,3 +28,7 @@
 4. No Node, defina o mesmo secret no `.env` local ignorado pelo Git. Configure `GOOGLE_DRIVE_FOLDER_ID` com o ID da pasta de teste. Valide capacidade e lixeira antes de habilitar escrita em qualquer ambiente.
 
 A exclusão e a restauração no catálogo funcionam na Fase 1 sem configurar o Google. A escrita remota ainda requer liberação da Fase 2 e verificação na pasta isolada.
+
+## Trailers do YouTube
+
+`YOUTUBE_API_KEY` é opcional e melhora a previsibilidade da busca. A credencial não estava presente no arquivo de ambiente do mantenedor consultado. Ative a YouTube Data API v3 e configure a restrição à API conforme [TRAILERS.md](TRAILERS.md). Para validação remota antes do merge, o preview precisa de Worker com catálogo e pasta Drive exclusivos de teste.

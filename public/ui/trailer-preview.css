@@ -1,0 +1,17 @@
+.trailer-slot{position:absolute;inset:0;pointer-events:none;overflow:hidden;border-radius:inherit}
+.trailer-slot img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s}
+.trailer-slot .trailer-still-active{opacity:1}
+[data-trailer-id] .card-scene-preview{display:none}
+[data-trailer-id] .poster-box,[data-trailer-id] .stream-card-poster{position:relative}
+.trailer-actions{position:absolute;z-index:9;top:.4rem;right:.4rem;display:flex;gap:.25rem}
+.trailer-actions button,.trailer-dialog>button,.trailer-surface [data-trailer-sound]{background:#17131f;color:#fff;border:1px solid #e8dcca;border-radius:6px;padding:.3rem .55rem;cursor:pointer}
+.trailer-actions button:focus-visible,.trailer-dialog>button:focus-visible{outline:2px solid #f0ca73;outline-offset:2px}
+.trailer-surface [data-trailer-sound]{position:absolute;z-index:1;right:.5rem;bottom:.5rem;display:none}
+.trailer-surface.trailer-on [data-trailer-sound]{display:block;pointer-events:auto}
+.trailer-surface{position:fixed;z-index:22;opacity:0;pointer-events:none;transition:opacity .22s}
+.trailer-surface.trailer-on{opacity:1}
+.trailer-surface iframe{width:100%;height:100%;border:0;display:block}
+.trailer-dialog{box-sizing:border-box;width:min(94vw,720px);max-width:none;border:1px solid #83726c;border-radius:12px;background:#16131b;color:#fff;padding:12px}
+.trailer-dialog::backdrop{background:#000b}
+.trailer-dialog .trailer-surface{position:static;pointer-events:auto;opacity:1;aspect-ratio:16/9;min-height:200px;margin-top:8px}
+@media(prefers-reduced-motion:reduce){.trailer-surface,.trailer-slot img{transition:none}}
