@@ -3022,7 +3022,7 @@
         <div style="text-align:center; padding: 3rem 1rem; background: var(--bg-panel); border-radius: 16px; border: 1px solid var(--border-color);">
           <h3 style="color: var(--gold); margin-bottom: 0.5rem;">Catálogo vazio</h3>
           <p style="color: var(--text-muted); margin-bottom: 1.2rem;">Nenhum filme disponível no momento. Assim que novos títulos forem adicionados, eles aparecerão aqui organizados por categoria.</p>
-          <button id="emptyStateAddBtn" class="btn-gold btn-large admin-only ${isAdminAuthenticated ? '' : 'hidden'}">Gerenciar catálogo</button>
+          <button id="emptyStateAddBtn" class="btn-gold btn-large admin-only ${isAdminUser() ? '' : 'hidden'}">Gerenciar catálogo</button>
         </div>
       `;
       const btn = document.getElementById('emptyStateAddBtn');
