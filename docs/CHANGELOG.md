@@ -124,3 +124,9 @@ O smoke pós-merge confirmou que a Vercel dava precedência ao arquivo estático
 - **O que mudou**:
   - Editor de filme no painel Admin agora traz seleção múltipla da lista canônica de 18 gêneros (limite de 3) e opção `"Travar categorias"` (`genresLocked`), salvando `genres`, `primaryGenre` e `genresLocked` e reposicionando o card ao vivo sem recarregar a página.
   - Lista administrativa ganhou filtro `"Sem categoria"` com contador, botão individual `"Classificar"` (`POST /api/admin/genres/classify/:id`) e botão em lote `"Classificar todos"` (`POST /api/admin/genres/classify-all`) com progresso e resultado.
+
+## 2026-11-26 — Bloco 10 (PR 5): Suíte Playwright nos 3 Ambientes, Relatório, PROJECT_STATE e CODEMAP
+- **O que mudou**:
+  - Adicionada suíte Playwright `tests/e2e/categories-rows.spec.mjs` cobrindo ausência de `"Google Drive"`/`"Auto"`/`"Filme"` na área pública, fileiras via `GET /api/catalog/home` e fallback local multi-gênero, chips com contagem e teclado, busca integrada, subtítulo/nota nula/pontuação, e admin ao vivo.
+  - Publicados `docs/TEST_REPORT_CATEGORIES_UI.md`, `docs/PROJECT_STATE.md` e `docs/CODEMAP.md`.
+  - **Validação (2 rodadas consecutivas por ambiente)**: Node local **2/2 PASS x2**, `workerd` local **2/2 PASS x2**, Produção Vercel somente leitura **1/1 PASS x2**, Produção Workers somente leitura **1/1 PASS x2**.
