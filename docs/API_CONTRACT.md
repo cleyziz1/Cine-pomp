@@ -14,3 +14,10 @@ As rotas de exclusão, listagem de removidos, restauração e adição exigem Be
 `GET /drive_catalog.json` é o fallback público da SPA. O Node e o Worker retornam `{folders,movies}` do catálogo efetivo, sem histórico de remoção. O build da Vercel exclui a semente do diretório de publicação para que o rewrite sirva o Worker com `Cache-Control: no-store`. O build do Cloudflare preserva a semente inicial.
 
 A Fase 1 retorna `drive.status: "skipped_no_credentials"` com detalhe indicando o comportamento apenas local do catálogo. O arquivo remoto permanece na pasta. Uma solicitação que disputa o mesmo snapshot no Worker pode retornar 409 com `code: "catalog_conflict"` e aceita repetição. Falha de persistência retorna 503. O corpo do DELETE mantém o contrato anterior de `success` e `removedId`. A Fase 1 não habilita exclusão permanente.
+
+## Gêneros e fileiras
+
+- Filmes expõem genres (até três gêneros canônicos), primaryGenre, category (alias de primaryGenre), genresStatus (ok, pending ou review), genresSource e genresLocked. Filme sem classificação tem genres:[] e category:"". Filtros aceitam aliases legados mapeáveis.
+- GET /api/catalog/home retorna {rows:[{id,title,kind,movieIds}]}, na ordem adicionados recentemente, novidades, gêneros e todos. GET /api/catalog/genres retorna {genres:[{name,count}]}.
+- POST /api/drive/movies e PUT /api/drive/movies/:id aceitam genres[] e genresLocked no JSON. primaryGenre e category são calculados no servidor quando genres está presente. Um valor não canônico ou lista com mais de três gêneros retorna 400.
+- Administrador pode enfileirar com POST /api/admin/genres/classify/:id e POST /api/admin/genres/classify-all. POST /api/admin/genres/migrate salva backup privado e aplica a normalização idempotente nos registros desbloqueados. Retorna {ok:true,changed,queued}. Operações de leitura não enfileiram classificação.
