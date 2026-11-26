@@ -3248,6 +3248,82 @@
     }
   }
 
+  const CANONICAL_MOVIE_GENRES = [
+    'Ação',
+    'Aventura',
+    'Animação',
+    'Comédia',
+    'Crime',
+    'Documentário',
+    'Drama',
+    'Família',
+    'Fantasia',
+    'Ficção científica',
+    'Guerra',
+    'História',
+    'Mistério',
+    'Música',
+    'Romance',
+    'Suspense',
+    'Terror',
+    'Faroeste'
+  ];
+  const MAX_MOVIE_GENRES = 3;
+  const singleMovieGenresPicker = document.getElementById('singleMovieGenresPicker');
+  const singleMovieGenresCount = document.getElementById('singleMovieGenresCount');
+  const singleMovieGenresLocked = document.getElementById('singleMovieGenresLocked');
+  let selectedEditGenres = [];
+
+  function syncEditGenresUi() {
+    if (singleMovieGenresCount) {
+      singleMovieGenresCount.textContent = `${selectedEditGenres.length}/${MAX_MOVIE_GENRES} selecionados`;
+    }
+    if (!singleMovieGenresPicker) return;
+    const atLimit = selectedEditGenres.length >= MAX_MOVIE_GENRES;
+    singleMovieGenresPicker.innerHTML = CANONICAL_MOVIE_GENRES.map((genre) => {
+      const selected = selectedEditGenres.includes(genre);
+      const disabled = !selected && atLimit;
+      return `<button type="button" class="admin-genre-chip${selected ? ' selected' : ''}${disabled ? ' disabled' : ''}" data-genre="${escapeHtml(genre)}" aria-pressed="${selected ? 'true' : 'false'}"${disabled ? ' disabled' : ''}>${escapeHtml(genre)}</button>`;
+    }).join('');
+    if (singleMovieCategory) {
+      if (selectedEditGenres.length > 0 && Array.from(singleMovieCategory.options).some((o) => o.value === selectedEditGenres[0])) {
+        singleMovieCategory.value = selectedEditGenres[0];
+      } else if (selectedEditGenres.length === 0) {
+        singleMovieCategory.value = 'Auto';
+      }
+    }
+  }
+
+  function setSelectedEditGenres(genres) {
+    const clean = [];
+    const seen = new Set();
+    for (const raw of Array.isArray(genres) ? genres : []) {
+      const match = CANONICAL_MOVIE_GENRES.find((g) => g.toLowerCase() === String(raw || '').trim().toLowerCase());
+      if (match && !seen.has(match) && clean.length < MAX_MOVIE_GENRES) {
+        seen.add(match);
+        clean.push(match);
+      }
+    }
+    selectedEditGenres = clean;
+    syncEditGenresUi();
+  }
+
+  if (singleMovieGenresPicker) {
+    syncEditGenresUi();
+    singleMovieGenresPicker.addEventListener('click', (e) => {
+      const btn = e.target.closest('.admin-genre-chip');
+      if (!btn || btn.disabled) return;
+      const genre = btn.dataset.genre;
+      if (!genre) return;
+      if (selectedEditGenres.includes(genre)) {
+        selectedEditGenres = selectedEditGenres.filter((g) => g !== genre);
+      } else if (selectedEditGenres.length < MAX_MOVIE_GENRES) {
+        selectedEditGenres = [...selectedEditGenres, genre];
+      }
+      syncEditGenresUi();
+    });
+  }
+
   function resetSingleMovieForm() {
     if (singleMovieIdInput) singleMovieIdInput.value = '';
     if (singleMovieFormHeading) singleMovieFormHeading.textContent = 'Adicionar / Editar Filme do Google Drive';
@@ -3259,6 +3335,8 @@
     singleMoviePoster.value = '';
     singleMovieBackdrop.value = '';
     singleMovieOverview.value = '';
+    setSelectedEditGenres([]);
+    if (singleMovieGenresLocked) singleMovieGenresLocked.checked = false;
     pendingUploadedCoverDataUrl = '';
     pendingUploadedCoverBlob = null;
     if (coverFileUploadInput) coverFileUploadInput.value = '';
@@ -3275,7 +3353,11 @@
     if (saveSingleMovieBtn) saveSingleMovieBtn.textContent = '💾 Salvar Alterações do Filme';
     singleMovieTitle.value = movie.title || '';
     singleMovieUrl.value = movie.rawUrl || (movie.driveFileId ? `https://drive.google.com/file/d/${movie.driveFileId}/view` : movie.streamUrl || '');
-    singleMovieCategory.value = movie.category || 'Auto';
+    setSelectedEditGenres(getMovieGenresList(movie));
+    if (singleMovieGenresLocked) singleMovieGenresLocked.checked = Boolean(movie.genresLocked);
+    if (selectedEditGenres.length === 0) {
+      singleMovieCategory.value = movie.category || 'Auto';
+    }
     singleMovieYear.value = movie.year || '';
     singleMoviePoster.value = movie.poster || '';
     singleMovieBackdrop.value = movie.backdrop || '';
@@ -4292,8 +4374,13 @@
   const mgrSelectAllVisibleCheckbox = document.getElementById('mgrSelectAllVisibleCheckbox');
   const mgrSearchFilterInput = document.getElementById('mgrSearchFilterInput');
   const mgrFilterAllBtn = document.getElementById('mgrFilterAllBtn');
+  const mgrFilterUncategorizedBtn = document.getElementById('mgrFilterUncategorizedBtn');
+  const mgrUncategorizedCount = document.getElementById('mgrUncategorizedCount');
+  const mgrClassifyAllGenresBtn = document.getElementById('mgrClassifyAllGenresBtn');
+  const mgrClassifyAllStatus = document.getElementById('mgrClassifyAllStatus');
   const mgrFilterAudioIssuesBtn = document.getElementById('mgrFilterAudioIssuesBtn');
   const mgrAudioIssuesCount = document.getElementById('mgrAudioIssuesCount');
+  let mgrOnlyUncategorized = false;
   const adminBulkActionBar = document.getElementById('adminBulkActionBar');
   const adminBulkSelectedCount = document.getElementById('adminBulkSelectedCount');
   const adminBulkDeleteBtn = document.getElementById('adminBulkDeleteBtn');
@@ -4644,6 +4731,9 @@
     const q = mgrSearchQuery.trim().toLowerCase();
     return movies.filter((m) => {
       if (q && !String(m.title || '').toLowerCase().includes(q) && !String(m.year || '').toLowerCase().includes(q)) {
+        return false;
+      }
+      if (mgrOnlyUncategorized && getMovieGenresList(m).length > 0) {
         return false;
       }
       if (mgrOnlyAudioIssues) {
@@ -5218,20 +5308,85 @@
       renderManagerMoviesList(allDriveMovies);
     });
   }
+  function updateMgrFilterButtonsUi() {
+    const isAll = !mgrOnlyAudioIssues && !mgrOnlyUncategorized;
+    if (mgrFilterAllBtn) mgrFilterAllBtn.classList.toggle('active', isAll);
+    if (mgrFilterUncategorizedBtn) mgrFilterUncategorizedBtn.classList.toggle('active', mgrOnlyUncategorized);
+    if (mgrFilterAudioIssuesBtn) mgrFilterAudioIssuesBtn.classList.toggle('active', mgrOnlyAudioIssues);
+  }
   if (mgrFilterAllBtn) {
     mgrFilterAllBtn.addEventListener('click', () => {
       mgrOnlyAudioIssues = false;
-      mgrFilterAllBtn.classList.add('active');
-      if (mgrFilterAudioIssuesBtn) mgrFilterAudioIssuesBtn.classList.remove('active');
+      mgrOnlyUncategorized = false;
+      updateMgrFilterButtonsUi();
+      renderManagerMoviesList(allDriveMovies);
+    });
+  }
+  if (mgrFilterUncategorizedBtn) {
+    mgrFilterUncategorizedBtn.addEventListener('click', () => {
+      mgrOnlyUncategorized = !mgrOnlyUncategorized;
+      if (mgrOnlyUncategorized) mgrOnlyAudioIssues = false;
+      updateMgrFilterButtonsUi();
       renderManagerMoviesList(allDriveMovies);
     });
   }
   if (mgrFilterAudioIssuesBtn) {
     mgrFilterAudioIssuesBtn.addEventListener('click', () => {
       mgrOnlyAudioIssues = !mgrOnlyAudioIssues;
-      mgrFilterAudioIssuesBtn.classList.toggle('active', mgrOnlyAudioIssues);
-      if (mgrFilterAllBtn) mgrFilterAllBtn.classList.toggle('active', !mgrOnlyAudioIssues);
+      if (mgrOnlyAudioIssues) mgrOnlyUncategorized = false;
+      updateMgrFilterButtonsUi();
       renderManagerMoviesList(allDriveMovies);
+    });
+  }
+  if (mgrClassifyAllGenresBtn) {
+    mgrClassifyAllGenresBtn.addEventListener('click', async () => {
+      if (!isAdminUser()) return;
+      mgrClassifyAllGenresBtn.disabled = true;
+      if (mgrClassifyAllStatus) {
+        mgrClassifyAllStatus.classList.remove('hidden');
+        mgrClassifyAllStatus.textContent = '⏳ Classificando gêneros de todos os filmes...';
+      }
+      try {
+        const res = await fetch('/api/admin/genres/classify-all', {
+          method: 'POST',
+          headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({})
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (mgrClassifyAllStatus) {
+            mgrClassifyAllStatus.textContent = `⚠ Não foi possível classificar todos (${res.status === 404 ? 'rota de classificação indisponível no servidor' : data.error || `HTTP ${res.status}`}).`;
+          }
+          return;
+        }
+        const updatedMovies = Array.isArray(data.movies) ? data.movies : [];
+        if (updatedMovies.length > 0) {
+          serverHomeRows = null;
+          for (const mv of updatedMovies) {
+            if (mv && mv.id) {
+              const idx = allDriveMovies.findIndex((item) => item.id === mv.id);
+              if (idx >= 0) allDriveMovies[idx] = { ...allDriveMovies[idx], ...mv };
+            }
+          }
+          saveLocalMoviesBackup(allDriveMovies);
+          renderCatalogFromMoviesList(allDriveMovies, currentCategory, globalSearchInput ? globalSearchInput.value.trim() : '');
+        } else {
+          await loadDriveStreamingCatalog(currentCategory, globalSearchInput ? globalSearchInput.value.trim() : '');
+        }
+        const updated = Number(data.updated ?? data.classified ?? updatedMovies.length ?? 0);
+        const skipped = Number(data.skipped ?? data.locked ?? 0);
+        const failed = Number(data.failed ?? data.errors ?? 0);
+        const total = Number(data.total ?? data.processed ?? allDriveMovies.length);
+        if (mgrClassifyAllStatus) {
+          mgrClassifyAllStatus.textContent = `✔ Classificação concluída (${total} analisados): ${updated} atualizados • ${skipped} ignorados/travados • ${failed} falhas.`;
+        }
+      } catch (_) {
+        if (mgrClassifyAllStatus) {
+          mgrClassifyAllStatus.textContent = '⚠ Erro de conexão ao classificar todos os filmes.';
+        }
+      } finally {
+        mgrClassifyAllGenresBtn.disabled = false;
+      }
     });
   }
   if (mgrSelectAllVisibleCheckbox) {
@@ -5607,6 +5762,8 @@
     if (removedMoviesCountEl) removedMoviesCountEl.textContent = String(removedTombstones.length);
     const totalWithAudioIssues = movies.filter((m) => computeMovieAudioIssueBadges(m).length > 0).length;
     if (mgrAudioIssuesCount) mgrAudioIssuesCount.textContent = String(totalWithAudioIssues);
+    const totalUncategorized = movies.filter((m) => getMovieGenresList(m).length === 0).length;
+    if (mgrUncategorizedCount) mgrUncategorizedCount.textContent = String(totalUncategorized);
 
     const visibleMovies = getFilteredManagerMovies(movies);
     updateBulkActionBarUi();
@@ -5664,8 +5821,8 @@
             }
             ${thumbHtml}
             <div style="min-width:0;">
-              <strong>${escapeHtml(m.title)} (${escapeHtml(m.year || 'HD')})</strong>
-              <div style="font-size:0.72rem; color:var(--text-muted);">${escapeHtml(m.category || 'Filme')}</div>
+              <strong>${escapeHtml(sanitizeDisplayTitle(m.title))} (${escapeHtml(m.year || '')})</strong>
+              <div style="font-size:0.72rem; color:var(--text-muted);">${escapeHtml(getMovieGenresList(m).join(', ') || 'Sem categoria')}${m.genresLocked ? ' 🔒' : ''}</div>
               <div class="admin-audio-meta">
                 ${posterBadge}
                 ${issueBadgesHtml}
@@ -5678,7 +5835,8 @@
             <button type="button" class="btn-blue-pill btn-xs play-mgr-btn" data-id="${escapeHtml(m.id)}">▶ Projetar</button>
             ${
               adminControls
-                ? `<button type="button" class="btn-secondary btn-xs replace-mgr-btn" data-id="${escapeHtml(m.id)}" title="Substituir arquivo de vídeo mantendo título e capa">🔄 Substituir</button>
+                ? `<button type="button" class="btn-secondary btn-xs classify-mgr-btn" data-id="${escapeHtml(m.id)}" title="Classificar gêneros automaticamente">✨ Classificar</button>
+                   <button type="button" class="btn-secondary btn-xs replace-mgr-btn" data-id="${escapeHtml(m.id)}" title="Substituir arquivo de vídeo mantendo título e capa">🔄 Substituir</button>
                    <button type="button" class="btn-secondary btn-xs edit-mgr-btn" data-id="${escapeHtml(m.id)}" title="Editar Filme">✏️</button>
                    <button type="button" class="btn-secondary btn-xs del-mgr-btn" data-id="${escapeHtml(m.id)}" style="color:#fca5a5;" title="Excluir Filme">🗑️</button>`
                 : ''
@@ -5688,6 +5846,51 @@
       `;
       })
       .join('');
+
+    managerMoviesList.querySelectorAll('.classify-mgr-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!isAdminUser()) return;
+        const movieId = btn.dataset.id;
+        if (!movieId) return;
+        const prevText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '⏳...';
+        try {
+          const res = await fetch(`/api/admin/genres/classify/${encodeURIComponent(movieId)}`, {
+            method: 'POST',
+            headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({})
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            if (mgrClassifyAllStatus) {
+              mgrClassifyAllStatus.classList.remove('hidden');
+              mgrClassifyAllStatus.textContent = `⚠ Classificação falhou (${res.status === 404 ? 'rota indisponível no servidor' : data.error || `HTTP ${res.status}`}).`;
+            }
+            return;
+          }
+          const updatedMovie = data.movie || (Array.isArray(data.genres) ? { id: movieId, genres: data.genres, primaryGenre: data.primaryGenre || data.genres[0] || '', category: data.primaryGenre || data.genres[0] || '' } : null);
+          if (updatedMovie) {
+            applySingleMovieLiveUpdate(updatedMovie);
+            if (mgrClassifyAllStatus) {
+              mgrClassifyAllStatus.classList.remove('hidden');
+              const gList = getMovieGenresList(updatedMovie);
+              mgrClassifyAllStatus.textContent = gList.length > 0
+                ? `✔ Classificado: ${sanitizeDisplayTitle(updatedMovie.title || movieId)} → ${gList.join(', ')}.`
+                : `ℹ Nenhum gênero identificado para ${sanitizeDisplayTitle(updatedMovie.title || movieId)}.`;
+            }
+          }
+        } catch (_) {
+          if (mgrClassifyAllStatus) {
+            mgrClassifyAllStatus.classList.remove('hidden');
+            mgrClassifyAllStatus.textContent = '⚠ Erro de conexão ao classificar o filme.';
+          }
+        } finally {
+          btn.disabled = false;
+          btn.textContent = prevText;
+        }
+      });
+    });
 
     managerMoviesList.querySelectorAll('.mgr-select-checkbox').forEach((cb) => {
       cb.addEventListener('change', () => {
@@ -5913,6 +6116,10 @@
       return;
     }
     const renameInDrive = Boolean(renameDriveFileCheckbox && renameDriveFileCheckbox.checked);
+    const chosenGenres = selectedEditGenres.slice(0, MAX_MOVIE_GENRES);
+    const primaryGenreVal = chosenGenres[0] || normalizePublicGenre(singleMovieCategory.value) || '';
+    const genresLockedVal = Boolean(singleMovieGenresLocked && singleMovieGenresLocked.checked);
+    const effectiveCategoryVal = primaryGenreVal || singleMovieCategory.value;
 
     setEditSaveStatusBadges({
       catalogState: 'pending',
@@ -5936,7 +6143,10 @@
           JSON.stringify({
             title,
             rawUrl,
-            category: singleMovieCategory.value,
+            category: effectiveCategoryVal,
+            genres: chosenGenres,
+            primaryGenre: primaryGenreVal,
+            genresLocked: genresLockedVal,
             year: singleMovieYear.value.trim(),
             backdrop: singleMovieBackdrop.value.trim(),
             overview: singleMovieOverview.value.trim(),
@@ -5956,7 +6166,10 @@
         const payload = {
           title,
           rawUrl,
-          category: singleMovieCategory.value,
+          category: effectiveCategoryVal,
+          genres: chosenGenres,
+          primaryGenre: primaryGenreVal,
+          genresLocked: genresLockedVal,
           year: singleMovieYear.value.trim(),
           poster: posterVal,
           backdrop: singleMovieBackdrop.value.trim(),
@@ -6008,35 +6221,21 @@
         driveText: driveBadgeText
       });
 
-      const savedMovie = data.movie;
-      if (savedMovie) {
+      const rawSavedMovie = data.movie;
+      if (rawSavedMovie) {
+        const savedMovie = {
+          ...rawSavedMovie,
+          genres: Array.isArray(rawSavedMovie.genres) ? rawSavedMovie.genres : chosenGenres,
+          primaryGenre: rawSavedMovie.primaryGenre || primaryGenreVal,
+          genresLocked: typeof rawSavedMovie.genresLocked === 'boolean' ? rawSavedMovie.genresLocked : genresLockedVal
+        };
         if (!editingId) {
           removedTombstones = removedTombstones.filter(
             (t) => t.id !== savedMovie.id && (!savedMovie.driveFileId || t.driveFileId !== savedMovie.driveFileId)
           );
           persistStoredTombstones(removedTombstones);
         }
-        const existingIdx = allDriveMovies.findIndex((m) => m.id === savedMovie.id);
-        if (existingIdx >= 0) {
-          const prevMovie = allDriveMovies[existingIdx];
-          const categoryChanged = String(prevMovie.category || '') !== String(savedMovie.category || '');
-          const isCurrentHero = Boolean(currentHeroMovie && currentHeroMovie.id === savedMovie.id);
-          allDriveMovies[existingIdx] = savedMovie;
-          if (categoryChanged || isCurrentHero) {
-            renderCatalogFromMoviesList(
-              allDriveMovies,
-              currentCategory,
-              globalSearchInput ? globalSearchInput.value.trim() : ''
-            );
-          } else {
-            updateMovieCardInCatalogDomInPlace(savedMovie);
-          }
-        } else {
-          allDriveMovies.unshift(savedMovie);
-          renderCatalogFromMoviesList(allDriveMovies, 'all', '');
-        }
-        saveLocalMoviesBackup(allDriveMovies);
-        renderManagerMoviesList(allDriveMovies);
+        applySingleMovieLiveUpdate(savedMovie);
 
         if (isP2PHost) {
           broadcastFromP2PHost('catalog_synced', { movies: allDriveMovies });
