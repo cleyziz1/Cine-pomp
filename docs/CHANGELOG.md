@@ -125,3 +125,7 @@ O smoke pós-merge confirmou que a Vercel dava precedência ao arquivo estático
 - Node e Worker retornam gêneros canônicos, fileiras e contagens. Os rótulos de origem eram gravados como categoria em caminhos de inclusão e sincronização.
 - Edição administrativa preserva os gêneros bloqueados. Migração idempotente cria backup privado e enfileira pendências.
 - Validação remota depende de um Worker de teste disponível e de um preview Vercel com rewrites isolados. As filas de capas e trailers dos PRs #40 e #41 seguem pendentes de integração.
+## 2026-11-26 — Bloco 10 (PR 4): Controles de Gênero no Admin e Atualização Ao Vivo
+- **O que mudou**:
+  - Editor de filme no painel Admin agora traz seleção múltipla da lista canônica de 18 gêneros (limite de 3) e opção `"Travar categorias"` (`genresLocked`), salvando `genres`, `primaryGenre` e `genresLocked` e reposicionando o card ao vivo sem recarregar a página.
+  - Lista administrativa ganhou filtro `"Sem categoria"` com contador, botão individual `"Classificar"` (`POST /api/admin/genres/classify/:id`) e botão em lote `"Classificar todos"` (`POST /api/admin/genres/classify-all`) com progresso e resultado.

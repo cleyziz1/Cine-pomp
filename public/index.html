@@ -236,16 +236,38 @@
               <div style="display:grid; grid-template-columns: 1fr 95px; gap:0.45rem;">
                 <select id="singleMovieCategory" class="toolbar-select">
                   <option value="Auto">✨ Categoria Automática</option>
-                  <option value="Lançamentos & Destaques">🍿 Lançamentos & Destaques</option>
-                  <option value="Ação & Aventura">💥 Ação & Aventura</option>
-                  <option value="Ficção & Fantasia">🚀 Ficção & Fantasia</option>
-                  <option value="Terror & Suspense">😱 Terror & Suspense</option>
-                  <option value="Comédia">😂 Comédia</option>
-                  <option value="Animação & Família">🎨 Animação & Família</option>
-                  <option value="Drama & Aclamados">🏆 Drama & Aclamados</option>
-                  <option value="Séries & Episódios">📺 Séries & Episódios</option>
+                  <option value="Ação">Ação</option>
+                  <option value="Aventura">Aventura</option>
+                  <option value="Animação">Animação</option>
+                  <option value="Comédia">Comédia</option>
+                  <option value="Crime">Crime</option>
+                  <option value="Documentário">Documentário</option>
+                  <option value="Drama">Drama</option>
+                  <option value="Família">Família</option>
+                  <option value="Fantasia">Fantasia</option>
+                  <option value="Ficção científica">Ficção científica</option>
+                  <option value="Guerra">Guerra</option>
+                  <option value="História">História</option>
+                  <option value="Mistério">Mistério</option>
+                  <option value="Música">Música</option>
+                  <option value="Romance">Romance</option>
+                  <option value="Suspense">Suspense</option>
+                  <option value="Terror">Terror</option>
+                  <option value="Faroeste">Faroeste</option>
                 </select>
                 <input type="text" id="singleMovieYear" class="detail-input" placeholder="Ano" />
+              </div>
+
+              <div class="admin-genre-editor" aria-label="Seleção de gêneros do filme">
+                <div class="admin-genre-editor-header">
+                  <span>Gêneros (até 3)</span>
+                  <span id="singleMovieGenresCount" class="admin-genre-count">0/3 selecionados</span>
+                </div>
+                <div id="singleMovieGenresPicker" class="admin-genre-picker" role="group" aria-label="Gêneros canônicos"></div>
+                <label class="admin-checkbox-row" style="margin-top:0.35rem;">
+                  <input type="checkbox" id="singleMovieGenresLocked" />
+                  <span>🔒 Travar categorias (impedir sobrescrita automática)</span>
+                </label>
               </div>
 
               <div class="admin-cover-editor">
@@ -340,13 +362,20 @@
                 placeholder="Filtrar filmes..."
                 aria-label="Filtrar lista administrativa"
               />
-              <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
+              <div style="display:flex; gap:0.35rem; flex-wrap:wrap; align-items:center;">
                 <button type="button" id="mgrFilterAllBtn" class="btn-secondary btn-xs active">Todos</button>
+                <button type="button" id="mgrFilterUncategorizedBtn" class="btn-secondary btn-xs">
+                  🏷️ Sem categoria (<span id="mgrUncategorizedCount">0</span>)
+                </button>
                 <button type="button" id="mgrFilterAudioIssuesBtn" class="btn-secondary btn-xs">
                   🔊 Com problema de áudio (<span id="mgrAudioIssuesCount">0</span>)
                 </button>
+                <button type="button" id="mgrClassifyAllGenresBtn" class="btn-gold btn-xs" title="Classificar gêneros automaticamente para todos os filmes não travados">
+                  ✨ Classificar todos
+                </button>
               </div>
             </div>
+            <div id="mgrClassifyAllStatus" class="admin-classify-status hidden" aria-live="polite"></div>
 
             <div id="adminBulkActionBar" class="admin-bulk-bar hidden" role="region" aria-label="Ações em massa">
               <span id="adminBulkSelectedCount">0 selecionados</span>
