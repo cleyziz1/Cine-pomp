@@ -2263,11 +2263,11 @@
       heroBanner.classList.add('hidden');
       streamingRowsContainer.classList.add('hidden');
       searchResultsSection.classList.remove('hidden');
-      searchResultsTitle.textContent = `🔍 Resultados no seu Drive para "${query}"`;
+      searchResultsTitle.textContent = `🔍 Resultados para "${query}"`;
       searchResultsGrid.innerHTML =
         filtered.length > 0
           ? filtered.map((m) => createPosterCardHtml(m)).join('')
-          : '<p style="color:var(--text-muted);">Nenhum filme encontrado com esse nome no seu catálogo do Drive.</p>';
+          : '<p style="color:var(--text-muted);">Nenhum filme encontrado com esse termo no catálogo.</p>';
       bindPosterCardClicks(searchResultsGrid);
       return;
     }
@@ -2286,29 +2286,33 @@
         heroRating.textContent = honestHeroRating ? `⭐ ${honestHeroRating}` : '';
         heroRating.classList.toggle('hidden', !honestHeroRating);
       }
-      heroYear.textContent = hero.year || 'HD';
-      heroTitle.textContent = hero.title;
+      heroYear.textContent = hero.year || '';
+      heroTitle.textContent = sanitizeDisplayTitle(hero.title);
       heroOverview.textContent = hero.overview;
     }
 
     const rows = [];
     if (filtered.length > 0) {
       rows.push({
-        id: 'recent_drive',
-        title: '☁️ Adicionados Recentemente no Seu Google Drive',
+        id: 'recent',
+        title: 'Adicionados recentemente',
         style: 'standard',
-        items: filtered.slice(0, 10)
+        items: filtered.slice(0, 20)
       });
     }
 
     const catMap = new Map();
     for (const m of filtered) {
-      const c = m.category || 'Filmes no Google Drive';
+      const c = getPrimaryGenre(m);
+      if (!c) continue;
       if (!catMap.has(c)) catMap.set(c, []);
       catMap.get(c).push(m);
     }
     for (const [cName, items] of catMap.entries()) {
-      rows.push({ id: `cat_${cName}`, title: `🎬 ${cName}`, style: 'standard', items });
+      rows.push({ id: `cat_${cName}`, title: cName, style: 'standard', items });
+    }
+    if (filtered.length > 0 && catMap.size === 0) {
+      rows.push({ id: 'all_movies', title: 'Todos os filmes', style: 'standard', items: filtered });
     }
 
     renderStreamingRows(rows);
@@ -2338,6 +2342,65 @@
   }
 
   removedTombstones = loadStoredTombstones();
+
+  const FORBIDDEN_PUBLIC_GENRE_VALUES = new Set([
+    'auto',
+    'filme',
+    'filmes',
+    'google drive',
+    'drive',
+    'filmes do google drive',
+    'filmes no google drive',
+    'google drive hd',
+    'sem categoria',
+    'outros',
+    'hd',
+    'unknown',
+    'desconhecido',
+    'n/a',
+    'none',
+    'null',
+    'undefined'
+  ]);
+
+  function sanitizeDisplayTitle(title) {
+    const raw = String(title || '').trim();
+    if (!raw) return '';
+    if (raw.endsWith('...')) return raw;
+    return raw.replace(/[\s.,;:\-–—/|]+$/, '').trim() || raw;
+  }
+
+  function normalizePublicGenre(value) {
+    const str = String(value || '').trim();
+    if (!str) return '';
+    const lower = str.toLowerCase();
+    if (FORBIDDEN_PUBLIC_GENRE_VALUES.has(lower) || lower.includes('google drive')) {
+      return '';
+    }
+    return str;
+  }
+
+  function getPrimaryGenre(movie) {
+    if (!movie) return '';
+    const primary = normalizePublicGenre(movie.primaryGenre);
+    if (primary) return primary;
+    if (Array.isArray(movie.genres)) {
+      for (const g of movie.genres) {
+        const clean = normalizePublicGenre(g);
+        if (clean) return clean;
+      }
+    }
+    return normalizePublicGenre(movie.category);
+  }
+
+  function formatCardSubtitle(movie) {
+    if (!movie) return '';
+    const rawYear = String(movie.year || '').trim();
+    const year = rawYear && rawYear.toLowerCase() !== 'hd' ? rawYear : '';
+    const genre = getPrimaryGenre(movie);
+    if (year && genre) return `${year} • ${genre}`;
+    return year || genre || '';
+  }
 
   function getHonestMovieRating(movie) {
     if (!movie || movie.rating === null || movie.rating === undefined || typeof movie.rating === 'boolean') {
@@ -2695,16 +2758,19 @@
 
   function createPosterCardHtml(item, isPriority = false) {
     const fileId = item.driveFileId || extractDriveFileId(item.rawUrl || item.streamUrl || '') || '';
+    const displayTitle = sanitizeDisplayTitle(item.title);
+    const subtitle = formatCardSubtitle(item);
     const posterHtml =
       typeof window.renderPoster === 'function'
-        ? window.renderPoster(item, { title: item.title, year: item.year, priority: Boolean(isPriority) })
-        : `<img src="${escapeHtml(item.posterLocal || item.poster || '/assets/poster-placeholder.svg')}" alt="${escapeHtml(item.title)}" ${isPriority ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async" />`;
+        ? window.renderPoster(item, { title: displayTitle, year: item.year, priority: Boolean(isPriority) })
+        : `<img src="${escapeHtml(item.posterLocal || item.poster || '/assets/poster-placeholder.svg')}" alt="${escapeHtml(displayTitle)}" ${isPriority ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async" />`;
     const honestRating = getHonestMovieRating(item);
     const ratingBadgeHtml = honestRating
       ? `<span class="stream-card-rating">⭐ ${escapeHtml(honestRating)}</span>`
       : '';
+    const ariaSuffix = subtitle ? ` (${subtitle})` : '';
     return `
-      <article class="stream-card" data-id="${escapeHtml(item.id)}" data-file-id="${escapeHtml(fileId)}" tabindex="0" role="button" aria-label="${escapeHtml(item.title)} (${escapeHtml(item.year || 'HD')})">
+      <article class="stream-card" data-id="${escapeHtml(item.id)}" data-file-id="${escapeHtml(fileId)}" tabindex="0" role="button" aria-label="${escapeHtml(displayTitle)}${escapeHtml(ariaSuffix)}">
         <div class="stream-card-poster">
           ${posterHtml}
           <div class="card-scene-preview" role="presentation" data-scene-frame="0">
@@ -2713,20 +2779,18 @@
           ${ratingBadgeHtml}
           <div class="stream-card-hover">
             <div class="card-hover-meta">
-              <div class="card-hover-title">${escapeHtml(item.title)}</div>
-              <div class="card-hover-sub">${escapeHtml(item.year || 'HD')} • ${escapeHtml(item.category || 'Filme')}</div>
+              <div class="card-hover-title">${escapeHtml(displayTitle)}</div>
+              <div class="card-hover-sub">${escapeHtml(subtitle)}</div>
             </div>
             <div class="card-hover-actions">
-              <button type="button" class="card-quick-play-btn" data-action="play" aria-label="Assistir ${escapeHtml(item.title)} agora">▶ Assistir</button>
-              <button type="button" class="card-quick-info-btn" data-action="details" aria-label="Detalhes de ${escapeHtml(item.title)}">Detalhes</button>
+              <button type="button" class="card-quick-play-btn" data-action="play" aria-label="Assistir ${escapeHtml(displayTitle)} agora">▶ Assistir</button>
+              <button type="button" class="card-quick-info-btn" data-action="details" aria-label="Detalhes de ${escapeHtml(displayTitle)}">Detalhes</button>
             </div>
           </div>
         </div>
         <div class="stream-card-info">
-          <div class="stream-card-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
-          <div class="stream-card-year" title="${escapeHtml(item.year || 'HD')} • ${escapeHtml(item.category || 'Filme')}">${escapeHtml(item.year || 'HD')} • ${escapeHtml(
-      item.category || 'Filme'
-    )}</div>
+          <div class="stream-card-title" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</div>
+          <div class="stream-card-year" title="${escapeHtml(subtitle)}">${escapeHtml(subtitle)}</div>
         </div>
       </article>
     `;
@@ -2816,9 +2880,9 @@
     if (!rows || rows.length === 0) {
       streamingRowsContainer.innerHTML = `
         <div style="text-align:center; padding: 3rem 1rem; background: var(--bg-panel); border-radius: 16px; border: 1px solid var(--border-color);">
-          <h3 style="color: var(--gold); margin-bottom: 0.5rem;">☁️ Seu Catálogo do Google Drive está pronto para receber seus filmes!</h3>
-          <p style="color: var(--text-muted); margin-bottom: 1.2rem;">Clique no botão abaixo para sincronizar uma pasta inteira do seu Google Drive ou adicionar vídeos individuais.</p>
-          <button id="emptyStateAddBtn" class="btn-gold btn-large">☁️ Sincronizar Pasta ou Adicionar Filme do Drive</button>
+          <h3 style="color: var(--gold); margin-bottom: 0.5rem;">Catálogo vazio</h3>
+          <p style="color: var(--text-muted); margin-bottom: 1.2rem;">Nenhum filme disponível no momento. Assim que novos títulos forem adicionados, eles aparecerão aqui organizados por categoria.</p>
+          <button id="emptyStateAddBtn" class="btn-gold btn-large admin-only ${isAdminAuthenticated ? '' : 'hidden'}">Gerenciar catálogo</button>
         </div>
       `;
       const btn = document.getElementById('emptyStateAddBtn');
@@ -4382,16 +4446,17 @@
       : null;
     const honestRating = getHonestMovieRating(movie);
 
+    const displayTitle = sanitizeDisplayTitle(movie.title);
+    const subText = formatCardSubtitle(movie);
     document.querySelectorAll(`.stream-card[data-id="${CSS.escape(movie.id)}"]`).forEach((card) => {
-      card.setAttribute('aria-label', `${movie.title} (${movie.year || 'HD'})`);
+      card.setAttribute('aria-label', subText ? `${displayTitle} (${subText})` : displayTitle);
       const titleEl = card.querySelector('.stream-card-title');
       if (titleEl) {
-        titleEl.textContent = movie.title;
-        titleEl.title = movie.title;
+        titleEl.textContent = displayTitle;
+        titleEl.title = displayTitle;
       }
       const hoverTitle = card.querySelector('.card-hover-title');
-      if (hoverTitle) hoverTitle.textContent = movie.title;
-      const subText = `${movie.year || 'HD'} • ${movie.category || 'Filme'}`;
+      if (hoverTitle) hoverTitle.textContent = displayTitle;
       const yearEl = card.querySelector('.stream-card-year');
       if (yearEl) {
         yearEl.textContent = subText;
@@ -4609,8 +4674,8 @@
       heroRating.textContent = honestNextHeroRating ? `⭐ ${honestNextHeroRating}` : '';
       heroRating.classList.toggle('hidden', !honestNextHeroRating);
     }
-    if (heroYear) heroYear.textContent = nextHero.year || 'HD';
-    if (heroTitle) heroTitle.textContent = nextHero.title;
+    if (heroYear) heroYear.textContent = nextHero.year || '';
+    if (heroTitle) heroTitle.textContent = sanitizeDisplayTitle(nextHero.title);
     if (heroOverview) heroOverview.textContent = nextHero.overview || '';
   }
 
@@ -5761,14 +5826,18 @@
         ? window.resolveBackdropUrl(movie)
         : movie.backdrop || movie.poster || '/assets/poster-placeholder.svg';
     detailBackdrop.style.backgroundImage = `url('${bg}')`;
-    detailCategoryBadge.textContent = movie.category || 'GOOGLE DRIVE HD';
+    const detailGenre = getPrimaryGenre(movie);
+    if (detailCategoryBadge) {
+      detailCategoryBadge.textContent = detailGenre;
+      detailCategoryBadge.classList.toggle('hidden', !detailGenre);
+    }
     const honestDetailRating = getHonestMovieRating(movie);
     if (detailRatingBadge) {
       detailRatingBadge.textContent = honestDetailRating ? `⭐ ${honestDetailRating}` : '';
       detailRatingBadge.classList.toggle('hidden', !honestDetailRating);
     }
-    detailYearBadge.textContent = movie.year || 'HD';
-    detailTitle.textContent = movie.title;
+    detailYearBadge.textContent = movie.year || '';
+    detailTitle.textContent = sanitizeDisplayTitle(movie.title);
     detailOverview.textContent = movie.overview || '';
 
     const detailRichMeta = document.getElementById('detailRichMeta');
@@ -5823,8 +5892,8 @@
     const mediaPayload = {
       id: movie.id,
       title: movie.title,
-      year: movie.year || 'HD',
-      category: movie.category || 'Google Drive',
+      year: movie.year || '',
+      category: getPrimaryGenre(movie) || '',
       poster: movie.poster,
       backdrop: movie.backdrop || movie.poster,
       overview: movie.overview,
@@ -8221,9 +8290,9 @@
     }
     const messages = {
       1: 'Reprodução cancelada pelo usuário.',
-      2: 'Erro de rede ao transmitir o vídeo do servidor/Google Drive.',
+      2: 'Erro de rede ao transmitir o vídeo do servidor.',
       3: 'Erro ao decodificar o vídeo neste navegador.',
-      4: 'Formato ou origem de vídeo não suportada / arquivo inacessível. Verifique se está público no Drive.'
+      4: 'Formato ou origem de vídeo não suportada / arquivo inacessível.'
     };
     const errorMsg = messages[code] || 'Não foi possível reproduzir este vídeo no Player Personalizado.';
     setPlayerState('error', errorMsg);
