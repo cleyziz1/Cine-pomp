@@ -78,7 +78,7 @@
         <div class="form-row">
           <div class="form-group">
             <label for="roomIdInput">Código da Sala</label>
-            <input type="text" id="roomIdInput" value="SALA-POMPEIA" placeholder="Ex: SALA-VIP" required />
+            <input type="text" id="roomIdInput" value="SALA-POMPEIA" placeholder="Ex: SALA-VIP" autocapitalize="none" autocorrect="off" enterkeyhint="done" required />
           </div>
           <div class="form-group">
             <label for="roomPasswordInput">Senha (Opcional)</label>
@@ -645,11 +645,12 @@
 
     <div class="topbar-search">
       <input
-        type="text"
+        type="search"
         id="globalSearchInput"
         placeholder="Buscar filmes, gêneros ou ano..."
         aria-label="Buscar filmes no catálogo"
         autocomplete="off"
+        enterkeyhint="search"
       />
       <button id="globalSearchClearBtn" class="search-clear-btn hidden" title="Limpar busca" aria-label="Limpar busca">✕</button>
     </div>
@@ -1118,6 +1119,7 @@
             placeholder="Comente sobre o filme..."
             maxlength="350"
             autocomplete="off"
+            enterkeyhint="send"
           />
           <button type="submit" class="btn-primary">Enviar</button>
         </form>
