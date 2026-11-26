@@ -119,3 +119,9 @@ O smoke pós-merge confirmou que a Vercel dava precedência ao arquivo estático
 - **O que mudou**:
   - Barra `#catalogCategoryBar` no topo da área de filmes agora é gerada dinamicamente com `Todos`, `Novidades` (quando houver) e os gêneros presentes no catálogo com contagem por chip.
   - Suporte a rolagem horizontal suave, navegação por teclado (`ArrowLeft`, `ArrowRight`, `Home`, `End`, `Enter`, `Space` com `role="tablist"`/`role="tab"`/`aria-selected`), filtro em grade (`.catalog-filtered-section`) e integração direta com `globalSearchInput` sem disparar recarregamento nem sync.
+
+## 2026-11-26 — Categorias do catálogo no backend
+
+- Node e Worker retornam gêneros canônicos, fileiras e contagens. Os rótulos de origem eram gravados como categoria em caminhos de inclusão e sincronização.
+- Edição administrativa preserva os gêneros bloqueados. Migração idempotente cria backup privado e enfileira pendências.
+- Validação remota depende de um Worker de teste disponível e de um preview Vercel com rewrites isolados. As filas de capas e trailers dos PRs #40 e #41 seguem pendentes de integração.
