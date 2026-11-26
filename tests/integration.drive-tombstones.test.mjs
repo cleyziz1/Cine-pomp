@@ -13,7 +13,7 @@ const folder = 'TEST_DRIVE_FOLDER_0000001';
 const password = 'fixture-admin-password';
 const signingKey = 'fixture-signing-material-for-catalog';
 const jpeg = Uint8Array.of(255, 216, 255, 0, 255, 217);
-const video = { id: 'film-one', driveFileId: id, folderId: folder, title: 'Mesmo nome', fileName: 'Mesmo nome.mp4', category: 'Google Drive' };
+const video = { id: 'film-one', driveFileId: id, folderId: folder, title: 'Mesmo nome', fileName: 'Mesmo nome.mp4', category: 'Google Drive', poster: 'data:image/jpeg;base64,/9j/AP/Z' };
 const fixture = () => ({ folders: [{ folderId: folder }], movies: [video], removedMovies: [] });
 
 async function assertGenresBeforeDelete(call, admin) {
@@ -33,6 +33,12 @@ async function assertGenresBeforeDelete(call, admin) {
   assert.deepEqual(compact.homeRows, rows);
   assert.equal(compact.movies[0].id, video.id);
   assert.equal(Object.hasOwn(compact, 'rows'), false);
+  const artwork = '/api/catalog/artwork/' + id + '/poster';
+  assert.equal(compact.movies[0].poster, artwork);
+  const image = await call(artwork);
+  assert.equal(image.headers.get('Content-Type'), 'image/jpeg');
+  assert.deepEqual(new Uint8Array(await image.arrayBuffer()), jpeg);
+  assert.equal((await call('/api/catalog/artwork/' + id + '/rawUrl')).status, 404);
   const { genres } = await (await call('/api/catalog/genres')).json();
   assert.deepEqual(genres.map(item => item.count), [1, 1]);
   assert.equal((await admin('/api/admin/genres/classify/' + video.id, 'POST')).status, 409);
@@ -200,8 +206,8 @@ test('Node saves and restores by ID with an isolated catalog file', async t => {
   const { token } = await login.json();
   const api = adminApi(fetchApi, token);
   assert.equal((await (await api('/api/admin/drive/status')).json()).write, false);
-  await verifyLocalCover(fetchApi, token);
   await assertGenresBeforeDelete(fetchApi, api);
+  await verifyLocalCover(fetchApi, token);
   assert.equal((await api('/api/drive/movies/' + video.id, 'DELETE')).status, 200);
   assert.equal((await api('/api/drive/movies/' + id, 'DELETE')).status, 200);
   const saved = JSON.parse(await readFile(file));
