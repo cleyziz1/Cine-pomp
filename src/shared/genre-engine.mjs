@@ -84,7 +84,7 @@ const localizedTitles = new Map([
   ['clube da luta 1999', 'Fight Club'],
   ['transformers o inicio 2024', 'Transformers: O Início'],
   ['maquina de guerra 2026', 'War Machine (2026)'],
-  ['o corcunda de notre dame 1996', 'O Corcunda de Notre Dame (filme de 1996)'],
+  ['o corcunda de notre dame 1996', 'The Hunchback of Notre Dame (1996 film)'],
   ['coracao selvagem 2026', 'Heart of the Beast']
 ]);
 
@@ -108,7 +108,7 @@ export async function classifyGenres(movie,{fetchImpl=fetch,tmdbToken,allowTmdb=
     const film=page=>/^Q\d+$/.test(page.pageprops?.wikibase_item || '') &&
       (!page.description || /\bfilms?\b|\bfilme\b/i.test(page.description));
     const direct=(await getPages({titles:terms.join('|'),redirects:'1'})).filter(film);
-    if (preferred && !direct.length) {
+    if (preferred && !direct.some(page => normalize(page.title) === normalize(preferred))) {
       direct.push(...(await getPages({titles:preferred,redirects:'1'}, 'https://en.wikipedia.org/w/api.php')).filter(film));
     }
     const candidates=direct.length ? direct : (await getPages({generator:'search',gsrsearch:[preferred || title,year,'filme'].filter(Boolean).join(' '),
