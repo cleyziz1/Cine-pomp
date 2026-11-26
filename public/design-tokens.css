@@ -1,43 +1,59 @@
+/* Cine Pompeia — Design Tokens v7.0
+ * Cinematic obsidian palette + warm amber-gold accent + Emil Kowalski motion tokens
+ */
 
 :root {
-  
-  --surface-0: #09090b;
-  --surface-1: #111115;
-  --surface-2: #18181f;
-  --surface-3: #22222c;
-  --surface-glass: rgba(12, 12, 16, 0.82);
-  --surface-glass-strong: rgba(14, 14, 20, 0.94);
+  /* Surfaces — deep obsidian hierarchy */
+  --surface-0: #07070a;
+  --surface-1: #0e0e14;
+  --surface-2: #15151e;
+  --surface-3: #1e1e2a;
+  --surface-4: #272736;
+  --surface-glass: rgba(10, 10, 15, 0.76);
+  --surface-glass-strong: rgba(12, 12, 18, 0.92);
+  --surface-scrim: rgba(4, 4, 7, 0.78);
 
-  --accent: #e5a93c;
-  --accent-hover: #f2be5c;
-  --accent-soft: rgba(229, 169, 60, 0.14);
-  --accent-ring: rgba(229, 169, 60, 0.45);
-  --accent-ink: #0b0906;
+  /* Brand & Accent — warm projector amber-gold */
+  --accent: #f0b443;
+  --accent-hover: #f8c663;
+  --accent-active: #dfa02c;
+  --accent-soft: rgba(240, 180, 67, 0.14);
+  --accent-border: rgba(240, 180, 67, 0.34);
+  --accent-ring: rgba(240, 180, 67, 0.5);
+  --accent-ink: #0a0805;
 
+  /* Semantic Status */
   --status-success: #22c55e;
   --status-success-soft: rgba(34, 197, 94, 0.14);
   --status-danger: #ef4444;
   --status-danger-soft: rgba(239, 68, 68, 0.14);
   --status-info: #60a5fa;
 
+  /* Typography */
   --font-display: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-brand: 'Cinzel', Georgia, serif;
 
-  --text-primary: #f5f5f7;
-  --text-secondary: #a1a1aa;
-  --text-tertiary: #71717a;
+  /* Text Hierarchy */
+  --text-primary: #f6f6f9;
+  --text-secondary: #a4a4b3;
+  --text-tertiary: #727282;
 
+  /* Borders & Specular Highlights */
   --border-subtle: rgba(255, 255, 255, 0.07);
-  --border-default: rgba(255, 255, 255, 0.11);
-  --border-strong: rgba(255, 255, 255, 0.2);
+  --border-default: rgba(255, 255, 255, 0.12);
+  --border-strong: rgba(255, 255, 255, 0.22);
+  --specular-top: rgba(255, 255, 255, 0.14);
 
+  /* Radii */
+  --radius-xs: 6px;
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
   --radius-xl: 22px;
   --radius-pill: 9999px;
 
+  /* Spacing */
   --space-1: 0.25rem;
   --space-2: 0.5rem;
   --space-3: 0.75rem;
@@ -45,17 +61,26 @@
   --space-5: 1.5rem;
   --space-6: 2rem;
   --space-8: 3rem;
+  --gutter: clamp(1rem, 3.2vw, 2.5rem);
 
-  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.35);
-  --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.48);
-  --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.72);
-  --shadow-accent: 0 8px 28px rgba(229, 169, 60, 0.26);
+  /* Elevation Shadows (static — never animate box-shadow) */
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.36);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.52);
+  --shadow-lg: 0 26px 68px rgba(0, 0, 0, 0.76);
+  --shadow-accent: 0 8px 26px rgba(240, 180, 67, 0.26);
 
-  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --duration-fast: 150ms;
-  --duration-base: 240ms;
-  --duration-slow: 380ms;
+  /* Motion — Emil Kowalski curves & budgets */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 
+  --duration-press: 140ms;
+  --duration-fast: 160ms;
+  --duration-base: 220ms;
+  --duration-modal: 280ms;
+  --duration-toast: 400ms;
+
+  /* Legacy Variable Bridges */
   --bg-dark: var(--surface-0);
   --bg-panel: var(--surface-1);
   --bg-card: var(--surface-2);
@@ -69,17 +94,20 @@
   --text-muted: var(--text-secondary);
   --border-color: var(--border-subtle);
   --emerald: var(--status-success);
-  --card-width: 186px;
+
+  /* Layout */
+  --topbar-height: 64px;
+  --card-width: 192px;
 }
 
 @media (max-width: 1024px) {
   :root {
-    --card-width: 162px;
+    --card-width: 166px;
   }
 }
 
 @media (max-width: 640px) {
   :root {
-    --card-width: 140px;
+    --card-width: 144px;
   }
 }
