@@ -28,3 +28,5 @@
 4. No Node, defina o mesmo secret no `.env` local ignorado pelo Git. Configure `GOOGLE_DRIVE_FOLDER_ID` com o ID da pasta de teste. Valide capacidade e lixeira antes de habilitar escrita em qualquer ambiente.
 
 A exclusão e a restauração no catálogo funcionam na Fase 1 sem configurar o Google. A escrita remota ainda requer liberação da Fase 2 e verificação na pasta isolada.
+
+Caso a conta de serviço não consiga gravar mesmo como Editor, confirme as capacidades retornadas pelo Google e use uma pasta de teste compatível com essa identidade. O fallback é OAuth com `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` e `GOOGLE_OAUTH_REFRESH_TOKEN`, todos no ambiente do servidor ou nos secrets do Worker. Use o escopo `drive.file` e autorize os arquivos de teste no aplicativo. Para consentimento externo com status **Teste**, o refresh token do Drive expira em sete dias. [Documentação do Google sobre expiração](https://developers.google.com/identity/protocols/oauth2#expiration)

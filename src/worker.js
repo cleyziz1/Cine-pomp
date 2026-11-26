@@ -17,8 +17,11 @@ import {
   parseMovieFilename,
   computeTitleSimilarity
 } from './shared/media-utils.mjs';
-import { CatalogError, catalogOnlyDrive, catalogRevision, normalizeTombstones, hiddenDriveIds,
-  listTombstones, addDriveMovie, removeDriveMovie, restoreDriveMovie } from './shared/catalog-tombstones.mjs';
+import { CatalogError, catalogRevision, normalizeTombstones, hiddenDriveIds,
+  listTombstones, addDriveMovie } from './shared/catalog-tombstones.mjs';
+import { createDriveClient, driveFolders } from './shared/drive-write.mjs';
+import { driveCatalogOperations } from './shared/drive-catalog-ops.mjs';
+import { COVER_LIMIT, coverHeaders, coverVersion, driveCoverPath, readDriveEdit } from './shared/drive-cover.mjs';
 import {
   computeFileVersionHash,
   auditSingleMovieRecord,
@@ -57,6 +60,36 @@ function getTmdbAuthEnv(env) {
     TMDB_READ_ACCESS_TOKEN: env && env.TMDB_READ_ACCESS_TOKEN ? String(env.TMDB_READ_ACCESS_TOKEN).trim() : '',
     TMDB_API_KEY: env && env.TMDB_API_KEY ? String(env.TMDB_API_KEY).trim() : ''
   };
+}
+
+const driveClients = new WeakMap();
+function adminDriveClient(env) {
+  if (!env) return createDriveClient();
+  let client = driveClients.get(env);
+  if (!client) {
+    client = createDriveClient(env);
+    driveClients.set(env, client);
+  }
+  return client;
+}
+
+function workerDriveOperations(env, url) {
+  const read = () => getCatalog(env, url);
+  return driveCatalogOperations({
+    read, env, client: adminDriveClient(env),
+    change: async apply => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const { catalog, value } = apply(await read());
+        if (!catalog) return value;
+        try { await persistCatalogToDO(env, catalog); return value; }
+        catch (error) { if (!(error instanceof CatalogError) || error.status !== 409 || attempt === 2) throw error; }
+      }
+    },
+    cleanup: async id => {
+      metaCache.delete(id);
+      if (env?.MEDIA && isValidDriveFileId(id)) await env.MEDIA.delete('prepared/' + id + '.mp4');
+    }
+  });
 }
 
 const auditQueue = new AudiovisualAuditQueue({ maxConcurrent: 2, maxRetries: 3 });
@@ -394,6 +427,11 @@ function getCatalogStateStub(env) {
   return env.WATCH_TOGETHER_ROOMS.get(id);
 }
 
+function driveCoverStub(env, id) {
+  const namespace = env?.WATCH_TOGETHER_ROOMS;
+  return namespace?.get(namespace.idFromName('catalog-poster:' + id));
+}
+
 async function loadPersistedCatalogFromDO(env) {
   const stub = getCatalogStateStub(env);
   if (!stub) return null;
@@ -427,6 +465,7 @@ async function persistCatalogToDO(env, catalog) {
       catalogRevision: catalogRevision(catalog),
       removedMovies: snapshot.removedMovies,
       tombstones: snapshot.tombstones,
+      adminDriveActions: (catalog.adminDriveActions || []).slice(0, 200),
       lastReconciledAt: catalog.lastReconciledAt || null,
       lastMetadataSyncAt: catalog.lastMetadataSyncAt || null,
       movies: snapshot.movies,
@@ -501,6 +540,7 @@ async function getCatalog(env, requestUrl, options = {}) {
         ...normalizeTombstones(staticCatalog || {}).tombstones, ...normalizeTombstones(persisted).tombstones
       ],
       catalogRevision: catalogRevision(persisted),
+      adminDriveActions: persisted.adminDriveActions || [],
       lastReconciledAt: persisted.lastReconciledAt || (staticCatalog && staticCatalog.lastReconciledAt) || null,
       lastMetadataSyncAt: persisted.lastMetadataSyncAt || (staticCatalog && staticCatalog.lastMetadataSyncAt) || null,
       movies: Array.from(mergedMap.values())
@@ -1232,6 +1272,21 @@ async function fetchWithRetry(url, init = {}, maxAttempts = 2) {
 }
 
 async function discoverDriveFolderFilesWorker(folderId, env, options = {}) {
+  const client = adminDriveClient(env);
+  if (client.mode !== 'none') {
+    const catalog = await getCatalog(env, options.requestUrl);
+    const allowed = driveFolders(catalog, env);
+    if (allowed.has(folderId)) {
+      try {
+        const files = await client.listVideos(folderId, allowed);
+        return { mode: 'full', source: 'drive_api_authenticated', partialVisibility: true, files: files.map(file => ({
+          fileId: file.id, fileName: file.name, size: Number(file.size || 0), modifiedTime: file.modifiedTime || null
+        })) };
+      } catch (error) {
+        if (error.retryable) throw new CatalogError(503, 'drive_temporarily_unavailable', error.message);
+      }
+    }
+  }
   const oauthToken = (env && env.GOOGLE_OAUTH_ACCESS_TOKEN ? env.GOOGLE_OAUTH_ACCESS_TOKEN : '').trim();
   const apiKey = (env && env.GOOGLE_DRIVE_API_KEY ? env.GOOGLE_DRIVE_API_KEY : '').trim();
   const forceFull = Boolean(options.forceFull);
@@ -1388,7 +1443,7 @@ async function reconcileDriveFolderWorker(env, requestUrl, options = {}) {
 
     try {
       const discovery = await discoverDriveFolderFilesWorker(folderId, env, {
-        forceFull: Boolean(options.forceFull)
+        forceFull: Boolean(options.forceFull), requestUrl
       });
       const cat = await getCatalog(env, requestUrl);
       const excluded = hiddenDriveIds(cat);
@@ -1516,7 +1571,7 @@ async function reconcileDriveFolderWorker(env, requestUrl, options = {}) {
         const discoveredIds = new Set(discoveredFiles.map((f) => f.fileId));
 
         // 1. Remoções (somente se a listagem retornou arquivos válidos — evita zerar catálogo em falha parcial)
-        if (discoveredFiles.length > 0) {
+        if (discoveredFiles.length > 0 && !discovery.partialVisibility) {
           cat.movies = (cat.movies || []).filter((mv) => {
             if (mv && mv.driveFileId && (!mv.folderId || mv.folderId === folderId) && !discoveredIds.has(mv.driveFileId)) {
               removedMovies.push({ id: mv.id, driveFileId: mv.driveFileId, title: mv.title });
@@ -1744,6 +1799,7 @@ export default {
     const cronExpr = (event && event.cron) || '*/15 * * * *';
     const baseUrl = 'https://cine-pomp.cz-santosf.workers.dev/api/drive/catalog';
     const task = (async () => {
+      await workerDriveOperations(env, baseUrl).drain().catch(() => {});
       await reconcileDriveFolderWorker(env, baseUrl, {
         trigger: `cron:${cronExpr}`
       }).catch(() => {});
@@ -1868,6 +1924,7 @@ export default {
         },
         environment: (env && env.ENVIRONMENT) || 'production',
         adminConfigured: isAdminAuthConfigured(env),
+        adminDriveWrite: adminDriveClient(env).mode !== 'none',
         releaseSha: /^[a-f0-9]{40}$/.test(env?.RELEASE_SHA || '') ? env.RELEASE_SHA : null,
         officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
         syncStatus: lastAutoSyncState.status,
@@ -2356,6 +2413,30 @@ export default {
       });
     }
 
+    if (path === '/api/admin/drive/status' && request.method === 'GET') {
+      if (!(await verifyAdminRequest(request, env))) {
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized' }, 401);
+      }
+      const cat = await getCatalog(env, request.url);
+      return jsonResponse(await adminDriveClient(env).status(driveFolders(cat, env), true), 200, { 'Cache-Control': 'no-store' });
+    }
+
+    if (path === '/api/admin/actions' && request.method === 'GET') {
+      if (!(await verifyAdminRequest(request, env))) {
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized' }, 401);
+      }
+      const cat = await getCatalog(env, request.url);
+      return jsonResponse({ success: true, actions: (cat.adminDriveActions || []).slice(0, 200) }, 200, { 'Cache-Control': 'no-store' });
+    }
+
+    if (path === '/api/drive/movies/bulk-delete' && request.method === 'POST') {
+      if (!(await verifyAdminRequest(request, env))) {
+        return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized' }, 401);
+      }
+      const body = await request.json().catch(() => null);
+      return jsonResponse(await workerDriveOperations(env, request.url).bulk(body));
+    }
+
     if (path === '/api/drive/removed' && request.method === 'GET') {
       if (!(await verifyAdminRequest(request, env))) {
         return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized' }, 401);
@@ -2369,10 +2450,8 @@ export default {
       if (!(await verifyAdminRequest(request, env))) {
         return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized' }, 401);
       }
-      const cat = await getCatalog(env, request.url);
-      const restored = restoreDriveMovie(cat, decodeURIComponent(restoreMatch[1]));
-      if (restored.changed) await persistCatalogToDO(env, restored.catalog);
-      return jsonResponse({ success: true, movie: restored.movie, drive: catalogOnlyDrive() });
+      const restored = await workerDriveOperations(env, request.url).restore(decodeURIComponent(restoreMatch[1]));
+      return jsonResponse(restored, restored.drive?.status === 'queued' ? 202 : restored.success ? 200 : restored.status === 403 ? 403 : 409);
     }
 
     // 5. Rotas Administrativas de Escrita Protegidas por RBAC
@@ -2445,40 +2524,64 @@ export default {
     }
 
     const movieItemMatch = path.match(/^\/api\/drive\/movies\/([^/]+)$/);
+    const coverMatch = /^\/api\/drive\/movies\/([\w-]+)\/poster-local\/([a-f0-9]{64})\.jpg$/.exec(path);
+    if (request.method === 'GET' && coverMatch) {
+      const [, id, version] = coverMatch;
+      const catalog = await getCatalog(env, request.url);
+      if (!isValidDriveFileId(id) || !catalog.movies.some(movie => movie.driveFileId === id && movie.poster === driveCoverPath(id, version))) {
+        return new Response(null, { status: 404 });
+      }
+      const stub = driveCoverStub(env, id);
+      if (!stub) throw new CatalogError(503, 'poster_unavailable', 'Armazenamento de capas indisponível.');
+      const result = await stub.fetch('https://do.internal/internal/catalog-poster/' + version);
+      return result.ok ? new Response(result.body, { headers: coverHeaders(version) }) : new Response(null, { status: 404 });
+    }
+
     if (movieItemMatch && (request.method === 'PUT' || request.method === 'DELETE')) {
       if (!(await verifyAdminRequest(request, env))) {
         return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
-      const cat = await getCatalog(env, request.url);
       const targetId = decodeURIComponent(movieItemMatch[1]);
+      const operations = workerDriveOperations(env, request.url);
       if (request.method === 'DELETE') {
-        const result = removeDriveMovie(cat, targetId);
-        if (result.changed) {
-          await persistCatalogToDO(env, result.catalog);
-          metaCache.delete(result.tombstone.driveFileId);
-        }
-        return jsonResponse({ success: true, removedId: result.tombstone.id, drive: result.tombstone.drive });
+        const options = await request.json().catch(() => null);
+        const result = await operations.remove(targetId, options || {});
+        return jsonResponse(result, result.status === 403 ? 403 : 200);
       }
+      const cat = await getCatalog(env, request.url);
       const idx = cat.movies.findIndex((m) => m.id === targetId);
       if (idx === -1) return jsonResponse({ error: 'Filme não encontrado.' }, 404);
-      const updates = await request.json();
-      const prev = cat.movies[idx];
-      const manualPosterEdited = updates && updates.poster !== undefined && updates.poster !== prev.poster;
-      cat.movies[idx] = {
+      const existing = cat.movies[idx];
+      if (!isValidDriveFileId(existing.driveFileId)) return jsonResponse({ error: 'Identificador do arquivo inválido.', code: 'invalid_drive_id' }, 400);
+      const { fields, rename, cover } = await readDriveEdit(request, env);
+      await operations.reserveEdit(existing);
+      if (cover) {
+        const version = await coverVersion(cover);
+        const stub = driveCoverStub(env, existing.driveFileId);
+        const saved = await stub?.fetch('https://do.internal/internal/catalog-poster/' + version, { method: 'PUT', body: cover });
+        if (!saved?.ok) throw new CatalogError(503, 'poster_unavailable', 'Não foi possível salvar a capa.');
+        fields.poster = driveCoverPath(existing.driveFileId, version);
+      }
+      const current = await getCatalog(env, request.url);
+      const currentIndex = current.movies.findIndex(movie => movie.id === targetId && movie.driveFileId === existing.driveFileId);
+      if (currentIndex === -1) return jsonResponse({ error: 'Filme não encontrado.' }, 404);
+      const prev = current.movies[currentIndex];
+      const fieldsAllowed = ['title', 'year', 'rating', 'category', 'poster', 'backdrop', 'overview', 'featured', 'manualOverride', 'posterLocked', 'tmdbId'];
+      const updates = Object.fromEntries(fieldsAllowed.filter(key => Object.hasOwn(fields, key)).map(key => [key, fields[key]]));
+      const manualPosterEdited = updates.poster !== undefined && updates.poster !== prev.poster;
+      current.movies[currentIndex] = {
         ...prev,
         ...updates,
-        id: prev.id,
-        driveFileId: prev.driveFileId,
-        rawUrl: prev.rawUrl,
-        streamUrl: prev.streamUrl,
         customEdited: true,
         manualOverride: manualPosterEdited ? true : Boolean(updates.manualOverride ?? prev.manualOverride),
         posterLocked: manualPosterEdited ? true : Boolean(updates.posterLocked ?? prev.posterLocked),
         identificationStatus: manualPosterEdited ? IDENTIFICATION_STATUS.MANUAL_LOCKED : prev.identificationStatus,
         lastMetadataUpdatedAt: new Date().toISOString()
       };
-      await persistCatalogToDO(env, cat);
-      return jsonResponse({ success: true, movie: cat.movies[idx] });
+      await persistCatalogToDO(env, current);
+      const movie = current.movies[currentIndex];
+      const { httpStatus, ...drive } = await operations.reflect(movie, { rename, cover });
+      return jsonResponse({ success: true, movie, drive }, httpStatus || 200);
     }
 
     // 5B. POMPEIA2GETHER — ENDPOINTS ADMINISTRATIVOS DE IDENTIFICAÇÃO DE FILMES (TMDB)
@@ -3265,6 +3368,17 @@ export class WatchTogetherRoomDO {
     }
 
     // REST interno do Durable Object
+    const cover = /^\/internal\/catalog-poster\/([a-f0-9]{64})$/.exec(path);
+    if (cover && request.method === 'PUT') {
+      const bytes = await request.arrayBuffer();
+      if (bytes.byteLength > COVER_LIMIT) return new Response(null, { status: 413 });
+      await this.state.storage.put('poster:' + cover[1], bytes);
+      return new Response(null, { status: 204 });
+    }
+    if (cover && request.method === 'GET') {
+      const bytes = await this.state.storage.get('poster:' + cover[1]);
+      return bytes ? new Response(bytes) : new Response(null, { status: 404 });
+    }
     if (path === '/internal/catalog-state' && request.method === 'GET') {
       const savedCatalog = await this.state.storage.get('catalog_state');
       return jsonResponse({ ok: true, state: savedCatalog || null });
