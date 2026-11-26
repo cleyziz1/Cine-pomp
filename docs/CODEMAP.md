@@ -9,3 +9,4 @@
 | src/frontend/ | SPA experimental em /v2. |
 | scripts/prepare-vercel.js | Build da SPA e configuração pública. |
 | tests/ | Testes Node e cenários Chrome. |
+| PR #48 | O motor src/shared/genre-engine.mjs normaliza gêneros, consulta provedores e gera fileiras. genre-catalog.mjs implementa a fila, backup planejado e edição. Rotas Node ~839, Worker ~2119. |

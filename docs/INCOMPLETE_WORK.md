@@ -8,3 +8,10 @@
 | public/env-config.js versionado | Preservar mudanças locais e validar em cópia. | Build regenera o arquivo com timestamp. |
 | Skips de E2E em produção | Manter. | Protegem dados, salas e limites de carga. |
 | TODO, FIXME, stubs e WIP | Avaliar no escopo de cada retomada. | Alterações sem verificar os chamadores podem apagar trabalho útil. |
+
+## Inventário em 26/11/2026
+
+- Local: 50 branches e 31 worktrees no instante da checagem, incluindo as três worktrees desta entrega. Para obter a lista atual, use `git branch --list` e `git worktree list`.
+- A busca `git log --all -i --grep='^WIP:'` não encontrou commits com esse prefixo nas refs locais. A busca delimitada de TODO, FIXME e XXX encontrou menções em auditorias e uma sinopse. Nenhuma alteração de código resultou desses marcadores.
+- PRs #43, #45 e #46 do Antigravity já estão na main. O backend em #48 usa seus contratos e preserva os commits da interface.
+- Os testes de navegador continuam fora do workflow CI atual. Mantenha as exclusões de escrita em produção e valide os cenários interativos nos ambientes isolados antes da publicação.
