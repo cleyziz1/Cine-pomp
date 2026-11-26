@@ -544,6 +544,7 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
     }));
     await page.click('.admin-cover-tab[data-cover-tab="tmdb"]');
     await expect(page.locator('#tmdbPickerModal')).toBeVisible();
+    await page.locator('#tmdbPickerSearchForm button[type=submit]').click();
     await page.locator('#tmdbPickerResults .pick-tmdb-cand-btn').first().click();
     await expect(page.locator('#tmdbPickerModal')).toBeHidden();
     await expect(page.locator('#editCoverValidationMsg')).toContainText('aplicada à pré-visualização');
