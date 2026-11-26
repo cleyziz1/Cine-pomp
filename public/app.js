@@ -3070,6 +3070,9 @@
     });
 
     bindPosterCardClicks(streamingRowsContainer);
+    if (typeof observeCatalogRowEntrances === 'function') {
+      observeCatalogRowEntrances(streamingRowsContainer);
+    }
   }
 
   heroWatchNowBtn.addEventListener('click', () => {
@@ -3153,6 +3156,9 @@
       });
     }
     bindPosterCardClicks(streamingRowsContainer);
+    if (typeof observeCatalogRowEntrances === 'function') {
+      observeCatalogRowEntrances(streamingRowsContainer);
+    }
   }
 
   function selectCatalogCategoryChip(categoryId, focusSelected = false) {
@@ -9616,6 +9622,83 @@
       if (roomWs && roomWs.readyState === WebSocket.OPEN) roomWs.close();
     } catch (_) {}
   });
+
+  let catalogRowRevealObserver = null;
+
+  function markCatalogRowRevealed(rowEl, isIntroFirstRow = false) {
+    if (!rowEl || rowEl.classList.contains('row-revealed')) return;
+    rowEl.classList.remove('row-reveal-pending');
+    rowEl.classList.add('row-revealed');
+    const clearDelay = isIntroFirstRow ? 1180 : 760;
+    setTimeout(() => {
+      if (rowEl.isConnected) {
+        rowEl.classList.add('row-reveal-done');
+      }
+    }, clearDelay);
+  }
+
+  function observeCatalogRowEntrances(container) {
+    if (!container) return;
+    const rows = Array.from(container.querySelectorAll('.catalog-row'));
+    if (rows.length === 0) return;
+
+    const reduceMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (reduceMotion || typeof IntersectionObserver !== 'function') {
+      rows.forEach((row) => {
+        row.classList.remove('row-reveal-pending');
+        row.classList.add('row-revealed', 'row-reveal-done');
+      });
+      return;
+    }
+
+    if (catalogRowRevealObserver) {
+      try { catalogRowRevealObserver.disconnect(); } catch (_) {}
+    }
+
+    const introActive = document.documentElement.dataset.intro === 'active';
+    const vh = window.innerHeight || 900;
+
+    catalogRowRevealObserver = new IntersectionObserver(
+      (entries, obs) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const row = entry.target;
+          obs.unobserve(row);
+          markCatalogRowRevealed(row, false);
+        }
+      },
+      { rootMargin: '0px 0px -4% 0px', threshold: 0.04 }
+    );
+
+    rows.forEach((row, idx) => {
+      const rect = row.getBoundingClientRect();
+      const alreadyInView = idx === 0 || (rect.top < vh * 0.96 && rect.bottom > 0);
+      if (alreadyInView) {
+        markCatalogRowRevealed(row, introActive && idx === 0);
+      } else {
+        row.classList.add('row-reveal-pending');
+        catalogRowRevealObserver.observe(row);
+      }
+    });
+  }
+
+  (function initCineIntroChoreography() {
+    try {
+      const reduceMotion =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reduceMotion) return;
+      if (sessionStorage.getItem('cp_intro_played_v8') === '1') return;
+      sessionStorage.setItem('cp_intro_played_v8', '1');
+      document.documentElement.dataset.intro = 'active';
+      setTimeout(() => {
+        delete document.documentElement.dataset.intro;
+      }, 1280);
+    } catch (_) {}
+  })();
 
   (function initTopbarScrollGlass() {
     const topbar = document.querySelector('.cinema-topbar');
