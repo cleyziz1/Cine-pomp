@@ -1,3 +1,4 @@
+const { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } = require('./src/shared/catalog-artwork.mjs');
 const { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
   queueTrailer, runTrailerJobs, trailerHealth } = require('./src/shared/trailer-catalog.mjs');
 require('dotenv').config();
@@ -980,6 +981,12 @@ app.post(/^\/api\/admin\/genres\/(?:(classify)\/([^/]+)|(classify-all|migrate))$
   return res.json({ ok: true, changed: plan.changed, queued: plan.queued });
 });
 
+app.get('/api/catalog/artwork/:fileId/:field', (req, res) => {
+  const image = catalogArtwork(driveCatalog.movies, req.params.fileId, req.params.field);
+  if (!image) return res.sendStatus(404);
+  res.set(catalogArtworkHeaders).send(Buffer.from(image));
+});
+
 app.get('/api/drive/catalog', (req, res) => {
   res.setHeader('Cache-Control', 'no-cache, must-revalidate');
   const { query = '', category = 'all', includeUnavailable = 'false' } = req.query;
@@ -1010,7 +1017,8 @@ app.get('/api/drive/catalog', (req, res) => {
     movies[0] ||
     null;
 
-  const layout = req.query.layout === 'ids'
+  const compactRows = req.query.layout === 'ids';
+  const layout = compactRows
     ? { homeRows: catalogGenrePayload('/api/catalog/home', movies).rows }
     : { rows: catalogRows(movies) };
 
@@ -1022,8 +1030,8 @@ app.get('/api/drive/catalog', (req, res) => {
     folders: driveCatalog.folders || [],
     lastReconciledAt: driveCatalog.lastReconciledAt || null,
     removedCount: Array.isArray(driveCatalog.removedMovies) ? driveCatalog.removedMovies.length : 0,
-    hero,
-    movies,
+    hero: compactRows ? compactCatalogArtwork(hero) : hero,
+    movies: compactRows ? movies.map(compactCatalogArtwork) : movies,
     ...layout
   });
 });

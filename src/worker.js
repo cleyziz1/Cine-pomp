@@ -1,3 +1,4 @@
+import { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } from './shared/catalog-artwork.mjs';
 import { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
   queueTrailer, runTrailerJobs, trailerHealth } from './shared/trailer-catalog.mjs';
 // ============================================================================
@@ -2224,6 +2225,15 @@ export default {
       return jsonResponse({ ok: true, changed: plan.changed, queued: plan.queued });
     }
 
+    const artwork = path.match(/^\/api\/catalog\/artwork\/([a-z0-9_-]+)\/(poster|backdrop|posterLocal)$/i);
+    if (artwork && (request.method === 'GET' || request.method === 'HEAD')) {
+      const catalog = await getCatalog(env, request.url);
+      const image = catalogArtwork(catalog.movies, artwork[1], artwork[2]);
+      return image
+        ? new Response(request.method === 'HEAD' ? null : image, { headers: catalogArtworkHeaders })
+        : new Response(null, { status: 404 });
+    }
+
     if (path === '/api/drive/catalog' && request.method === 'GET') {
       const cat = await getCatalog(env, request.url);
       const reg = await getMediaRegistry(env, request.url);
@@ -2247,7 +2257,7 @@ export default {
       }
 
       const compactRows = url.searchParams.get('layout') === 'ids';
-      const etagSeed = `genres-v2:${compactRows}:${catalogRevision(cat)}:${visibleMovies.length}:${cat.lastReconciledAt || 'seed'}:${visibleMovies
+      const etagSeed = `genres-v3:${compactRows}:${catalogRevision(cat)}:${visibleMovies.length}:${cat.lastReconciledAt || 'seed'}:${visibleMovies
         .slice(0, 8)
         .map((m) => m.driveFileId || m.id)
         .join(',')}`;
@@ -2280,8 +2290,8 @@ export default {
           autoSync: lastAutoSyncState,
           folders: cat.folders || [],
           lastReconciledAt: cat.lastReconciledAt || null,
-          hero,
-          movies: visibleMovies,
+          hero: compactRows ? compactCatalogArtwork(hero) : hero,
+          movies: compactRows ? visibleMovies.map(compactCatalogArtwork) : visibleMovies,
           ...layout
         },
         200,
