@@ -557,7 +557,7 @@
         <button id="closeDetailModal" class="btn-close-floating">✕</button>
         <div class="detail-backdrop-gradient">
           <div class="detail-badges">
-            <span id="detailCategoryBadge" class="badge-tag">GOOGLE DRIVE HD</span>
+            <span id="detailCategoryBadge" class="badge-tag hidden"></span>
             <span id="detailRatingBadge" class="badge-rating hidden"></span>
             <span id="detailYearBadge" class="badge-meta">2026</span>
           </div>
@@ -731,15 +731,10 @@
 
   
   <section id="streamingHomeView" class="streaming-home-view hidden">
-    <div class="platform-hub-bar" role="tablist" aria-label="Filtrar por categoria">
-      <button class="platform-pill active" data-category="all">Todos</button>
-      <button class="platform-pill" data-category="Lançamentos & Destaques">Destaques</button>
-      <button class="platform-pill" data-category="Ação & Aventura">Ação &amp; Aventura</button>
-      <button class="platform-pill" data-category="Ficção & Fantasia">Ficção &amp; Fantasia</button>
-      <button class="platform-pill" data-category="Terror & Suspense">Terror &amp; Suspense</button>
-      <button class="platform-pill" data-category="Comédia">Comédia</button>
-      <button class="platform-pill" data-category="Animação & Família">Animação &amp; Família</button>
-      <button class="platform-pill" data-category="Séries & Episódios">Séries</button>
+    <div id="catalogCategoryBar" class="platform-hub-bar" role="tablist" aria-label="Filtrar por categoria">
+      <button type="button" class="platform-pill active" role="tab" aria-selected="true" tabindex="0" data-category="all">
+        <span class="category-chip-label">Todos</span>
+      </button>
     </div>
 
     
