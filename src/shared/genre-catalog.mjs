@@ -37,6 +37,9 @@ export function newMovieGenres(body) {
 export function canonicalGenreRecord(movie) {
   if (movie.genresLocked) return movie;
   const fields = genreFields(movie);
+  if (!fields.category && ['Lançamentos & Destaques', 'Séries & Episódios'].includes(movie.category)) {
+    fields.legacyCategory = movie.category;
+  }
   return Object.entries(fields).every(([key, value]) => JSON.stringify(movie[key]) === JSON.stringify(value))
     ? movie : { ...movie, ...fields };
 }

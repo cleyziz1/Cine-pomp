@@ -5426,13 +5426,14 @@
     if (uploadReplaceMovieIdInput) uploadReplaceMovieIdInput.value = movie.id;
     if (uploadVideoTitleInput) uploadVideoTitleInput.value = movie.title || '';
     if (uploadVideoYearInput) uploadVideoYearInput.value = movie.year || '';
-    if (uploadVideoCategorySelect && movie.category) {
-      if (!Array.from(uploadVideoCategorySelect.options).some((option) => option.value === movie.category)) {
-        const option = new Option(movie.category, movie.category);
+    const category = movie.category || movie.legacyCategory;
+    if (uploadVideoCategorySelect && category) {
+      if (!Array.from(uploadVideoCategorySelect.options).some((option) => option.value === category)) {
+        const option = new Option(category, category);
         option.dataset.replacementCategory = 'true';
         uploadVideoCategorySelect.add(option);
       }
-      uploadVideoCategorySelect.value = movie.category;
+      uploadVideoCategorySelect.value = category;
     }
     if (uploadReplaceContextBanner) uploadReplaceContextBanner.classList.remove('hidden');
     if (uploadReplaceContextText) {

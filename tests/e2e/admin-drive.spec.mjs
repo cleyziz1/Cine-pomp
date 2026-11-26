@@ -502,6 +502,7 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
         title: `Filme Edição Capa ${uniqueSuffix}`,
         year: '2025',
         category: 'Séries & Episódios',
+        autoFetchCover: false,
         poster: '/assets/poster-placeholder.svg',
         rawUrl: `https://drive.google.com/file/d/${driveId}/view`
       }
