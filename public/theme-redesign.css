@@ -1018,13 +1018,38 @@ a:focus-visible,
   transform: translateY(-50%) scale(0.94) !important;
 }
 
-/* --- 7. Player & Cinema Room Base (expanded in Stage 3) ------------------- */
+/* --- 7. Player & Cinema Room (Stage 3 — Immersive Theater, Seats & Chat) -- */
+
+#cinemaRoomView.cinema-layout {
+  background:
+    radial-gradient(960px 440px at 36% 0%, rgba(240, 180, 67, 0.055), transparent 68%),
+    #050508;
+  min-height: calc(100dvh - var(--topbar-height));
+}
+
+.lights-overlay {
+  background: rgba(2, 2, 5, 0.88);
+  transition: opacity 360ms var(--ease-out);
+}
+
+.clapper-overlay:not(.hidden) {
+  animation: cineScrimIn 180ms var(--ease-out) both;
+}
+
+.clapper-overlay:not(.hidden) .clapper-box {
+  background: var(--surface-1);
+  border: 1.5px solid var(--accent-border);
+  box-shadow: var(--shadow-lg);
+  animation: cineDialogIn 240ms var(--ease-out) both;
+}
 
 .player-subtoolbar {
-  background: var(--surface-1);
+  background: rgba(14, 14, 20, 0.88);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  padding: 0.55rem 0.85rem;
+  padding: 0.55rem 0.9rem;
 }
 
 .shield-badge {
@@ -1034,13 +1059,22 @@ a:focus-visible,
   border-radius: var(--radius-pill);
   font-size: 0.78rem;
   font-weight: 600;
+  transition: transform var(--duration-press) var(--ease-out), background-color var(--duration-fast) ease;
+}
+
+.shield-badge:active {
+  transform: scale(0.97);
 }
 
 .screen-stage {
   border-radius: var(--radius-lg);
   overflow: visible;
-  border: 1px solid var(--border-subtle);
-  box-shadow: var(--shadow-lg);
+  border: 1px solid var(--border-default);
+  border-top-color: var(--specular-top);
+  box-shadow:
+    0 28px 72px rgba(0, 0, 0, 0.85),
+    0 0 80px rgba(240, 180, 67, 0.06);
+  background: #030305;
 }
 
 .cine-native-container {
@@ -1065,33 +1099,37 @@ a:focus-visible,
   pointer-events: none;
 }
 
-.player-floating-back-btn {
-  background: rgba(12, 12, 18, 0.74);
-  backdrop-filter: blur(14px) saturate(140%);
-  -webkit-backdrop-filter: blur(14px) saturate(140%);
+.player-floating-back-btn,
+.floating-open-chat-btn {
+  background: rgba(10, 10, 16, 0.78);
+  backdrop-filter: blur(14px) saturate(145%);
+  -webkit-backdrop-filter: blur(14px) saturate(145%);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-pill);
-  padding: 0.44rem 1rem;
+  padding: 0.46rem 1.02rem;
+  color: var(--text-primary);
+  font-weight: 600;
   transition:
     opacity 220ms var(--ease-out),
-    transform 220ms var(--ease-out),
+    transform 200ms var(--ease-out),
     background-color var(--duration-fast) ease,
     border-color var(--duration-fast) ease;
 }
 
-.player-floating-back-btn:active {
-  transform: scale(0.97);
+.player-floating-back-btn:active,
+.floating-open-chat-btn:active {
+  transform: scale(0.96);
 }
 
 .native-center-play {
   width: 76px;
   height: 76px;
-  background: rgba(14, 14, 20, 0.76);
+  background: rgba(14, 14, 20, 0.78);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
-  border: 2px solid rgba(240, 180, 67, 0.88);
+  border: 2px solid rgba(240, 180, 67, 0.9);
   color: var(--accent);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.75), 0 0 28px rgba(240, 180, 67, 0.25);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.78), 0 0 28px rgba(240, 180, 67, 0.25);
   transition:
     transform 180ms var(--ease-out),
     opacity 200ms var(--ease-out),
@@ -1100,7 +1138,7 @@ a:focus-visible,
 }
 
 .native-center-play:active {
-  transform: translate(-50%, -50%) scale(0.94);
+  transform: translate(-50%, -50%) scale(0.93);
 }
 
 .cine-custom-controls {
@@ -1108,13 +1146,13 @@ a:focus-visible,
   right: 12px;
   bottom: 12px;
   border-radius: var(--radius-lg);
-  background: linear-gradient(180deg, rgba(12, 12, 18, 0.72) 0%, rgba(7, 7, 10, 0.92) 100%);
+  background: linear-gradient(180deg, rgba(12, 12, 18, 0.74) 0%, rgba(7, 7, 10, 0.94) 100%);
   backdrop-filter: blur(18px) saturate(155%);
   -webkit-backdrop-filter: blur(18px) saturate(155%);
   border: 1px solid var(--border-default);
   border-top-color: var(--specular-top);
   padding: 0.75rem 1.1rem 0.72rem;
-  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.75);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.78);
   gap: 0.5rem;
   transition: opacity 220ms var(--ease-out), transform 220ms var(--ease-out);
 }
@@ -1230,12 +1268,12 @@ a:focus-visible,
 
 .sony-ctrl-btn {
   border-radius: var(--radius-pill);
-  min-width: 34px;
-  height: 34px;
+  min-width: 36px;
+  height: 36px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0 0.45rem;
+  padding: 0 0.48rem;
   transition:
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease,
@@ -1251,7 +1289,7 @@ a:focus-visible,
   font-weight: 600;
   color: rgba(246, 246, 249, 0.88);
   background: rgba(255, 255, 255, 0.06);
-  padding: 0.22rem 0.62rem;
+  padding: 0.24rem 0.64rem;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
 }
@@ -1261,7 +1299,7 @@ a:focus-visible,
 }
 
 .native-sources-drawer {
-  background: rgba(12, 12, 18, 0.95);
+  background: rgba(12, 12, 18, 0.96);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   border: 1px solid var(--accent-border);
@@ -1272,6 +1310,221 @@ a:focus-visible,
 
 .native-sources-drawer:not(.hidden) {
   animation: cineDialogIn 180ms var(--ease-out) both;
+}
+
+/* Sync Status Bar & Floating Reactions */
+.sync-status-bar {
+  background: rgba(14, 14, 20, 0.82);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 0.6rem 0.95rem;
+}
+
+.sync-badge {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-pill);
+}
+
+.reaction-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.42rem;
+  flex-wrap: wrap;
+}
+
+.reaction-btn {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  font-size: 1.12rem;
+  min-width: 38px;
+  height: 36px;
+  padding: 0 0.55rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    transform 150ms var(--ease-out),
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease;
+}
+
+.reaction-btn:active {
+  transform: scale(0.9);
+}
+
+.reaction-btn.is-reacting {
+  transform: scale(1.22);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.floating-reaction .reaction-emoji {
+  font-size: 2.15rem;
+  filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.72));
+}
+
+.floating-reaction .reaction-author {
+  background: rgba(10, 10, 16, 0.84);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--border-default);
+  color: var(--text-primary);
+  font-weight: 600;
+  padding: 2px 9px;
+}
+
+/* Seating Auditorium & Tactile Poltronas */
+.seating-auditorium {
+  background: linear-gradient(180deg, rgba(16, 16, 24, 0.94) 0%, rgba(9, 9, 14, 0.98) 100%);
+  border: 1px solid var(--border-subtle);
+  border-top-color: var(--specular-top);
+  border-radius: var(--radius-lg);
+  padding: 1.2rem 1.35rem 1.45rem;
+  box-shadow: var(--shadow-md);
+}
+
+.seating-auditorium::before {
+  width: min(72%, 520px);
+  height: 3px;
+  margin: 0 auto 0.75rem;
+  background: linear-gradient(90deg, transparent 0%, rgba(240, 180, 67, 0.75) 50%, transparent 100%);
+  box-shadow: 0 0 22px rgba(240, 180, 67, 0.35);
+}
+
+.seating-header h3 {
+  font-family: var(--font-display);
+  font-size: 1.02rem;
+  color: var(--text-primary);
+  letter-spacing: -0.015em;
+}
+
+@keyframes cineSeatSettle {
+  from {
+    transform: scale(0.94);
+    opacity: 0.85;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.cinema-seat {
+  background: linear-gradient(180deg, rgba(28, 28, 40, 0.95) 0%, rgba(18, 18, 27, 0.98) 100%);
+  border: 1px solid var(--border-subtle);
+  border-top-color: rgba(255, 255, 255, 0.14);
+  border-radius: 14px 14px 9px 9px;
+  min-height: 76px;
+  transition:
+    transform 160ms var(--ease-out),
+    border-color 160ms ease,
+    background-color 180ms ease;
+}
+
+.cinema-seat:active {
+  transform: scale(0.95);
+}
+
+.cinema-seat.occupied {
+  background: linear-gradient(180deg, #b91c1c 0%, #6b1414 100%);
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+.cinema-seat.mine {
+  background: linear-gradient(180deg, #e59d28 0%, #9f5a08 100%);
+  border-color: #fde68a;
+  box-shadow: 0 0 20px rgba(240, 180, 67, 0.28);
+  animation: cineSeatSettle 220ms var(--ease-out) both;
+}
+
+/* Chat Sidebar & Smooth Message Entrances */
+.sidebar-section {
+  height: calc(100dvh - 88px);
+  transition: opacity 220ms var(--ease-out), transform 240ms var(--ease-drawer);
+}
+
+.movie-info-card {
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 0.8rem;
+}
+
+.chat-container {
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+
+.chat-header {
+  padding: 0.8rem 1rem;
+  border-bottom: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.chat-messages {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 0.9rem;
+  gap: 0.55rem;
+}
+
+@keyframes cineChatMsgIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.chat-msg {
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 0.6rem 0.78rem;
+  font-size: 0.84rem;
+  line-height: 1.42;
+  animation: cineChatMsgIn 200ms var(--ease-out) both;
+}
+
+.chat-msg-body {
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.room-notice-item {
+  background: rgba(240, 180, 67, 0.11);
+  border: 1px solid var(--accent-border);
+  color: #fde68a;
+  border-radius: var(--radius-sm);
+  transition: opacity 220ms var(--ease-out), transform 220ms var(--ease-out);
+}
+
+.chat-input-bar {
+  background: var(--surface-2);
+  border-top: 1px solid var(--border-subtle);
+  padding: 0.7rem 0.75rem;
+}
+
+.chat-input-bar input {
+  background: var(--surface-0);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-pill);
+  padding: 0.55rem 0.95rem;
+  color: var(--text-primary);
+  transition: border-color var(--duration-fast) ease, background-color var(--duration-fast) ease;
+}
+
+.chat-input-bar input:focus {
+  border-color: var(--accent);
+  outline: none;
 }
 
 .chat-sidebar {
@@ -1371,6 +1624,22 @@ a:focus-visible,
     color: var(--accent);
     transform: scale(1.06);
   }
+
+  .cinema-seat:hover:not(.occupied) {
+    transform: translateY(-3px) scale(1.035);
+    border-color: var(--accent-border);
+  }
+
+  .reaction-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: var(--accent-border);
+    transform: translateY(-2px) scale(1.06);
+  }
+
+  .floating-open-chat-btn:hover {
+    background: rgba(24, 24, 34, 0.94);
+    border-color: var(--accent-border);
+  }
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -1438,6 +1707,10 @@ a:focus-visible,
   .hero-overview,
   .hero-buttons,
   .catalog-row,
+  .chat-msg,
+  .cinema-seat.mine,
+  .clapper-overlay:not(.hidden),
+  .clapper-overlay:not(.hidden) .clapper-box,
   .modal-backdrop:not(.hidden),
   .modal-backdrop:not(.hidden) .modal-card,
   .modal-backdrop:not(.hidden) .lobby-card,
