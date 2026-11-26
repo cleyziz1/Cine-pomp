@@ -1035,7 +1035,6 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       rawUrl,
       category = '',
       year = '',
-      rating = '',
       poster = '',
       backdrop = '',
       overview = '',
@@ -1173,7 +1172,7 @@ app.put('/api/drive/movies/:id', requireAdmin, express.raw({ type: 'multipart/fo
   if (!editMovieGenres(existing, edit.fields)) return res.status(400).json({ code: "invalid_genres" });
   try { await localDriveOperations.reserveEdit(existing); }
   catch (error) { if (error instanceof CatalogError) return res.status(error.status).json({ code: error.code, error: error.message }); return next(error); }
-  const { title, year, rating, backdrop, overview, featured, manualOverride, posterLocked, tmdbId } = edit.fields;
+  const { title, year, backdrop, overview, featured, manualOverride, posterLocked, tmdbId } = edit.fields;
   let { poster } = edit.fields;
   if (edit.cover) {
     const version = await coverVersion(edit.cover);
@@ -2111,7 +2110,9 @@ app.post('/api/admin/movie-identification/select/:movieId', requireAdmin, async 
   } else {
     try {
       const selection = await verifyCatalogSelection(body, getLocalTmdbAuth());
-      driveCatalog.movies[idx] = queueTrailer(applyManualSelectionToMovie(driveCatalog.movies[idx], selection));
+      const currentIndex = driveCatalog.movies.findIndex(movie => movie.id === targetId);
+      if (currentIndex === -1) return res.status(404).json({ error: 'Filme não encontrado.' });
+      driveCatalog.movies[currentIndex] = queueTrailer(applyManualSelectionToMovie(driveCatalog.movies[currentIndex], selection));
     } catch {
       return res.status(502).json({ error: 'Falha ao confirmar a seleção no TMDB.' });
     }
@@ -2122,7 +2123,7 @@ app.post('/api/admin/movie-identification/select/:movieId', requireAdmin, async 
     movies: driveCatalog.movies.map(enrichMovieWithPlaybackInfo),
     lastReconciledAt: driveCatalog.lastReconciledAt
   });
-  res.json({ ok: true, movie: driveCatalog.movies[idx] });
+  res.json({ ok: true, movie: driveCatalog.movies.find(movie => movie.id === targetId) });
 });
 
 // Diagnóstico técnico completo de Observabilidade e Performance para Administradores (FASE 10)

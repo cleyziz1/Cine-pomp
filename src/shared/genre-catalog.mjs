@@ -30,6 +30,7 @@ export function editMovieGenres(movie, body) {
 }
 
 export function newMovieGenres(body) {
+  if (body?.genresLocked !== undefined && typeof body.genresLocked !== 'boolean') return null;
   if (!body?.genresLocked && (body?.genres === undefined || Array.isArray(body.genres) && !body.genres.length)) return {};
   return editMovieGenres({}, body);
 }

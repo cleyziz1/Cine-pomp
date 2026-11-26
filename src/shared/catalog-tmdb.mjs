@@ -7,7 +7,9 @@ import { parseMovieFilename } from './media-utils.mjs';
 export { tmdbVote } from './tmdb-catalog-engine.mjs';
 
 export async function lookupCatalogTmdb(movie, tmdbKey, fetchImpl = fetch) {
-  const file = parseMovieFilename(movie.fileName || movie.driveFileName || '');
+  const filename = movie.fileName || movie.driveFileName || '';
+  const file = parseMovieFilename(filename);
+  file.year ||= filename.match(/\[((?:19|20)\d{2})\]/)?.[1] || '';
   const input = { ...movie, year: file.year || movie.year };
   const { primaryTitle, year, queries } = buildSearchQueries(input);
   const titles = [...new Set([file.title, primaryTitle, movie.originalTitle].filter(Boolean)
