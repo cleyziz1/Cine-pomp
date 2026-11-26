@@ -1938,15 +1938,6 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
 
-    if (env?.ENVIRONMENT==='preview' && path==='/api/health') {
-      return jsonResponse({ok:true,environment:'preview',adminConfigured:false,testDataReady:false,
-        trailerFinder:{enabled:false,sources:[],quotaUsedToday:0}});
-    }
-    if (env?.ENVIRONMENT==='preview' && path.startsWith('/api/admin/')) return jsonResponse({ok:false,code:'unauthorized'},401);
-    if (env?.ENVIRONMENT==='preview' && path!=='/api/auth/login' && (path.startsWith('/api/') ||
-        path.startsWith('/media_cache/') || path==='/drive_catalog.json')) {
-      return jsonResponse({ok:false,code:'isolated_test_data_unavailable'},503);
-    }
     if (isTrailerRoute(path,request.method)) {
       if (path.startsWith('/api/admin/') && !(await verifyAdminRequest(request,env))) {
         return jsonResponse({ok:false,code:'unauthorized'},401);
@@ -1991,7 +1982,6 @@ export default {
         adminConfigured: isAdminAuthConfigured(env),
         adminDriveWrite: adminDriveClient(env).mode !== 'none',
         trailerFinder,
-        testDataReady: ['test','staging'].includes(env?.ENVIRONMENT) && env.CINE_TRAILER_TEST_DATA==='1',
         releaseSha: /^[a-f0-9]{40}$/.test(env?.RELEASE_SHA || '') ? env.RELEASE_SHA : null,
         officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
         syncStatus: lastAutoSyncState.status,
