@@ -3,7 +3,7 @@
 // Executa na borda da Cloudflare para atender /api/* no deploy *.workers.dev
 // ============================================================================
 
-import { canonicalGenreRecord, catalogGenrePayload, catalogRows, editMovieGenres, enrichMovieGenres, nextGenreMovie, planGenreMutation } from './shared/genre-catalog.mjs';
+import { canonicalGenreRecord, catalogGenrePayload, catalogRows, editMovieGenres, enrichMovieGenres, nextGenreMovie, planGenreMutation, newMovieGenres } from './shared/genre-catalog.mjs';
 import { genreView, normalizeGenres } from './shared/genre-engine.mjs';
 import {
   SECURITY_HEADERS,
@@ -450,15 +450,16 @@ async function persistCatalogToDO(env, catalog, genreBackup = null) {
   }
 }
 
-let workerGenreJob = null;
+let workerGenreJobRunning = false;
 function scheduleWorkerGenres(env, url, ctx) {
   if (ctx?.waitUntil) ctx.waitUntil(runWorkerGenres(env, url));
 }
 
 function runWorkerGenres(env, url) {
   if (env?.CINE_GENRES_ENRICHMENT === '0') return Promise.resolve();
-  if (workerGenreJob) return workerGenreJob;
-  workerGenreJob = (async () => {
+  if (workerGenreJobRunning) return Promise.resolve();
+  workerGenreJobRunning = true;
+  return (async () => {
     const cat = await getCatalog(env, url);
     const movie = nextGenreMovie(cat.movies);
     if (!movie) return;
@@ -469,8 +470,7 @@ function runWorkerGenres(env, url) {
       item === movie ? { ...item, ...fields } : item) });
   })().catch(error => {
     if (error.code !== 'catalog_conflict') console.warn('[GENRES] Falha ao persistir classificação.');
-  }).finally(() => { workerGenreJob = null; });
-  return workerGenreJob;
+  }).finally(() => { workerGenreJobRunning = false; });
 }
 
 let runtimeCatalogLoadedAt = 0;
@@ -2403,6 +2403,8 @@ export default {
         return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
       const body = await request.json();
+      const genreInput = newMovieGenres(body);
+      if (!genreInput) return jsonResponse({ code: 'invalid_genres' }, 400);
       const title = String((body && body.title) || '').trim();
       const rawUrl = String((body && body.rawUrl) || '').trim();
       if (!title || !rawUrl) {
@@ -2461,7 +2463,7 @@ export default {
         addedAt: Date.now()
       };
       const cat = await getCatalog(env, request.url);
-      const added = addDriveMovie(cat, canonicalGenreRecord(movieObj));
+      const added = addDriveMovie(cat, canonicalGenreRecord({ ...movieObj, ...genreInput }));
       await persistCatalogToDO(env, added.catalog);
       scheduleWorkerGenres(env, request.url, ctx);
       return jsonResponse({ success: true, movie: genreView(added.movie) });

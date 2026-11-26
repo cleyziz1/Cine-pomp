@@ -135,9 +135,11 @@ test('Worker keeps tombstones across seed reads, manual sync, restart and concur
   assert.equal((await (await fetchApi('/drive_catalog.json')).json()).movies[0].driveFileId, id);
   assert.equal((await admin('/api/drive/movies/' + id, 'DELETE')).status, 200);
   const add = await admin('/api/drive/movies', 'POST', {
-    title: video.title, rawUrl: 'https://drive.google.com/file/d/' + id + '/view', poster: '/test.jpg'
+    title: video.title, rawUrl: 'https://drive.google.com/file/d/' + id + '/view', poster: '/test.jpg',
+    genres: ['Comédia'], genresLocked: true
   });
   assert.equal(add.status, 200);
+  assert.equal((await add.json()).movie.category, 'Comédia');
   assert.deepEqual((await (await admin('/api/drive/removed')).json()).removedMovies, []);
 });
 
@@ -177,4 +179,10 @@ test('Node saves and restores by ID with an isolated catalog file', async t => {
   const restored = JSON.parse(await readFile(file));
   assert.deepEqual(restored.tombstones, []);
   assert.deepEqual(restored.movies.map(movie => movie.driveFileId), [id]);
+  const added = await api('/api/drive/movies', 'POST', {
+    title: 'Teste de gênero', rawUrl: 'https://drive.google.com/file/d/' + replacement + '/view',
+    genres: ['Comédia'], genresLocked: true, autoFetchCover: false
+  });
+  assert.equal(added.status, 200);
+  assert.equal((await added.json()).movie.category, 'Comédia');
 });

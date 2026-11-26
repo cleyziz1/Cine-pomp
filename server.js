@@ -8,7 +8,7 @@ const zlib = require('zlib');
 const { spawn, execFile } = require('child_process');
 const { Readable } = require('stream');
 const { Server } = require('socket.io');
-const { canonicalGenreRecord, catalogGenrePayload, catalogRows, editMovieGenres, enrichMovieGenres, nextGenreMovie, planGenreMutation } = require('./src/shared/genre-catalog.mjs');
+const { canonicalGenreRecord, catalogGenrePayload, catalogRows, editMovieGenres, enrichMovieGenres, nextGenreMovie, planGenreMutation, newMovieGenres } = require('./src/shared/genre-catalog.mjs');
 const { genreView, normalizeGenres } = require('./src/shared/genre-engine.mjs');
 const { CatalogError, catalogOnlyDrive, catalogRevision, normalizeTombstones, hiddenDriveIds,
   listTombstones, addDriveMovie, removeDriveMovie, restoreDriveMovie } = require('./src/shared/catalog-tombstones.mjs');
@@ -920,6 +920,8 @@ app.get('/api/drive/autofill', async (req, res) => {
 // Adicionar ou editar um Filme do Google Drive (PROTEGIDO POR RBAC: APENAS ADMINISTRADOR)
 app.post('/api/drive/movies', requireAdmin, async (req, res) => {
   try {
+    const genreInput = newMovieGenres(req.body);
+    if (!genreInput) return res.status(400).json({ code: 'invalid_genres' });
     const {
       id,
       title,
@@ -1015,7 +1017,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       addedAt: Date.now()
     };
 
-    const added = addDriveMovie(driveCatalog, canonicalGenreRecord(movieObj));
+    const added = addDriveMovie(driveCatalog, canonicalGenreRecord({ ...movieObj, ...genreInput }));
     saveDriveCatalog(added.catalog);
     driveCatalog = added.catalog;
     io.emit('catalog_synced', { movies: driveCatalog.movies.map(genreView) });

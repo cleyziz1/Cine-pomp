@@ -29,6 +29,11 @@ export function editMovieGenres(movie, body) {
   });
 }
 
+export function newMovieGenres(body) {
+  if (body?.genres === undefined && body?.genresLocked === undefined) return {};
+  return editMovieGenres({}, body);
+}
+
 export function canonicalGenreRecord(movie) {
   if (movie.genresLocked) return movie;
   const fields = genreFields(movie);
