@@ -2564,13 +2564,15 @@
         prevGenresKey !== nextGenresKey;
       const activeQuery = globalSearchInput ? globalSearchInput.value.trim() : '';
       allDriveMovies[idx] = nextMerged;
+      const trailerChanged = prev.trailer?.youtubeId !== nextMerged.trailer?.youtubeId ||
+        prev.trailer?.start !== nextMerged.trailer?.start || prev.trailer?.end !== nextMerged.trailer?.end;
       const searchAffected = Boolean(
         activeQuery &&
           (String(prev.title || '') !== String(allDriveMovies[idx].title || '') ||
             String(prev.year || '') !== String(allDriveMovies[idx].year || ''))
       );
       saveLocalMoviesBackup(allDriveMovies);
-      if (catChanged || searchAffected) {
+      if (catChanged || searchAffected || trailerChanged) {
         if (catChanged) serverHomeRows = null;
         renderCatalogFromMoviesList(allDriveMovies, currentCategory, activeQuery);
       } else {
@@ -2602,7 +2604,8 @@
       incoming.every((m, idx) => {
         const prev = allDriveMovies[idx];
         return prev && prev.id === m.id && String(prev.category || '') === String(m.category || '') &&
-          String(prev.year || '') === String(m.year || '') && getMovieGenresList(prev).join('|') === getMovieGenresList(m).join('|');
+          String(prev.year || '') === String(m.year || '') && getMovieGenresList(prev).join('|') === getMovieGenresList(m).join('|') &&
+          prev.trailer?.youtubeId === m.trailer?.youtubeId && prev.trailer?.start === m.trailer?.start && prev.trailer?.end === m.trailer?.end;
       });
 
     if (!sameOrderAndCategories) serverHomeRows = null;

@@ -4738,6 +4738,13 @@ io.on('connection', (socket) => {
     });
   });
 
+  socket.on('request_sync', (_payload, callback) => {
+    const room = rooms.get(currentRoomId);
+    if (!room?.participants.has(socket.id) || typeof callback !== 'function') return;
+    const { media, playback } = serializeRoom(room);
+    callback({ media, playback, serverNow: Date.now() });
+  });
+
   socket.on('host_time_heartbeat', ({ currentTime, status }) => {
     if (!currentRoomId || !rooms.has(currentRoomId)) return;
     const room = rooms.get(currentRoomId);
