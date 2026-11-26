@@ -108,3 +108,9 @@ O smoke pós-merge confirmou que a Vercel dava precedência ao arquivo estático
   - Criada auditoria concisa em `docs/CATEGORIES_UI_AUDIT.md` e registrado contrato de categorias em `docs/BACKEND_REQUESTS.md` (Seção 7).
   - Removidas todas as menções públicas a `"Google Drive"` / `"Drive"` em `public/index.html` (`#detailCategoryBadge`) e `public/app.js` (título da fileira recente → `"Adicionados recentemente"`, fallback de categoria, busca, estado vazio, detalhe e erros do player). Menções técnicas permanecem restritas ao painel admin.
   - Subtítulo dos cards e modal de detalhes agora usa `ano • gênero principal` (`primaryGenre` → `genres[0]` → `category`), ocultando defensivamente valores técnicos (`Auto`, `Filme`, `Google Drive`) e exibindo só o ano quando não há gênero; sem estrela quando `rating` é nulo/não verificado; pontuação sobrando no fim do título removida na exibição (`sanitizeDisplayTitle`).
+
+## 2026-11-26 — Bloco 10 (PR 2): Fileiras Guiadas por Dados (`GET /api/catalog/home`) com Fallback Local por Gêneros
+- **O que mudou**:
+  - `loadDriveStreamingCatalog` agora consulta `GET /api/catalog/home` em paralelo com `/api/drive/catalog` (sem sync automático) e renderiza exatamente os títulos recebidos em `rows[]`, omitindo fileiras vazias.
+  - Fallback local quando `/api/catalog/home` não existir: `Adicionados recentemente` (últimos 20 por `addedAt`), `Novidades` (ano ≥ ano atual − 1), uma fileira por gênero a partir de `genres[]` (com fallback para `category` limpa; filme aparece em todas as fileiras de seus gêneros; fileiras vazias omitidas) e `Todos os filmes` ao final.
+  - Atualização ao vivo (`applySingleMovieLiveUpdate`) invalida cache de fileiras e reposiciona o card automaticamente quando `genres`, `primaryGenre`, `category` ou `year` mudam.
