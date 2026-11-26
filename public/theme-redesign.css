@@ -540,6 +540,11 @@ a:focus-visible,
   letter-spacing: -0.032em;
   color: var(--text-primary);
   text-shadow: 0 8px 32px rgba(0, 0, 0, 0.7);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: break-word;
   animation: cineHeroLeadIn 420ms var(--ease-out) 0ms both;
 }
 
@@ -603,6 +608,12 @@ a:focus-visible,
 .catalog-row:nth-child(3) { animation-delay: 100ms; }
 .catalog-row:nth-child(4) { animation-delay: 135ms; }
 .catalog-row:nth-child(n + 5) { animation-delay: 165ms; }
+
+/* Performance: skip offscreen layout/paint for deep catalog rows (100+ movies) */
+.catalog-row:nth-child(n + 3) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 340px;
+}
 
 .row-header {
   display: flex;
@@ -696,6 +707,7 @@ a:focus-visible,
   display: flex;
   flex-direction: column;
   box-shadow: var(--shadow-sm);
+  will-change: auto;
   transition:
     transform 200ms var(--ease-out),
     border-color 180ms ease;
@@ -1646,6 +1658,78 @@ a:focus-visible,
   .row-arrow {
     display: none !important;
   }
+
+  /* Neutralize legacy ungated :hover transforms from style.css on touch devices */
+  .stream-card:hover,
+  .stream-card:hover .stream-card-poster img,
+  .cinema-seat:hover:not(.occupied),
+  .reaction-btn:hover,
+  .btn-primary:hover:not(:disabled),
+  .btn-gold:hover:not(:disabled),
+  .btn-hero-play:hover:not(:disabled),
+  .btn-blue-pill:hover:not(:disabled),
+  .btn-secondary:hover:not(:disabled),
+  .btn-hero-info:hover:not(:disabled),
+  .avatar-btn:hover {
+    transform: none;
+    filter: none;
+  }
+
+  .stream-card:hover .stream-card-hover {
+    opacity: 0;
+  }
+}
+
+/* --- 8b. Break-UI Hardening (long names, narrow viewports, overflow) ------ */
+
+.stream-card-info,
+.movie-info-text,
+.chat-msg-header,
+.seating-header > div {
+  min-width: 0;
+}
+
+.movie-info-text {
+  flex: 1;
+}
+
+.movie-poster-mini {
+  flex-shrink: 0;
+}
+
+#navMovieShort {
+  display: inline-block;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.room-now-playing-banner {
+  max-width: min(360px, 60vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail-title {
+  overflow-wrap: anywhere;
+}
+
+.chat-author {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 160px;
+}
+
+.chat-time {
+  flex-shrink: 0;
+}
+
+.poster-fallback-title {
+  overflow-wrap: anywhere;
 }
 
 /* --- 9. Responsive, Mobile-Native & Wide-Screen Layout (Stage 4) ---------- */
