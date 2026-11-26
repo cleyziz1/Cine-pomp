@@ -1,0 +1,155 @@
+import { parseMovieFilename } from './media-utils.mjs';
+
+export const GENRES = ['Ação','Aventura','Animação','Comédia','Crime','Documentário','Drama','Família','Fantasia',
+  'Ficção científica','Guerra','História','Mistério','Música','Romance','Suspense','Terror','Faroeste'];
+const normalize = text => String(text ?? '').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase()
+  .replace(/[^a-z0-9]+/g,' ').trim();
+const aliases = new Map(GENRES.map(genre=>[normalize(genre),[genre]]));
+for(const [names,genres] of [
+  ['acao e aventura|acao aventura|action adventure',['Ação','Aventura']],
+  ['animacao familia',['Animação','Família']],
+  ['infantil|infantil e familia|family',['Família']],
+  ['ficcao fantasia|ficcao cientifica e fantasia|sci fi fantasy',['Ficção científica','Fantasia']],
+  ['ficcao cientifica|science fiction|sci fi',['Ficção científica']],
+  ['terror suspense',['Terror','Suspense']],
+  ['comedia romantica|romantic comedy',['Comédia','Romance']],
+  ['super heroi|super herois|superhero',['Ação','Ficção científica']],
+  ['thriller|thrillers|thriller psicologico|psychological thriller',['Suspense']],
+  ['policial',['Crime']],['historico',['História']],
+  ['action',['Ação']],['adventure',['Aventura']],['animation',['Animação']],['comedy',['Comédia']],
+  ['documentary',['Documentário']],['fantasy',['Fantasia']],['horror',['Terror']],['musical',['Música']],
+  ['mystery',['Mistério']],['war',['Guerra']],['western',['Faroeste']],['history',['História']],['music',['Música']]
+]) for(const name of names.split('|')) aliases.set(name,genres);
+
+export function normalizeGenres(values) {
+  const labels = Array.isArray(values) ? values : [values];
+  const result = labels.flatMap(value=>{
+    const label = normalize(typeof value==='object' ? value?.name : value)
+      .replace(/^(?:filme|cinema) (?:de |do |da )?/,'').replace(/ films?$/,'');
+    return aliases.get(label) || [];
+  });
+  return [...new Set(result)].slice(0,3);
+}
+
+export function genreFields(movie) {
+  const existing=normalizeGenres(movie.genres);
+  const genres=existing.length ? existing : normalizeGenres(movie.category);
+  const primaryGenre=genres[0] || '';
+  return {genres,primaryGenre,category:primaryGenre,genresStatus:genres.length
+    ? movie.genresStatus==='review'?'review':'ok' : 'pending',
+  genresSource:movie.genresSource || 'legacy',genresLocked:movie.genresLocked===true};
+}
+
+export function genreView(movie) {
+  const {enrichment,...publicMovie}=movie;
+  if (!movie.customEdited) publicMovie.title=movie.title?.replace(/[\s:–—-]+$/,'') || movie.title;
+  if (/^Filme armazenado no (?:seu )?Google Drive(?: pessoal pronto para reprodução sincronizada)?\.$/.test(movie.overview || ''))
+    publicMovie.overview = '';
+  if (!movie.customEdited && /^(?:pending_review|pending_placeholder|ffmpeg_frame_fallback)$/.test(movie.metadataSource || movie.posterSource || '')
+      && ['8.0','8.5'].includes(String(movie.rating))) publicMovie.rating=null;
+  return {...publicMovie,...genreFields(movie)};
+}
+
+export function genreCounts(movies) {
+  return GENRES.map(name=>({name,count:movies.filter(movie=>genreFields(movie).genres.includes(name)).length}))
+    .filter(row=>row.count).sort((a,b)=>b.count-a.count || a.name.localeCompare(b.name,'pt-BR'));
+}
+
+export function buildHomeRows(movies, now = Date.now()) {
+  const date=value=>typeof value==='number'?value:Date.parse(value)||0;
+  const recent=[...movies].sort((a,b)=>date(b.addedAt)-date(a.addedAt) || String(a.id).localeCompare(String(b.id)));
+  const year=new Date(now).getUTCFullYear();
+  const latest=recent.filter(movie=>Number(movie.year)>=year-1).sort((a,b)=>Number(b.year)-Number(a.year));
+  const row=(id,title,kind,items)=>({id,title,kind,movieIds:items.map(movie=>movie.id)});
+  return [
+    row('recent','Adicionados recentemente','recent',recent.slice(0,20)),
+    row('new','Novidades','new',latest),
+    ...genreCounts(movies).map(({name})=>row('genre-'+normalize(name).replaceAll(' ','-'),name,'genre',
+      recent.filter(movie=>genreFields(movie).genres.includes(name)))),
+    row('all','Todos os filmes','all',recent)
+  ].filter(item=>item.movieIds.length || item.kind==='all');
+}
+
+async function query(origin,params,fetchImpl,headers={}) {
+  const url=new URL(origin);
+  url.search=new URLSearchParams(params);
+  const response=await fetchImpl(url,{headers:{'Api-User-Agent':'CinePompeiaGenreClassifier/1.0',...headers},
+    redirect:'error',signal:AbortSignal.timeout(4500)});
+  if(!response.ok) {await response.body?.cancel();return {};}
+  return response.json();
+}
+
+// Títulos brasileiros confirmados que diferem do nome da página. Gêneros continuam vindo do provedor.
+const localizedTitles = new Map([
+  ['clube da luta 1999', 'Fight Club'],
+  ['transformers o inicio 2024', 'Transformers: O Início'],
+  ['maquina de guerra 2026', 'War Machine (2026)'],
+  ['o corcunda de notre dame 1996', 'The Hunchback of Notre Dame (1996 film)'],
+  ['coracao selvagem 2026', 'Heart of the Beast']
+]);
+
+export async function classifyGenres(movie,{fetchImpl=fetch,tmdbToken,allowTmdb=false}={}) {
+  const initial=genreFields(movie);
+  if(movie.genresLocked || (initial.genres.length && initial.genresStatus==='ok')) return initial;
+  const parsed=parseMovieFilename(movie.fileName || movie.title);
+  const year=parsed.year || (movie.metadataSource==='pending_review' ? '' : movie.year) || '';
+  const title=parsed.title.replace(/\s+\p{Lu}\p{Ll}+\p{Lu}[\p{L}\d]*$/u,'').replace(/[\s:–—-]+$/,'');
+  const preferred = localizedTitles.get(normalize(title) + ' ' + year) ||
+    localizedTitles.get(normalize(movie.title) + ' ' + year);
+  const terms = [...new Set([preferred, title, movie.title, movie.originalTitle].filter(Boolean))];
+  const titles = new Set(terms.map(normalize));
+  const wiki='https://pt.wikipedia.org/w/api.php', data='https://www.wikidata.org/w/api.php';
+  const label=entity=>entity?.labels?.pt?.value || entity?.labels?.en?.value;
+  const entity=async(ids,props)=> (await query(data,{action:'wbgetentities',ids,props,languages:'pt|en',format:'json'},fetchImpl)).entities || {};
+  let genres=[];
+  try {
+    const params={action:'query',prop:'pageprops|description',ppprop:'wikibase_item',format:'json',formatversion:'2'};
+    const getPages=async (extra, endpoint=wiki)=>(await query(endpoint,{...params,...extra},fetchImpl)).query?.pages || [];
+    const film=page=>/^Q\d+$/.test(page.pageprops?.wikibase_item || '') &&
+      (!page.description || /\bfilms?\b|\bfilme\b/i.test(page.description));
+    const direct=(await getPages({titles:terms.join('|'),redirects:'1'})).filter(film);
+    if (preferred && !direct.some(page => normalize(page.title) === normalize(preferred))) {
+      direct.push(...(await getPages({titles:preferred,redirects:'1'}, 'https://en.wikipedia.org/w/api.php')).filter(film));
+    }
+    const candidates=direct.length ? direct : (await getPages({generator:'search',gsrsearch:[preferred || title,year,'filme'].filter(Boolean).join(' '),
+      gsrlimit:'8'})).filter(film);
+    const ids=[...new Set(candidates.map(page=>page.pageprops.wikibase_item))];
+    const works=ids.length ? Object.values(await entity(ids.join('|'),'claims|aliases|labels')) : [];
+    const matched=works.filter(work=>{
+      const directMatch=direct.some(page=>page.pageprops.wikibase_item===work.id);
+      const queryMatch=candidates.some(page=>page.pageprops.wikibase_item===work.id &&
+        titles.has(normalize(page.title.replace(/\([^)]*\)$/,''))));
+      const aliasMatch=[...Object.values(work.labels||{}),...Object.values(work.aliases||{}).flat()]
+        .some(item=>titles.has(normalize(item.value)));
+      return (directMatch || queryMatch || aliasMatch) && work.claims?.P136?.length &&
+        (!year || work.claims?.P577?.some(claim=>claim.mainsnak?.datavalue?.value?.time?.slice(1,5)===String(year)));
+    });
+    if(matched.length===1){
+      const claims = [...(matched[0].claims.P31 || []), ...matched[0].claims.P136];
+      const ids=claims.filter(claim=>claim.rank!=='deprecated').map(claim=>claim.mainsnak?.datavalue?.value?.id)
+        .filter(id=>/^Q\d+$/.test(id || '')).slice(0,15);
+      if(ids.length){const labels=await entity(ids.join('|'),'labels');genres=normalizeGenres(ids.map(id=>label(labels[id])));}
+    }
+  } catch { /* tente o próximo fornecedor */ }
+  const fields=(values,source,status='ok')=>({...genreFields({genres:values,genresSource:source,genresStatus:status})});
+  if(genres.length)return fields(genres,'wikidata');
+  try {
+    const result=await query('https://itunes.apple.com/search',{term:title,country:'BR',media:'movie',entity:'movie',limit:'8'},fetchImpl);
+    const matches=(result.results||[]).filter(item=>item.kind==='feature-movie' && titles.has(normalize(item.trackName)) &&
+      (!year || item.releaseDate?.slice(0,4)===String(year)));
+    const options=new Set(matches.map(item=>normalizeGenres(item.primaryGenreName).join('|')).filter(Boolean));
+    if(options.size===1 && (year || new Set(matches.map(item=>item.releaseDate?.slice(0,4))).size===1))
+      return fields([...options][0].split('|'),'itunes');
+  } catch { /* tente o próximo fornecedor */ }
+  if(allowTmdb && tmdbToken && /^[1-9]\d*$/.test(String(movie.tmdbId))){
+    try {
+      const details=await query('https://api.themoviedb.org/3/movie/'+movie.tmdbId,{language:'pt-BR'},fetchImpl,
+        {Authorization:'Bearer '+tmdbToken});
+      genres=normalizeGenres(details.genres);
+      if(genres.length)return fields(genres,'tmdb');
+    } catch { /* tente a heurística */ }
+  }
+  const text=normalize(movie.overview || '');
+  genres=GENRES.filter(genre=>new RegExp('\\b'+normalize(genre)+'\\b').test(text)).slice(0,3);
+  return genres.length ? fields(genres,'heuristic','review') : initial;
+}

@@ -10,9 +10,10 @@ export default function CatalogPage({ onSelectMovie, onOpenUpload }) {
   const [sortBy, setSortBy] = useState('title'); // title | year
 
   useEffect(() => {
+    void import(/* @vite-ignore */ new URL('/ui/trailer-preview.js', location.origin).href).catch(() => {});
     let active = true;
     setLoading(true);
-    fetch('/api/drive/catalog?category=all&query=')
+    fetch('/api/drive/catalog?category=all&query=&layout=ids')
       .then((res) => (res.ok ? res.json() : { movies: [] }))
       .then((data) => {
         if (!active) return;
@@ -91,6 +92,7 @@ export default function CatalogPage({ onSelectMovie, onOpenUpload }) {
               const id = movie.id || movie.fileId || `${movie.title}-${idx}`;
               const title = movie.title || movie.name || 'Sem título';
               const poster = movie.poster || movie.posterUrl || movie.thumbnail || '';
+              const trailer = /^[A-Za-z0-9_-]{11}$/.test(movie.trailer?.youtubeId || '') ? movie.trailer : null;
               return (
                 <motion.article
                   key={id}
@@ -102,6 +104,11 @@ export default function CatalogPage({ onSelectMovie, onOpenUpload }) {
                   whileHover={{ y: -5, scale: 1.02 }}
                   whileTap={{ scale: 0.98 }}
                   className="movie-card"
+                  data-trailer-id={trailer?.youtubeId}
+                  data-trailer-title={trailer ? title : undefined}
+                  data-trailer-movie-id={trailer ? id : undefined}
+                  data-start={trailer?.start}
+                  data-end={trailer?.end}
                   onClick={() => onSelectMovie(movie)}
                 >
                   <Poster src={poster} title={title} priority={idx < 4} />

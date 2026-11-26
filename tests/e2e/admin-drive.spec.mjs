@@ -502,6 +502,7 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
         title: `Filme Edição Capa ${uniqueSuffix}`,
         year: '2025',
         category: 'Séries & Episódios',
+        autoFetchCover: false,
         poster: '/assets/poster-placeholder.svg',
         rawUrl: `https://drive.google.com/file/d/${driveId}/view`
       }
@@ -539,8 +540,12 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
     await page.fill('#singleMoviePoster', '/assets/poster-placeholder.svg');
     await expect(page.locator('#editCoverValidationMsg')).toContainText('Pré-visualização da URL pronta');
 
+    await page.route('**/api/admin/movie-identification/search?*', route => route.fulfill({
+      json: { candidates: [{ title: movie.title, year: '2025', poster: '/assets/poster-placeholder.svg' }] }
+    }));
     await page.click('.admin-cover-tab[data-cover-tab="tmdb"]');
     await expect(page.locator('#tmdbPickerModal')).toBeVisible();
+    await page.locator('#tmdbPickerSearchForm button[type=submit]').click();
     await page.locator('#tmdbPickerResults .pick-tmdb-cand-btn').first().click();
     await expect(page.locator('#tmdbPickerModal')).toBeHidden();
     await expect(page.locator('#editCoverValidationMsg')).toContainText('aplicada à pré-visualização');

@@ -1,3 +1,6 @@
+const { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } = require('./src/shared/catalog-artwork.mjs');
+const { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
+  queueTrailer, runTrailerJobs, trailerHealth } = require('./src/shared/trailer-catalog.mjs');
 require('dotenv').config();
 const express = require('express');
 const http = require('http');
@@ -8,8 +11,13 @@ const zlib = require('zlib');
 const { spawn, execFile } = require('child_process');
 const { Readable } = require('stream');
 const { Server } = require('socket.io');
-const { CatalogError, catalogOnlyDrive, catalogRevision, normalizeTombstones, hiddenDriveIds,
-  listTombstones, addDriveMovie, removeDriveMovie, restoreDriveMovie } = require('./src/shared/catalog-tombstones.mjs');
+const { canonicalGenreRecord, catalogGenrePayload, catalogRows, editMovieGenres, enrichMovieGenres, nextGenreMovie, planGenreMutation, newMovieGenres } = require('./src/shared/genre-catalog.mjs');
+const { genreView, normalizeGenres } = require('./src/shared/genre-engine.mjs');
+const { createDriveClient, driveFolders } = require('./src/shared/drive-write.mjs');
+const { driveCatalogOperations } = require('./src/shared/drive-catalog-ops.mjs');
+const { readDriveEdit, coverVersion, driveCoverPath, coverHeaders, EDIT_LIMIT } = require('./src/shared/drive-cover.mjs');
+const { CatalogError, catalogRevision, normalizeTombstones, hiddenDriveIds,
+  listTombstones, addDriveMovie } = require('./src/shared/catalog-tombstones.mjs');
 const {
   SECURITY_HEADERS,
   generateRequestId,
@@ -110,12 +118,17 @@ app.use((req, res, next) => {
 
 app.get('/drive_catalog.json', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ folders: driveCatalog.folders, movies: driveCatalog.movies });
+  res.json({ folders: driveCatalog.folders, movies: driveCatalog.movies.map(publicCatalogMovie) });
 });
 app.use(express.static(path.join(__dirname, 'public')));
 
 const PORT = process.env.PORT || 3000;
-const MAX_SEATS = 12;
+const MAX_SEATS = 20;
+const SEAT_RECONNECT_MS = 20_000;
+
+function cinemaSeatLabel(index) {
+  return `${String.fromCharCode(65 + Math.floor(index / 5))}${(index % 5) + 1}`;
+}
 
 // Pasta Oficial do Google Drive sincronizada automaticamente (FASE 3)
 const OFFICIAL_DRIVE_FOLDER_ID = (
@@ -334,6 +347,8 @@ app.get('/api/health', (_req, res) => {
     },
     environment: process.env.NODE_ENV || 'development',
     adminConfigured: IS_ADMIN_CONFIGURED,
+    adminDriveWrite: adminDrive.mode !== 'none',
+    trailerFinder: trailerHealth(localTrailerFinder.sources,localTrailerQuota),
     officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
     totalMovies: Array.isArray(driveCatalog.movies) ? driveCatalog.movies.length : 0,
     timestamp: new Date().toISOString()
@@ -482,6 +497,7 @@ function atomicCatalogWrite(file, json) {
 
 function saveDriveCatalog(catalog) {
   const next = normalizeTombstones(catalog);
+  next.movies = next.movies.map(canonicalGenreRecord);
   ensureOfficialFolderInCatalog(next);
   next.catalogRevision = catalogRevision(catalog) + 1;
   const json = JSON.stringify(next, null, 2);
@@ -492,16 +508,141 @@ function saveDriveCatalog(catalog) {
     catch (_) { throw new CatalogError(503, 'catalog_unavailable', 'Não foi possível salvar o catálogo.'); }
   }
   Object.assign(catalog, next);
+  if (next.movies.some(movie=>movie.trailerJob?.nextAt!=null)) void scheduleTrailers();
   if (PUBLIC_CATALOG_FILE) {
     try {
       // A cópia pública precisa da lápide, mas o snapshot fica no armazenamento administrativo.
-      const { driveChangesPageToken: _token, ...publicCatalog } = next;
-      atomicCatalogWrite(PUBLIC_CATALOG_FILE, JSON.stringify({ ...publicCatalog, tombstones: listTombstones(next) }, null, 2));
+      const { driveChangesPageToken: _token, adminDriveActions: _actions, ...publicCatalog } = next;
+      atomicCatalogWrite(PUBLIC_CATALOG_FILE, JSON.stringify({ ...publicCatalog, movies: next.movies.map(publicCatalogMovie), tombstones: listTombstones(next) }, null, 2));
     } catch (_) {}
   }
 }
 
 let driveCatalog = loadDriveCatalog();
+const adminDrive = createDriveClient(process.env);
+const localDriveOperations = driveCatalogOperations({
+  read: () => driveCatalog,
+  change: apply => {
+    const { catalog, value } = apply(driveCatalog);
+    if (catalog) {
+      saveDriveCatalog(catalog);
+      driveCatalog = catalog;
+    }
+    return value;
+  },
+  client: adminDrive,
+  env: process.env,
+  cleanup: async id => {
+    cleanupRemovedMovieMediaCache(id);
+    if (!process.env.CINE_CATALOG_FILE && isValidDriveFileId(id)) {
+      await fs.promises.rm(path.join(PUBLIC_MEDIA_CACHE_DIR, id), { recursive: true, force: true });
+    }
+  }
+});
+
+app.get('/api/admin/drive/status', requireAdmin, async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(await adminDrive.status(driveFolders(driveCatalog, process.env), true));
+});
+app.get('/api/admin/actions', requireAdmin, (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ success: true, actions: (driveCatalog.adminDriveActions || []).slice(0, 200) });
+});
+
+let genreJobRunning = false;
+function scheduleGenreClassification() {
+  if (process.env.CINE_GENRES_ENRICHMENT === '0' || process.env.VERCEL || genreJobRunning) return;
+  const movie = nextGenreMovie(driveCatalog.movies);
+  if (!movie) return;
+  genreJobRunning = true;
+  enrichMovieGenres(movie, {
+    allowTmdb: process.env.CINE_GENRES_TMDB === '1', tmdbToken: process.env.TMDB_READ_ACCESS_TOKEN
+  }).then(fields => {
+    if (!driveCatalog.movies.includes(movie)) return;
+    const next = { ...driveCatalog, movies: driveCatalog.movies.map(current =>
+      current === movie ? { ...current, ...fields } : current) };
+    saveDriveCatalog(next);
+    driveCatalog = next;
+    io.emit('catalog_synced', { movies: next.movies.map(publicCatalogMovie) });
+  }).catch(() => console.warn('[GENRES] Falha ao persistir classificação.'))
+    .finally(() => { genreJobRunning = false; });
+}
+
+
+let localTrailerQuota = null;
+let trailerTimer = null;
+let trailerRunning = false;
+let trailerDue = Infinity;
+const localTrailerFinder = makeTrailers(process.env, async update => {
+  const value = update(localTrailerQuota);
+  if (value) localTrailerQuota = value;
+  return value;
+});
+async function scheduleTrailers(when = Date.now()) {
+  if (!localTrailerFinder.sources.length || when >= trailerDue) return;
+  clearTimeout(trailerTimer);
+  trailerDue = when;
+  trailerTimer = setTimeout(async () => {
+    trailerDue = Infinity;
+    if (trailerRunning) return scheduleTrailers(Date.now()+1000);
+    trailerRunning = true;
+    try {
+      const next = await runTrailerJobs(localTrailerContext);
+      if (next != null) await scheduleTrailers(next);
+    } catch { await scheduleTrailers(Date.now()+60_000); }
+    finally { trailerRunning = false; }
+  },Math.max(25,when-Date.now()));
+  trailerTimer.unref();
+}
+
+function writeTrailerMovies(movies) {
+  const changed = {...driveCatalog,movies};
+  saveDriveCatalog(changed);
+  driveCatalog = changed;
+  io.emit('catalog_synced', { movies: changed.movies.map(publicCatalogMovie) });
+}
+const localTrailerContext = {
+  finder:localTrailerFinder,quota:async()=>localTrailerQuota,read:async()=>driveCatalog,
+  change:async transform=>writeTrailerMovies(transform(driveCatalog.movies)),
+  replace:async (before,after)=>{
+    if (!driveCatalog.movies.includes(before)) return false;
+    writeTrailerMovies(driveCatalog.movies.map(movie=>movie===before?after:movie));
+    return true;
+  },
+  schedule:scheduleTrailers,report:createTrailerLimiter(),
+  backup:async catalog=>{
+    const directory = path.join(__dirname,'backups');
+    await fs.promises.mkdir(directory,{recursive:true});
+    await fs.promises.writeFile(path.join(directory,'trailers-'+crypto.randomUUID()+'.json'),JSON.stringify(catalog),
+      {mode:0o600,flag:'wx'});
+  }
+};
+function maintainLocalTrailerQueue() {
+  const movies = queueStaleTrailers(driveCatalog.movies);
+  if (movies.some((movie,index)=>movie!==driveCatalog.movies[index])) {
+    try { writeTrailerMovies(movies); } catch { return; }
+  }
+  if (movies.some(movie=>movie.trailerJob?.nextAt!=null)) void scheduleTrailers();
+}
+if (!process.env.VERCEL) {
+  const timer = setInterval(maintainLocalTrailerQueue,15*60_000);
+  timer.unref();
+  maintainLocalTrailerQueue();
+}
+
+app.use(async (req,res,next)=>{
+  if (!isTrailerRoute(req.path,req.method)) return next();
+  if (req.path.startsWith('/api/admin/') && !isRequestAdmin(req)) {
+    return res.status(401).json({ok:false,code:'unauthorized'});
+  }
+  try {
+    const result = await handleTrailers(new Request('https://cine.invalid'+req.path,{
+      method:req.method, ...(req.method==='POST'?{body:JSON.stringify(req.body||{})}:{})
+    }),localTrailerContext, req.ip || 'local');
+    res.status(result.status).set('Cache-Control','no-store').json(await result.json());
+  } catch { res.status(503).json({ok:false,code:'trailer_operation_failed'}); }
+});
+
 
 // Extrai o ID do arquivo do Google Drive a partir de qualquer formato de link
 function extractDriveFileId(input) {
@@ -634,8 +775,8 @@ async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = 
         runtimeMinutes: m.runtimeMinutes,
         genres: m.genres,
         originalLanguage: m.originalLanguage,
-        rating: m.rating || '8.5',
-        category: m.category || 'Lançamentos & Destaques',
+        rating: m.rating || null,
+        category: m.category || '',
         poster: m.poster,
         backdrop: m.backdrop,
         overview: m.overview || '',
@@ -652,8 +793,8 @@ async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = 
       return {
         title: title || (ident.parsedQuery && ident.parsedQuery.primaryTitle) || 'Filme',
         year: year || (ident.parsedQuery && ident.parsedQuery.year) || '',
-        rating: '8.0',
-        category: 'Filmes do Google Drive',
+        rating: null,
+        category: '',
         poster: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
         backdrop: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
         overview: `Filme disponível no catálogo POMPEIA (${title}).`,
@@ -703,8 +844,8 @@ async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = 
         return {
           title: best.trackName || title,
           year: best.releaseDate ? String(best.releaseDate).slice(0, 4) : year || '2024',
-          rating: '8.0',
-          category: best.primaryGenreName || 'Lançamentos & Destaques',
+          rating: null,
+          category: best.primaryGenreName || '',
           poster: hiResPoster,
           backdrop: hiResBackdrop,
           overview: best.longDescription || best.shortDescription || '',
@@ -721,8 +862,8 @@ async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = 
     return {
       title,
       year: year || '2024',
-      rating: '8.0',
-      category: 'Filmes do Google Drive',
+      rating: null,
+      category: '',
       poster: `/media_cache/${driveFileId}/poster_fallback.jpg`,
       backdrop: `/media_cache/${driveFileId}/poster_fallback.jpg`,
       overview: `Filme disponível no catálogo CINE POMPEIA (${title}).`,
@@ -738,8 +879,14 @@ async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = 
 // ROTAS DO CATÁLOGO DE STREAMING DO GOOGLE DRIVE
 // ==========================================
 
+function publicCatalogMovie(movie) {
+  return publicTrailerMovie(genreView(movie));
+}
+
 function enrichMovieWithPlaybackInfo(movie) {
-  if (!movie || !movie.driveFileId) return movie;
+  if (!movie) return movie;
+  movie = publicCatalogMovie(movie);
+  if (!movie.driveFileId) return movie;
   const fileId = movie.driveFileId;
   const cachedDiag = codecProbeCache.get(fileId) || (mediaRegistry && mediaRegistry.files && mediaRegistry.files[fileId]);
   const posterFallbackUrl = `/media_cache/${fileId}/poster_fallback.jpg`;
@@ -811,6 +958,35 @@ function enrichMovieWithPlaybackInfo(movie) {
 }
 
 // Retorna o catálogo organizado em fileiras estilo Netflix/Prime Video
+app.get(['/api/catalog/home', '/api/catalog/genres'], (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+  res.json(catalogGenrePayload(req.path, driveCatalog.movies));
+});
+
+app.post(/^\/api\/admin\/genres\/(?:(classify)\/([^/]+)|(classify-all|migrate))$/, requireAdmin, (req, res) => {
+  const action = req.params[0] || req.params[2];
+  const plan = planGenreMutation(driveCatalog.movies, action, req.params[1]);
+  if (plan.status) return res.status(plan.status).json({ ok: false, code: plan.code });
+  if (action === 'migrate' && (plan.changed || plan.queued)) {
+    const backup = path.join(path.dirname(DRIVE_CATALOG_FILE), '.catalog-genres-backup-' + crypto.randomUUID() + '.json');
+    try { fs.writeFileSync(backup, JSON.stringify(driveCatalog), { flag: 'wx', mode: 0o600 }); }
+    catch { throw new CatalogError(503, 'backup_unavailable', 'Backup privado indisponível.'); }
+  }
+  if (plan.changed || plan.queued) {
+    const next = { ...driveCatalog, movies: plan.movies };
+    saveDriveCatalog(next);
+    driveCatalog = next;
+  }
+  if (action !== 'migrate') scheduleGenreClassification();
+  return res.json({ ok: true, changed: plan.changed, queued: plan.queued });
+});
+
+app.get('/api/catalog/artwork/:fileId/:field', (req, res) => {
+  const image = catalogArtwork(driveCatalog.movies, req.params.fileId, req.params.field);
+  if (!image) return res.sendStatus(404);
+  res.set(catalogArtworkHeaders).send(Buffer.from(image));
+});
+
 app.get('/api/drive/catalog', (req, res) => {
   res.setHeader('Cache-Control', 'no-cache, must-revalidate');
   const { query = '', category = 'all', includeUnavailable = 'false' } = req.query;
@@ -823,7 +999,7 @@ app.get('/api/drive/catalog', (req, res) => {
     .map(enrichMovieWithPlaybackInfo);
 
   if (category && category !== 'all') {
-    movies = movies.filter((m) => (m.category || '').toLowerCase() === String(category).toLowerCase());
+    movies = movies.filter((m) => normalizeGenres(category).some(genre => m.genres.includes(genre)));
   }
 
   if (q) {
@@ -841,35 +1017,10 @@ app.get('/api/drive/catalog', (req, res) => {
     movies[0] ||
     null;
 
-  // Agrupa os filmes do Google Drive em trilhos (carrosséis) estilo Streaming
-  const rows = [];
-
-  if (movies.length > 0) {
-    rows.push({
-      id: 'recent_drive',
-      title: '☁️ Adicionados Recentemente no Seu Google Drive',
-      style: 'standard',
-      items: movies.slice(0, 10)
-    });
-  }
-
-  const categoriesMap = new Map();
-  for (const movie of movies) {
-    const cat = movie.category || 'Filmes no Google Drive';
-    if (!categoriesMap.has(cat)) {
-      categoriesMap.set(cat, []);
-    }
-    categoriesMap.get(cat).push(movie);
-  }
-
-  for (const [catName, items] of categoriesMap.entries()) {
-    rows.push({
-      id: `cat_${catName}`,
-      title: `🎬 ${catName}`,
-      style: 'standard',
-      items
-    });
-  }
+  const compactRows = req.query.layout === 'ids';
+  const layout = compactRows
+    ? { homeRows: catalogGenrePayload('/api/catalog/home', movies).rows }
+    : { rows: catalogRows(movies) };
 
   res.json({
     totalMovies: movies.length,
@@ -879,9 +1030,9 @@ app.get('/api/drive/catalog', (req, res) => {
     folders: driveCatalog.folders || [],
     lastReconciledAt: driveCatalog.lastReconciledAt || null,
     removedCount: Array.isArray(driveCatalog.removedMovies) ? driveCatalog.removedMovies.length : 0,
-    hero,
-    movies,
-    rows
+    hero: compactRows ? compactCatalogArtwork(hero) : hero,
+    movies: compactRows ? movies.map(compactCatalogArtwork) : movies,
+    ...layout
   });
 });
 
@@ -900,13 +1051,15 @@ app.get('/api/drive/autofill', async (req, res) => {
 // Adicionar ou editar um Filme do Google Drive (PROTEGIDO POR RBAC: APENAS ADMINISTRADOR)
 app.post('/api/drive/movies', requireAdmin, async (req, res) => {
   try {
+    const genreInput = newMovieGenres(req.body);
+    if (!genreInput) return res.status(400).json({ code: 'invalid_genres' });
     const {
       id,
       title,
       rawUrl,
-      category = 'Lançamentos & Destaques',
+      category = '',
       year = '',
-      rating = '8.5',
+      rating = '',
       poster = '',
       backdrop = '',
       overview = '',
@@ -924,8 +1077,8 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
 
     let finalTitle = String(title).trim();
     let finalYear = String(year || '').trim();
-    let finalRating = String(rating || '8.5').trim();
-    let finalCategory = String(category || 'Lançamentos & Destaques').trim();
+    let finalRating = String(rating || '').trim() || null;
+    let finalCategory = String(category || '').trim();
     let finalPoster = String(poster || '').trim();
     let finalBackdrop = String(backdrop || '').trim();
     let finalOverview = String(overview || '').trim();
@@ -944,7 +1097,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
         if (!finalOverview && autoMeta.overview) finalOverview = autoMeta.overview;
         if (!finalYear && autoMeta.year) finalYear = autoMeta.year;
         if (autoMeta.rating) finalRating = autoMeta.rating;
-        if (finalCategory === 'Auto' && autoMeta.category) finalCategory = autoMeta.category;
+        if (!normalizeGenres(finalCategory).length && autoMeta.category) finalCategory = autoMeta.category;
         if (autoMeta.identifiedTitle && !poster) finalTitle = autoMeta.identifiedTitle;
       }
     }
@@ -958,16 +1111,13 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
     if (!finalBackdrop) {
       finalBackdrop = finalPoster;
     }
-    if (!finalOverview) {
-      finalOverview = 'Filme armazenado no seu Google Drive pessoal pronto para reprodução sincronizada.';
-    }
 
     const movieObj = {
       id: id || (driveFileId ? `drive_${driveFileId}` : `drive_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
       title: finalTitle,
       originalTitle: (autoMeta && autoMeta.originalTitle) || '',
       identifiedTitle: (autoMeta && autoMeta.identifiedTitle) || '',
-      year: finalYear || new Date().getFullYear().toString(),
+      year: finalYear,
       releaseDate: (autoMeta && autoMeta.releaseDate) || '',
       runtimeMinutes: (autoMeta && autoMeta.runtimeMinutes) || null,
       genres: Array.isArray(autoMeta && autoMeta.genres) ? autoMeta.genres : [],
@@ -975,7 +1125,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       tmdbId: (autoMeta && autoMeta.tmdbId) || null,
       mediaType: (autoMeta && autoMeta.mediaType) || 'movie',
       rating: finalRating,
-      category: finalCategory === 'Auto' ? 'Lançamentos & Destaques' : finalCategory,
+      category: finalCategory,
       featured: Boolean(featured),
       driveFileId,
       rawUrl: String(rawUrl).trim(),
@@ -998,48 +1148,95 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       addedAt: Date.now()
     };
 
-    const added = addDriveMovie(driveCatalog, movieObj);
+    const added = addDriveMovie(driveCatalog, queueTrailer(canonicalGenreRecord({ ...movieObj, ...genreInput })));
     saveDriveCatalog(added.catalog);
     driveCatalog = added.catalog;
-    io.emit('catalog_synced', { movies: driveCatalog.movies });
-    res.json({ success: true, movie: added.movie });
+    io.emit('catalog_synced', { movies: driveCatalog.movies.map(publicCatalogMovie) });
+    scheduleGenreClassification();
+    void scheduleTrailers();
+    res.json({ success: true, movie: publicCatalogMovie(added.movie) });
   } catch (err) {
     res.status(err instanceof CatalogError ? err.status : 500).json({ error: err.message, code: err.code });
   }
 });
 
+const drivePosterRoot = process.env.CINE_CATALOG_FILE
+  ? path.join(path.dirname(DRIVE_CATALOG_FILE), 'posters')
+  : path.join(__dirname, 'public', 'posters');
+
+app.get('/api/drive/movies/:id/poster-local/:version.jpg', (req, res) => {
+  const { id, version } = req.params;
+  if (!isValidDriveFileId(id) || !/^[a-f0-9]{64}$/.test(version) ||
+      !driveCatalog.movies.some(movie => movie.driveFileId === id && movie.poster === driveCoverPath(id, version))) {
+    return res.sendStatus(404);
+  }
+  res.set(coverHeaders(version)).sendFile(path.join(drivePosterRoot, id, version + '.jpg'), { cacheControl: false });
+});
+
 // Editar informações de um filme existente no catálogo (PROTEGIDO POR RBAC: APENAS ADMINISTRADOR)
-app.put('/api/drive/movies/:id', requireAdmin, (req, res) => {
+app.put('/api/drive/movies/:id', requireAdmin, express.raw({ type: 'multipart/form-data', limit: EDIT_LIMIT }), async (req, res, next) => {
   const { id } = req.params;
+  let edit;
+  try {
+    edit = await readDriveEdit(new Request('http://localhost/drive-edit', {
+      method: 'PUT', headers: { 'Content-Type': req.get('content-type') || 'application/json' },
+      body: Buffer.isBuffer(req.body) ? req.body : JSON.stringify(req.body ?? {})
+    }), process.env);
+  } catch (error) {
+    if (error instanceof CatalogError) return res.status(error.status).json({ code: error.code, error: error.message });
+    return next(error);
+  }
   const idx = driveCatalog.movies.findIndex((m) => m.id === id);
   if (idx === -1) {
     return res.status(404).json({ error: 'Filme não encontrado no catálogo.' });
   }
   const existing = driveCatalog.movies[idx];
-  const { title, year, rating, category, poster, backdrop, overview, featured, manualOverride, posterLocked } = req.body || {};
-  const posterEdited = poster !== undefined && String(poster).trim() !== String(existing.poster || '').trim();
+  if (!isValidDriveFileId(existing.driveFileId)) return res.status(400).json({ error: 'Identificador do arquivo inválido.', code: 'invalid_drive_id' });
+  if (!editMovieGenres(existing, edit.fields)) return res.status(400).json({ code: "invalid_genres" });
+  try { await localDriveOperations.reserveEdit(existing); }
+  catch (error) { if (error instanceof CatalogError) return res.status(error.status).json({ code: error.code, error: error.message }); return next(error); }
+  const { title, year, rating, backdrop, overview, featured, manualOverride, posterLocked, tmdbId } = edit.fields;
+  let { poster } = edit.fields;
+  if (edit.cover) {
+    const version = await coverVersion(edit.cover);
+    const directory = path.join(drivePosterRoot, existing.driveFileId);
+    fs.mkdirSync(directory, { recursive: true });
+    const target = path.join(directory, version + '.jpg');
+    try { fs.writeFileSync(target, edit.cover, { flag: 'wx' }); }
+    catch (error) { if (error.code !== 'EEXIST') return next(error); }
+    poster = driveCoverPath(existing.driveFileId, version);
+  }
+  const currentIndex = driveCatalog.movies.findIndex(movie => movie.id === id && movie.driveFileId === existing.driveFileId);
+  if (currentIndex === -1) return res.sendStatus(404);
+  const latest = driveCatalog.movies[currentIndex];
+  const posterEdited = poster !== undefined && String(poster).trim() !== String(latest.poster || '').trim();
 
-  driveCatalog.movies[idx] = {
-    ...existing,
-    title: title !== undefined ? String(title).trim() : existing.title,
-    year: year !== undefined ? String(year).trim() : existing.year,
-    rating: rating !== undefined ? String(rating).trim() : existing.rating,
-    category: category !== undefined ? String(category).trim() : existing.category,
-    poster: poster !== undefined ? String(poster).trim() : existing.poster,
-    backdrop: backdrop !== undefined ? String(backdrop).trim() : existing.backdrop,
-    overview: overview !== undefined ? String(overview).trim() : existing.overview,
-    featured: featured !== undefined ? Boolean(featured) : existing.featured,
+  driveCatalog.movies[currentIndex] = {
+    ...latest,
+    title: title !== undefined ? String(title).trim() : latest.title,
+    year: year !== undefined ? String(year).trim() : latest.year,
+    rating: rating !== undefined ? String(rating).trim() : latest.rating,
+    ...editMovieGenres(latest, edit.fields),
+    poster: poster !== undefined ? String(poster).trim() : latest.poster,
+    backdrop: backdrop !== undefined ? String(backdrop).trim() : latest.backdrop,
+    overview: overview !== undefined ? String(overview).trim() : latest.overview,
+    featured: featured !== undefined ? Boolean(featured) : latest.featured,
+    tmdbId: tmdbId !== undefined ? tmdbId : latest.tmdbId,
     customEdited: true,
-    manualOverride: posterEdited ? true : (manualOverride !== undefined ? Boolean(manualOverride) : Boolean(existing.manualOverride)),
-    posterLocked: posterEdited ? true : (posterLocked !== undefined ? Boolean(posterLocked) : Boolean(existing.posterLocked)),
-    identificationStatus: posterEdited ? IDENTIFICATION_STATUS.MANUAL_LOCKED : existing.identificationStatus,
+    manualOverride: posterEdited ? true : (manualOverride !== undefined ? Boolean(manualOverride) : Boolean(latest.manualOverride)),
+    posterLocked: posterEdited ? true : (posterLocked !== undefined ? Boolean(posterLocked) : Boolean(latest.posterLocked)),
+    identificationStatus: posterEdited ? IDENTIFICATION_STATUS.MANUAL_LOCKED : latest.identificationStatus,
     lastMetadataUpdatedAt: new Date().toISOString(),
     updatedAt: Date.now()
   };
 
   saveDriveCatalog(driveCatalog);
-  io.emit('catalog_synced', { movies: driveCatalog.movies });
-  res.json({ success: true, movie: driveCatalog.movies[idx] });
+  io.emit('catalog_synced', { movies: driveCatalog.movies.map(publicCatalogMovie) });
+  const movie = driveCatalog.movies[currentIndex];
+  try {
+    const { httpStatus, ...drive } = await localDriveOperations.reflect(movie, { rename: edit.rename, cover: edit.cover });
+    res.status(httpStatus || 200).json({ success: true, movie, drive });
+  } catch (error) { next(error); }
 });
 
 // Remover um filme do catálogo do Drive (PROTEGIDO POR RBAC: APENAS ADMINISTRADOR)
@@ -1048,32 +1245,38 @@ app.get('/api/drive/removed', requireAdmin, (_req, res) => {
   res.json({ success: true, removedMovies: listTombstones(driveCatalog) });
 });
 
-app.post('/api/drive/movies/:id/restore', requireAdmin, (req, res, next) => {
+app.post('/api/drive/movies/bulk-delete', requireAdmin, async (req, res, next) => {
   try {
-    const result = restoreDriveMovie(driveCatalog, req.params.id);
-    if (result.changed) {
-      saveDriveCatalog(result.catalog);
-      driveCatalog = result.catalog;
-      io.emit('catalog_synced', { movies: driveCatalog.movies });
-    }
-    res.json({ success: true, movie: result.movie, drive: catalogOnlyDrive() });
+    const result = await localDriveOperations.bulk(req.body);
+    io.emit('catalog_synced', { movies: driveCatalog.movies.map(publicCatalogMovie), removedIds: result.results.flatMap(item => item.removedId || []) });
+    res.json(result);
   } catch (error) {
     if (!(error instanceof CatalogError)) return next(error);
     res.status(error.status).json({ error: error.message, code: error.code });
   }
 });
 
-app.delete('/api/drive/movies/:id', requireAdmin, (req, res, next) => {
+app.post('/api/drive/movies/:id/restore', requireAdmin, async (req, res, next) => {
   try {
-    const result = removeDriveMovie(driveCatalog, req.params.id);
-    if (result.changed) {
-      saveDriveCatalog(result.catalog);
-      driveCatalog = result.catalog;
-      driveMetaCache.delete(result.tombstone.driveFileId);
-      codecProbeCache.delete(result.tombstone.driveFileId);
-      io.emit('catalog_synced', { movies: driveCatalog.movies, removedIds: [result.tombstone.id] });
+    const result = await localDriveOperations.restore(req.params.id);
+    if (result.movie) io.emit('catalog_synced', { movies: driveCatalog.movies.map(publicCatalogMovie) });
+    res.status(result.drive?.status === 'queued' ? 202 : result.success ? 200 : result.status === 403 ? 403 : 409).json(result);
+  } catch (error) {
+    if (!(error instanceof CatalogError)) return next(error);
+    res.status(error.status).json({ error: error.message, code: error.code });
+  }
+});
+
+app.delete('/api/drive/movies/:id', requireAdmin, async (req, res, next) => {
+  try {
+    const result = await localDriveOperations.remove(req.params.id, req.body);
+    const removed = listTombstones(driveCatalog).find(item => item.id === result.removedId);
+    if (removed) {
+      driveMetaCache.delete(removed.driveFileId);
+      codecProbeCache.delete(removed.driveFileId);
     }
-    res.json({ success: true, removedId: result.tombstone.id, drive: result.tombstone.drive });
+    io.emit('catalog_synced', { movies: driveCatalog.movies.map(publicCatalogMovie), removedIds: [result.removedId] });
+    res.status(result.status === 403 ? 403 : 200).json(result);
   } catch (error) {
     if (!(error instanceof CatalogError)) return next(error);
     res.status(error.status).json({ error: error.message, code: error.code });
@@ -1092,6 +1295,17 @@ function cleanupRemovedMovieMediaCache(fileId) {
 
 // Lista arquivos de uma pasta do Google Drive via API v3 (com paginação completa) ou embeddedfolderview
 async function fetchDriveFolderFiles(folderId) {
+  const authorizedFolders = driveFolders(driveCatalog, process.env);
+  if (adminDrive.mode !== 'none' && authorizedFolders.has(folderId)) {
+    try {
+      const files = await adminDrive.listVideos(folderId, authorizedFolders);
+      return { ok: true, source: 'drive_api_authenticated', partialVisibility: true, files: files.map(file => ({
+        fileId: file.id, fileName: file.name, size: Number(file.size || 0), modifiedTime: file.modifiedTime || null
+      })) };
+    } catch (error) {
+      if (error.retryable) return { ok: false, temporaryError: true, status: 503, error: error.message };
+    }
+  }
   const googleApiKey = (process.env.GOOGLE_DRIVE_API_KEY || '').trim();
   const googleOAuthToken = (process.env.GOOGLE_OAUTH_ACCESS_TOKEN || '').trim();
 
@@ -1257,7 +1471,7 @@ async function syncDriveFolderById(folderId, options = {}) {
 
   // 1. Reconciliação de exclusões: remove filmes da pasta que foram excluídos, enviados para lixeira ou movidos
   const removedMoviesList = [];
-  if (removeMissingFromFolder) {
+  if (removeMissingFromFolder && !folderResult.partialVisibility) {
     const isSingleSyncedFolder =
       !driveCatalog.folders ||
       driveCatalog.folders.length === 0 ||
@@ -1337,11 +1551,11 @@ async function syncDriveFolderById(folderId, options = {}) {
         originalLanguage: (meta && meta.originalLanguage) || '',
         tmdbId: (meta && meta.tmdbId) || null,
         mediaType: (meta && meta.mediaType) || 'movie',
-        rating: (meta && meta.rating) || '8.0',
+        rating: (meta && meta.rating) || null,
         category:
           defaultCategory !== 'Auto'
             ? defaultCategory
-            : (meta && meta.category) || 'Filmes do Google Drive',
+            : (meta && meta.category) || '',
         featured: idx === 0 && driveCatalog.movies.length === 0,
         driveFileId: file.fileId,
         folderId,
@@ -1391,7 +1605,8 @@ async function syncDriveFolderById(folderId, options = {}) {
     availableIds.add(movie.driveFileId);
     return true;
   });
-  for (const newMovie of additions) driveCatalog.movies.unshift(newMovie);
+  for (const newMovie of additions) driveCatalog.movies.unshift(queueTrailer(newMovie));
+  if (additions.length) void scheduleTrailers();
   const addedCount = additions.length;
 
   const existingFolderIdx = driveCatalog.folders.findIndex((f) => f.folderId === folderId);
@@ -1415,6 +1630,7 @@ async function syncDriveFolderById(folderId, options = {}) {
 
   if (addedCount > 0 || removedMoviesList.length > 0 || updatedCount > 0 || trigger === 'manual') {
     saveDriveCatalog(driveCatalog);
+    scheduleGenreClassification();
   }
 
   if (addedCount > 0 || removedMoviesList.length > 0 || updatedCount > 0 || trigger === 'manual') {
@@ -1826,7 +2042,7 @@ app.post('/api/admin/movie-identification/run-batch', requireAdmin, async (req, 
     localIdentificationManager,
     () => driveCatalog.movies,
     async (updatedMap) => {
-      driveCatalog.movies = driveCatalog.movies.map((m) => updatedMap.get(m.id) || m);
+      driveCatalog.movies = driveCatalog.movies.map((m) => updatedMap.has(m.id) ? queueTrailer(updatedMap.get(m.id)) : m);
       driveCatalog.lastMetadataSyncAt = new Date().toISOString();
       saveDriveCatalog(driveCatalog);
       io.emit('catalog_synced', {
@@ -1857,7 +2073,7 @@ app.post('/api/admin/movie-identification/identify/:movieId', requireAdmin, asyn
   const force = req.body && req.body.force !== undefined ? Boolean(req.body.force) : true;
   const result = await identifyMovieWithTmdb(driveCatalog.movies[idx], { tmdbKey, force });
   if (!result.skipped) {
-    driveCatalog.movies[idx] = applyIdentificationResultToMovie(driveCatalog.movies[idx], result);
+    driveCatalog.movies[idx] = queueTrailer(applyIdentificationResultToMovie(driveCatalog.movies[idx], result));
     driveCatalog.lastMetadataSyncAt = new Date().toISOString();
     saveDriveCatalog(driveCatalog);
     io.emit('catalog_synced', {
@@ -1914,7 +2130,7 @@ app.post('/api/admin/movie-identification/select/:movieId', requireAdmin, (req, 
       identificationStatus: driveCatalog.movies[idx].tmdbId ? IDENTIFICATION_STATUS.AUTO_MATCHED : IDENTIFICATION_STATUS.PENDING
     };
   } else {
-    driveCatalog.movies[idx] = applyManualSelectionToMovie(driveCatalog.movies[idx], body);
+    driveCatalog.movies[idx] = queueTrailer(applyManualSelectionToMovie(driveCatalog.movies[idx], body));
   }
   driveCatalog.lastMetadataSyncAt = new Date().toISOString();
   saveDriveCatalog(driveCatalog);
@@ -2064,7 +2280,7 @@ async function reconcileDriveCatalog(options = {}) {
       temporaryErrors += 1;
       continue;
     }
-    if (fRes.ok && Array.isArray(fRes.files) && fRes.files.length > 0) {
+    if (fRes.ok && !fRes.partialVisibility && Array.isArray(fRes.files) && fRes.files.length > 0) {
       folderFilesMap.set(folder.folderId, new Set(fRes.files.map((x) => x.fileId)));
     }
   }
@@ -4183,7 +4399,7 @@ app.get('/api/videos/:id/stream', handleVideoStreamRequest);
 app.get('/api/gdrive/stream/:fileId', handleVideoStreamRequest);
 
 // ==========================================
-// GERENCIAMENTO DE SALAS DE CINEMA (12 POLTRONAS + WEBSOCKETS)
+// GERENCIAMENTO DE SALAS DE CINEMA (20 POLTRONAS + WEBSOCKETS)
 // ==========================================
 const rooms = new Map();
 
@@ -4194,7 +4410,7 @@ function getInitialMovieForRoom() {
     id: first.id,
     title: first.title,
     year: first.year || 'HD',
-    category: first.category || 'Google Drive',
+    category: first.category || '',
     poster: first.poster,
     backdrop: first.backdrop || first.poster,
     overview: first.overview,
@@ -4246,7 +4462,10 @@ function serializeRoom(room) {
     hostSocketId: room.hostSocketId,
     freeControl: room.freeControl,
     lightsOff: room.lightsOff,
-    seats: room.seats,
+    seats: room.seats.map(seat => seat && ({
+      socketId: seat.socketId, name: seat.name, avatar: seat.avatar, seatIndex: seat.seatIndex,
+      joinedAt: seat.joinedAt, connected: !seat.disconnected
+    })),
     participantCount: room.participants.size,
     maxSeats: MAX_SEATS,
     media: room.media,
@@ -4261,7 +4480,7 @@ function serializeRoom(room) {
 }
 
 function canControlRoom(room, socketId) {
-  return room.hostSocketId === socketId || room.freeControl;
+  return room.participants.has(socketId) && (room.hostSocketId === socketId || room.freeControl);
 }
 
 function addSystemMessage(room, text) {
@@ -4271,9 +4490,7 @@ function addSystemMessage(room, text) {
     text,
     timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
   };
-  room.chatHistory.push(msg);
-  if (room.chatHistory.length > 80) room.chatHistory.shift();
-  io.to(room.id).emit('chat_message', msg);
+  io.to(room.id).emit('room_notice', { ...msg, ttlMs: 4500 });
 }
 
 app.get('/api/rooms', (req, res) => {
@@ -4295,11 +4512,25 @@ app.get('/api/rooms', (req, res) => {
 io.on('connection', (socket) => {
   let currentRoomId = null;
 
-  function leaveCurrentRoom() {
+  function leaveCurrentRoom(reserveSeat = false) {
     if (!currentRoomId || !rooms.has(currentRoomId)) return;
     const room = rooms.get(currentRoomId);
     socket.leave(currentRoomId);
     const participant = room.participants.get(socket.id);
+    if (!participant) { currentRoomId = null; return; }
+
+    if (participant && reserveSeat && participant.clientId) {
+      const roomId = currentRoomId;
+      participant.disconnected = true;
+      participant.releaseTimer = setTimeout(() => {
+        currentRoomId = roomId;
+        leaveCurrentRoom();
+      }, SEAT_RECONNECT_MS);
+      participant.releaseTimer.unref();
+      currentRoomId = null;
+      io.to(roomId).emit('room_state', serializeRoom(room));
+      return;
+    }
 
     if (participant) {
       if (participant.seatIndex >= 0 && participant.seatIndex < MAX_SEATS) {
@@ -4326,7 +4557,8 @@ io.on('connection', (socket) => {
   }
 
   socket.on('join_room', (payload, callback) => {
-    const { roomId, roomName, password, userName, avatar, preferredSeat } = payload || {};
+    const { roomId, roomName, password, userName, avatar, preferredSeat, clientId } = payload || {};
+    const identity = typeof clientId === 'string' && /^[a-z0-9_-]{16,96}$/i.test(clientId) ? clientId : null;
     try {
       const cleanRoomId = String(roomId || 'SALA-POMPEIA')
         .trim()
@@ -4334,6 +4566,7 @@ io.on('connection', (socket) => {
         .replace(/[^A-Z0-9-_]/g, '');
 
       let room = rooms.get(cleanRoomId);
+      let previous;
 
       if (!room) {
         room = createDefaultRoom(cleanRoomId, roomName, password, socket.id);
@@ -4342,7 +4575,8 @@ io.on('connection', (socket) => {
         if (room.password && room.password !== (password || '')) {
           return callback && callback({ error: 'Senha incorreta para entrar nesta sala de cinema.' });
         }
-        if (room.participants.size >= MAX_SEATS && !room.participants.has(socket.id)) {
+        previous = identity && [...room.participants.values()].find(item => item.clientId === identity);
+        if (!previous && room.participants.size >= MAX_SEATS && !room.participants.has(socket.id)) {
           return callback && callback({
             error: `Sessão lotada! Todas as ${MAX_SEATS} poltronas desta sala já estão ocupadas.`
           });
@@ -4354,7 +4588,15 @@ io.on('connection', (socket) => {
       }
 
       let seatIndex = -1;
-      if (
+      if (previous) {
+        seatIndex = previous.seatIndex;
+        clearTimeout(previous.releaseTimer);
+        room.participants.delete(previous.socketId);
+        const oldSocket = io.sockets.sockets.get(previous.socketId);
+        oldSocket?.emit('session_replaced', { roomId: cleanRoomId });
+        oldSocket?.leave(cleanRoomId);
+        if (room.hostSocketId === previous.socketId) room.hostSocketId = socket.id;
+      } else if (
         Number.isInteger(preferredSeat) &&
         preferredSeat >= 0 &&
         preferredSeat < MAX_SEATS &&
@@ -4372,6 +4614,7 @@ io.on('connection', (socket) => {
       leaveCurrentRoom();
       const participant = {
         socketId: socket.id,
+        clientId: identity,
         name: String(userName || 'Convidado').trim().slice(0, 22) || 'Convidado',
         avatar: avatar || '🍿',
         seatIndex,
@@ -4387,7 +4630,7 @@ io.on('connection', (socket) => {
         room.hostSocketId = socket.id;
       }
 
-      const seatLabel = seatIndex < 6 ? `A${seatIndex + 1}` : `B${seatIndex - 5}`;
+      const seatLabel = cinemaSeatLabel(seatIndex);
       addSystemMessage(room, `${participant.avatar} ${participant.name} sentou na poltrona ${seatLabel}.`);
 
       const state = serializeRoom(room);
@@ -4423,7 +4666,7 @@ io.on('connection', (socket) => {
     participant.seatIndex = idx;
     room.seats[idx] = participant;
 
-    const seatLabel = idx < 6 ? `A${idx + 1}` : `B${idx - 5}`;
+    const seatLabel = cinemaSeatLabel(idx);
     addSystemMessage(room, `${participant.avatar} ${participant.name} mudou para a poltrona ${seatLabel}.`);
     io.to(room.id).emit('room_state', serializeRoom(room));
     if (callback) callback({ success: true, seatIndex: idx });
@@ -4501,6 +4744,13 @@ io.on('connection', (socket) => {
       actorName: participant ? participant.name : 'Anfitrião',
       serverTimestamp: Date.now()
     });
+  });
+
+  socket.on('request_sync', (_payload, callback) => {
+    const room = rooms.get(currentRoomId);
+    if (!room?.participants.has(socket.id) || typeof callback !== 'function') return;
+    const { media, playback } = serializeRoom(room);
+    callback({ media, playback, serverNow: Date.now() });
   });
 
   socket.on('host_time_heartbeat', ({ currentTime, status }) => {
@@ -4585,7 +4835,7 @@ io.on('connection', (socket) => {
     const participant = room.participants.get(socket.id);
     if (!participant || !text || !String(text).trim()) return;
 
-    const seatLabel = participant.seatIndex < 6 ? `A${participant.seatIndex + 1}` : `B${participant.seatIndex - 5}`;
+    const seatLabel = cinemaSeatLabel(participant.seatIndex);
     const msg = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       type: 'user',
@@ -4617,7 +4867,7 @@ io.on('connection', (socket) => {
     });
   });
 
-  socket.on('disconnect', leaveCurrentRoom);
+  socket.on('disconnect', () => leaveCurrentRoom(true));
 });
 
 // ============================================================================
@@ -4898,6 +5148,7 @@ app.get(['/filmes', '/filmes/*', '/assistir-junto', '/assistir-junto/:roomId'], 
 
 if (!process.env.VERCEL) {
   server.listen(PORT, () => {
+    setInterval(scheduleGenreClassification, 60_000).unref();
     console.log(`\n🍿 CINE-POMPEIA (Google Drive Edition) rodando em http://localhost:${PORT}`);
     logStructured('DRIVE_SYNC', 'scheduler_initialized', {
       officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
@@ -4915,6 +5166,7 @@ if (!process.env.VERCEL) {
 
     // Agendador periódico automático (sem necessidade de clicar em "Sincronizar Pasta")
     setInterval(() => {
+      localDriveOperations.drain().catch(() => {});
       runAutomaticDriveFolderSync('scheduler').catch(() => {});
     }, DRIVE_SYNC_INTERVAL_MS);
   });

@@ -2564,13 +2564,15 @@
         prevGenresKey !== nextGenresKey;
       const activeQuery = globalSearchInput ? globalSearchInput.value.trim() : '';
       allDriveMovies[idx] = nextMerged;
+      const trailerChanged = prev.trailer?.youtubeId !== nextMerged.trailer?.youtubeId ||
+        prev.trailer?.start !== nextMerged.trailer?.start || prev.trailer?.end !== nextMerged.trailer?.end;
       const searchAffected = Boolean(
         activeQuery &&
           (String(prev.title || '') !== String(allDriveMovies[idx].title || '') ||
             String(prev.year || '') !== String(allDriveMovies[idx].year || ''))
       );
       saveLocalMoviesBackup(allDriveMovies);
-      if (catChanged || searchAffected) {
+      if (catChanged || searchAffected || trailerChanged) {
         if (catChanged) serverHomeRows = null;
         renderCatalogFromMoviesList(allDriveMovies, currentCategory, activeQuery);
       } else {
@@ -2601,9 +2603,12 @@
       incoming.length === allDriveMovies.length &&
       incoming.every((m, idx) => {
         const prev = allDriveMovies[idx];
-        return prev && prev.id === m.id && String(prev.category || '') === String(m.category || '');
+        return prev && prev.id === m.id && String(prev.category || '') === String(m.category || '') &&
+          String(prev.year || '') === String(m.year || '') && getMovieGenresList(prev).join('|') === getMovieGenresList(m).join('|') &&
+          prev.trailer?.youtubeId === m.trailer?.youtubeId && prev.trailer?.start === m.trailer?.start && prev.trailer?.end === m.trailer?.end;
       });
 
+    if (!sameOrderAndCategories) serverHomeRows = null;
     allDriveMovies = incoming;
     saveLocalMoviesBackup(allDriveMovies);
 
@@ -2680,26 +2685,19 @@
     const mergedMap = new Map();
 
     try {
-      const params = new URLSearchParams({ category: 'all', query: '' });
-      const [catalogSettled, homeSettled] = await Promise.allSettled([
-        fetch(`/api/drive/catalog?${params.toString()}`, { cache: 'no-store' }),
-        fetch('/api/catalog/home', { cache: 'no-store' })
-      ]);
-      const res = catalogSettled.status === 'fulfilled' ? catalogSettled.value : null;
-      if (homeSettled.status === 'fulfilled' && homeSettled.value && homeSettled.value.ok) {
-        try {
-          const homeData = await homeSettled.value.json();
-          serverHomeRows = Array.isArray(homeData && homeData.rows) ? homeData.rows : null;
-        } catch (_) {
-          serverHomeRows = null;
-        }
-      } else {
-        serverHomeRows = null;
-      }
+      serverHomeRows = null;
+      const params = new URLSearchParams({ category: 'all', query: '', layout: 'ids' });
+      const res = await fetch(`/api/drive/catalog?${params}`, { cache: 'no-cache' });
       if (res && res.ok) {
         const rawText = await res.text();
         if (rawText) {
           const data = JSON.parse(rawText);
+          if (Array.isArray(data.homeRows)) {
+            serverHomeRows = data.homeRows;
+          } else {
+            const legacyHome = await fetch('/api/catalog/home').then(r => r.ok ? r.json() : null).catch(() => null);
+            serverHomeRows = Array.isArray(legacyHome?.rows) ? legacyHome.rows : null;
+          }
           if (data.lastReconciledAt) lastKnownCatalogReconciledAt = data.lastReconciledAt;
           if (Array.isArray(data.movies)) {
             loadedFromServer = true;
@@ -2820,7 +2818,7 @@
       : null;
 
   function activateCardScenePreview(card) {
-    if (!card || !card.isConnected) return;
+    if (!card || !card.isConnected || card.dataset.trailerId) return;
     if (cinemaRoomView && !cinemaRoomView.classList.contains('hidden')) return;
     stopActiveCardHoverPreview();
     if (isSaveDataEnabled()) return;
@@ -2907,11 +2905,14 @@
     const ratingBadgeHtml = honestRating
       ? `<span class="stream-card-rating">⭐ ${escapeHtml(honestRating)}</span>`
       : '';
+    const preview = /^[A-Za-z0-9_-]{11}$/.test(item.trailer?.youtubeId || '') ? item.trailer : null;
+    const trailerAttrs = preview ? ` data-trailer-id="${preview.youtubeId}" data-trailer-title="${escapeHtml(item.title)}" data-start="${Number(preview.start)||5}" data-end="${Number(preview.end)||35}"` : '';
     const ariaSuffix = subtitle ? ` (${subtitle})` : '';
     return `
-      <article class="stream-card" data-id="${escapeHtml(item.id)}" data-file-id="${escapeHtml(fileId)}" tabindex="0" role="button" aria-label="${escapeHtml(displayTitle)}${escapeHtml(ariaSuffix)}">
+      <article class="stream-card"${trailerAttrs} data-id="${escapeHtml(item.id)}" data-file-id="${escapeHtml(fileId)}" tabindex="0" role="button" aria-label="${escapeHtml(displayTitle)}${escapeHtml(ariaSuffix)}">
         <div class="stream-card-poster">
           ${posterHtml}
+          ${preview ? '<div class="trailer-slot" aria-hidden="true"></div>' : ''}
           <div class="card-scene-preview" role="presentation" data-scene-frame="0">
             <span class="card-preview-badge">CENA REAL</span>
           </div>
@@ -3021,7 +3022,7 @@
         <div style="text-align:center; padding: 3rem 1rem; background: var(--bg-panel); border-radius: 16px; border: 1px solid var(--border-color);">
           <h3 style="color: var(--gold); margin-bottom: 0.5rem;">Catálogo vazio</h3>
           <p style="color: var(--text-muted); margin-bottom: 1.2rem;">Nenhum filme disponível no momento. Assim que novos títulos forem adicionados, eles aparecerão aqui organizados por categoria.</p>
-          <button id="emptyStateAddBtn" class="btn-gold btn-large admin-only ${isAdminAuthenticated ? '' : 'hidden'}">Gerenciar catálogo</button>
+          <button id="emptyStateAddBtn" class="btn-gold btn-large admin-only ${isAdminUser() ? '' : 'hidden'}">Gerenciar catálogo</button>
         </div>
       `;
       const btn = document.getElementById('emptyStateAddBtn');
@@ -4276,7 +4277,7 @@
               clearInterval(batchPollTimer);
               batchPollTimer = null;
               await loadMovieIdentificationSummary();
-              const catRes = await fetch('/api/drive/catalog?category=all&query=', { cache: 'no-store' }).catch(() => null);
+              const catRes = await fetch('/api/drive/catalog?category=all&query=&layout=ids', { cache: 'no-store' }).catch(() => null);
               if (catRes && catRes.ok) {
                 const catData = await catRes.json().catch(() => null);
                 if (catData && Array.isArray(catData.movies)) {
@@ -4343,7 +4344,7 @@
         if (Array.isArray(data.movies)) {
           applyCatalogSyncedPayload({ movies: data.movies });
         } else {
-          const catRes = await fetch('/api/drive/catalog?category=all&query=', { cache: 'no-store' }).catch(() => null);
+          const catRes = await fetch('/api/drive/catalog?category=all&query=&layout=ids', { cache: 'no-store' }).catch(() => null);
           if (catRes && catRes.ok) {
             const catData = await catRes.json().catch(() => null);
             if (catData && Array.isArray(catData.movies)) {
@@ -5373,6 +5374,10 @@
         } else {
           await loadDriveStreamingCatalog(currentCategory, globalSearchInput ? globalSearchInput.value.trim() : '');
         }
+        if (data.queued > 0 && !updatedMovies.length) {
+          if (mgrClassifyAllStatus) mgrClassifyAllStatus.textContent = `⏳ ${data.queued} filme(s) na fila de classificação.`;
+          return;
+        }
         const updated = Number(data.updated ?? data.classified ?? updatedMovies.length ?? 0);
         const skipped = Number(data.skipped ?? data.locked ?? 0);
         const failed = Number(data.failed ?? data.errors ?? 0);
@@ -5421,13 +5426,14 @@
     if (uploadReplaceMovieIdInput) uploadReplaceMovieIdInput.value = movie.id;
     if (uploadVideoTitleInput) uploadVideoTitleInput.value = movie.title || '';
     if (uploadVideoYearInput) uploadVideoYearInput.value = movie.year || '';
-    if (uploadVideoCategorySelect && movie.category) {
-      if (!Array.from(uploadVideoCategorySelect.options).some((option) => option.value === movie.category)) {
-        const option = new Option(movie.category, movie.category);
+    const category = movie.category || movie.legacyCategory;
+    if (uploadVideoCategorySelect && category) {
+      if (!Array.from(uploadVideoCategorySelect.options).some((option) => option.value === category)) {
+        const option = new Option(category, category);
         option.dataset.replacementCategory = 'true';
         uploadVideoCategorySelect.add(option);
       }
-      uploadVideoCategorySelect.value = movie.category;
+      uploadVideoCategorySelect.value = category;
     }
     if (uploadReplaceContextBanner) uploadReplaceContextBanner.classList.remove('hidden');
     if (uploadReplaceContextText) {
@@ -5870,6 +5876,10 @@
             return;
           }
           const updatedMovie = data.movie || (Array.isArray(data.genres) ? { id: movieId, genres: data.genres, primaryGenre: data.primaryGenre || data.genres[0] || '', category: data.primaryGenre || data.genres[0] || '' } : null);
+          if (!updatedMovie && data.queued > 0 && mgrClassifyAllStatus) {
+            mgrClassifyAllStatus.classList.remove('hidden');
+            mgrClassifyAllStatus.textContent = '⏳ Filme na fila de classificação.';
+          }
           if (updatedMovie) {
             applySingleMovieLiveUpdate(updatedMovie);
             if (mgrClassifyAllStatus) {
@@ -5972,7 +5982,7 @@
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           folderUrl,
-          defaultCategory: driveFolderCategorySelect.value
+          defaultCategory: driveFolderCategorySelect?.value || 'Auto'
         })
       });
       const data = await res.json().catch(() => ({}));
@@ -5984,6 +5994,7 @@
       }
 
       if (Array.isArray(data.movies)) {
+        serverHomeRows = null;
         allDriveMovies = data.movies.filter(
           (m) => m && m.id && m.id !== 'demo_1' && m.id !== 'demo_2' && !isMovieTombstonedLocally(m.id, m.driveFileId)
         );
@@ -6032,6 +6043,7 @@
           syncFolderStatus.textContent = translateAdminDriveError(res.status, data);
         } else {
           if (Array.isArray(data.movies)) {
+            serverHomeRows = null;
             allDriveMovies = data.movies.filter((m) => m && m.id && !isMovieTombstonedLocally(m.id, m.driveFileId));
             saveLocalMoviesBackup(allDriveMovies);
             renderCatalogFromMoviesList(allDriveMovies, currentCategory, '');
