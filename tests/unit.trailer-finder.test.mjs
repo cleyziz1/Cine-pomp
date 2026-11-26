@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createTrailerFinder, parseApiVideos, parseSearchIds, parseYouTubeInitialData, trailerScore, youtubeVideoId } from '../src/shared/trailer-finder.mjs';
-import { handleTrailers, publicTrailerMovie, queueTrailer, quotaRecord, runTrailerJobs } from '../src/shared/trailer-catalog.mjs';
+import { handleTrailers, publicTrailerMovie, queueTrailer, queueStaleTrailers, quotaRecord, runTrailerJobs } from '../src/shared/trailer-catalog.mjs';
 
 const id='ZiDphkXCZsQ';
 const movie={id:'fixture',title:'F1 O Filme',originalTitle:'F1',year:'2025'};
@@ -124,4 +124,16 @@ test('administrator fill backs up first, and a manual selection is locked', asyn
     method:'POST',body:JSON.stringify({youtubeId:id})}),context);
   assert.equal(manual.status,200);
   assert.equal(movies[0].trailerLocked,true);
+});
+
+test('scheduled maintenance seeds legacy movies once and respects locks and exhausted jobs', () => {
+  const exhausted = { ...movie, trailerJob: { attempts: 8, nextAt: null } };
+  const locked = { ...movie, trailerLocked: true };
+  const hidden = { ...movie, unavailable: true };
+  const now = Date.now();
+  const [queued, ...unchanged] = queueStaleTrailers([movie, exhausted, locked, hidden], now);
+  assert.equal(queued.trailerJob.kind, 'find');
+  assert.equal(queued.trailerJob.nextAt, now);
+  assert.deepEqual(unchanged, [exhausted, locked, hidden]);
+  assert.strictEqual(queueStaleTrailers([queued], now + 60_000)[0], queued);
 });

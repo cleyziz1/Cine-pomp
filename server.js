@@ -618,6 +618,7 @@ const localTrailerContext = {
   }
 };
 function maintainLocalTrailerQueue() {
+  if (!localTrailerFinder.sources.length) return;
   const movies = queueStaleTrailers(driveCatalog.movies);
   if (movies.some((movie,index)=>movie!==driveCatalog.movies[index])) {
     try { writeTrailerMovies(movies); } catch { return; }

@@ -95,8 +95,12 @@ export async function runTrailerJobs(context, when = Date.now()) {
 }
 
 export function queueStaleTrailers(movies, when = Date.now()) {
-  return movies.map(movie=>ok(movie) && Math.max(Date.parse(movie.trailer.checkedAt)||0,
-    Date.parse(movie.trailerJob?.checkedAt)||0) <= when-week ? queueTrailer(movie,when,'verify') : movie);
+  return movies.map(movie => {
+    if (!ok(movie)) return queueTrailer(movie, when);
+    const lastChecked = Math.max(Date.parse(movie.trailer.checkedAt) || 0,
+      Date.parse(movie.trailerJob?.checkedAt) || 0);
+    return lastChecked <= when - week ? queueTrailer(movie, when, 'verify') : movie;
+  });
 }
 
 export async function handleTrailers(request, context, ip) {

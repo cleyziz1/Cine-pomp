@@ -3499,6 +3499,7 @@ export class WatchTogetherRoomDO {
     }
     if (path === '/internal/trailers/maintain' && request.method==='POST') {
       const context = catalogTrailerContext(this);
+      if (!context.finder.sources.length) return new Response(null, { status: 204 });
       await context.change(queueStaleTrailers);
       if ((await context.read()).movies.some(movie=>movie.trailerJob?.nextAt!=null)) await context.schedule(Date.now());
       return new Response(null,{status:204});
