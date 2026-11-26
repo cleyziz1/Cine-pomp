@@ -560,7 +560,7 @@ async function getCatalog(env, requestUrl, options = {}) {
         const existing = mergedMap.get(key);
         if (!existing) {
           mergedMap.set(key, sm);
-        } else if (!existing.manualOverride && !existing.posterLocked && !existing.tmdbId && sm.tmdbId) {
+        } else if (!existing.manualOverride && !existing.posterLocked && !existing.tmdbId && sm.tmdbId && !sm.tmdbRatingCheckedAt) {
           mergedMap.set(key, { ...existing, ...sm, id: existing.id });
         }
       }
