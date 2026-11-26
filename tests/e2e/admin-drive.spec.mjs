@@ -539,6 +539,9 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
     await page.fill('#singleMoviePoster', '/assets/poster-placeholder.svg');
     await expect(page.locator('#editCoverValidationMsg')).toContainText('Pré-visualização da URL pronta');
 
+    await page.route('**/api/admin/movie-identification/search?*', route => route.fulfill({
+      json: { candidates: [{ title: movie.title, year: '2025', poster: '/assets/poster-placeholder.svg' }] }
+    }));
     await page.click('.admin-cover-tab[data-cover-tab="tmdb"]');
     await expect(page.locator('#tmdbPickerModal')).toBeVisible();
     await page.locator('#tmdbPickerResults .pick-tmdb-cand-btn').first().click();
