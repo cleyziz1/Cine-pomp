@@ -61,3 +61,18 @@ O front-end (`public/poster-renderer.js` e `public/app.js`) já consome os campo
    - Enquanto `GET /api/admin/covers/status` retornar `404`, o front combina automaticamente `GET /api/admin/movie-identification/summary` com `GET /api/admin/movies-health` e o estado real de carregamento das miniaturas.
 3. **Auditoria honesta (`GET /api/admin/movies-health`)**:
    - Incluir `metadataStatus`, `posterStatus`, `audioStatus` e `thumbnailsStatus` (`"verified" | "pending" | "review" | "missing" | "unknown"`), nunca retornando `"OK"`/`"Pronto"` sem evidência verificada.
+
+---
+
+## 7. Fileiras por Categoria/Gênero e Classificação no Admin (Detecção de Feature)
+
+O front-end (`public/app.js`) está sendo atualizado para consumir os contratos abaixo com fallback local gracioso caso ainda não estejam publicados:
+
+1. **Fileiras da Home (`GET /api/catalog/home`)**:
+   - Resposta esperada: `{ rows: [{ id, title, kind, movieIds }] }` (ex.: `"Adicionados recentemente"`, `"Novidades"`, `"Ação"`, `"Comédia"`, ..., `"Todos os filmes"`).
+   - Enquanto retornar `404` ou ausente, o front agrupa localmente por `genres[]` (e fallback `category`) com a mesma regra (últimos 20 por `addedAt`, Novidades = ano ≥ ano atual − 1, uma fileira por gênero sem vazias, e `"Todos os filmes"` ao final).
+2. **Persistência de Gêneros no Catálogo (`PUT /api/drive/movies/:id`)**:
+   - Aceitar `genres: string[]` (até 3 gêneros canônicos), `primaryGenre: string`, `genresLocked: boolean` e manter `category` compatível.
+3. **Classificação Automática de Gêneros (`POST /api/admin/genres/classify/:id` e `POST /api/admin/genres/classify-all`)**:
+   - Individual (`/:id`): retorna `{ success: true, movie }` (ou `{ genres, primaryGenre }`) respeitando `genresLocked`.
+   - Em lote (`/classify-all`): retorna resumo de progresso/resultado (`{ success, processed, updated, skipped, failed, movies? }` ou job assíncrono).
