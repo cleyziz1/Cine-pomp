@@ -9609,6 +9609,20 @@
     } catch (_) {}
   });
 
+  (function initTopbarScrollGlass() {
+    const topbar = document.querySelector('.cinema-topbar');
+    if (!topbar) return;
+    let scrolled = false;
+    const syncScrollState = () => {
+      const next = window.scrollY > 12;
+      if (next === scrolled) return;
+      scrolled = next;
+      topbar.classList.toggle('is-scrolled', scrolled);
+    };
+    window.addEventListener('scroll', syncScrollState, { passive: true });
+    syncScrollState();
+  })();
+
   if (!syncViewFromCurrentUrl()) {
     document.addEventListener('DOMContentLoaded', () => {
       syncViewFromCurrentUrl();
