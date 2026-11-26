@@ -2601,9 +2601,11 @@
       incoming.length === allDriveMovies.length &&
       incoming.every((m, idx) => {
         const prev = allDriveMovies[idx];
-        return prev && prev.id === m.id && String(prev.category || '') === String(m.category || '');
+        return prev && prev.id === m.id && String(prev.category || '') === String(m.category || '') &&
+          String(prev.year || '') === String(m.year || '') && getMovieGenresList(prev).join('|') === getMovieGenresList(m).join('|');
       });
 
+    if (!sameOrderAndCategories) serverHomeRows = null;
     allDriveMovies = incoming;
     saveLocalMoviesBackup(allDriveMovies);
 
@@ -5976,7 +5978,7 @@
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           folderUrl,
-          defaultCategory: driveFolderCategorySelect.value
+          defaultCategory: driveFolderCategorySelect?.value || 'Auto'
         })
       });
       const data = await res.json().catch(() => ({}));
@@ -5988,6 +5990,7 @@
       }
 
       if (Array.isArray(data.movies)) {
+        serverHomeRows = null;
         allDriveMovies = data.movies.filter(
           (m) => m && m.id && m.id !== 'demo_1' && m.id !== 'demo_2' && !isMovieTombstonedLocally(m.id, m.driveFileId)
         );
@@ -6036,6 +6039,7 @@
           syncFolderStatus.textContent = translateAdminDriveError(res.status, data);
         } else {
           if (Array.isArray(data.movies)) {
+            serverHomeRows = null;
             allDriveMovies = data.movies.filter((m) => m && m.id && !isMovieTombstonedLocally(m.id, m.driveFileId));
             saveLocalMoviesBackup(allDriveMovies);
             renderCatalogFromMoviesList(allDriveMovies, currentCategory, '');
