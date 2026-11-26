@@ -14,7 +14,7 @@ for(const [names,genres] of [
   ['terror suspense',['Terror','Suspense']],
   ['comedia romantica|romantic comedy',['Comédia','Romance']],
   ['super heroi|super herois|superhero',['Ação','Ficção científica']],
-  ['thriller|thrillers',['Suspense']],
+  ['thriller|thrillers|thriller psicologico|psychological thriller',['Suspense']],
   ['policial',['Crime']],['historico',['História']],
   ['action',['Ação']],['adventure',['Aventura']],['animation',['Animação']],['comedy',['Comédia']],
   ['documentary',['Documentário']],['fantasy',['Fantasia']],['horror',['Terror']],['musical',['Música']],
@@ -43,6 +43,8 @@ export function genreFields(movie) {
 export function genreView(movie) {
   const {enrichment,...publicMovie}=movie;
   if (!movie.customEdited) publicMovie.title=movie.title?.replace(/[\s:–—-]+$/,'') || movie.title;
+  if (/^Filme armazenado no (?:seu )?Google Drive(?: pessoal pronto para reprodução sincronizada)?\.$/.test(movie.overview || ''))
+    publicMovie.overview = '';
   if (!movie.customEdited && /^(?:pending_review|pending_placeholder|ffmpeg_frame_fallback)$/.test(movie.metadataSource || movie.posterSource || '')
       && ['8.0','8.5'].includes(String(movie.rating))) publicMovie.rating=null;
   return {...publicMovie,...genreFields(movie)};
@@ -77,24 +79,40 @@ async function query(origin,params,fetchImpl,headers={}) {
   return response.json();
 }
 
+// Títulos brasileiros confirmados que diferem do nome da página. Gêneros continuam vindo do provedor.
+const localizedTitles = new Map([
+  ['clube da luta 1999', 'Fight Club'],
+  ['transformers o inicio 2024', 'Transformers: O Início'],
+  ['maquina de guerra 2026', 'War Machine (2026)'],
+  ['o corcunda de notre dame 1996', 'The Hunchback of Notre Dame (1996 film)'],
+  ['coracao selvagem 2026', 'Heart of the Beast']
+]);
+
 export async function classifyGenres(movie,{fetchImpl=fetch,tmdbToken,allowTmdb=false}={}) {
   const initial=genreFields(movie);
   if(movie.genresLocked || (initial.genres.length && initial.genresStatus==='ok')) return initial;
   const parsed=parseMovieFilename(movie.fileName || movie.title);
   const year=parsed.year || (movie.metadataSource==='pending_review' ? '' : movie.year) || '';
   const title=parsed.title.replace(/\s+\p{Lu}\p{Ll}+\p{Lu}[\p{L}\d]*$/u,'').replace(/[\s:–—-]+$/,'');
-  const titles=new Set([title,movie.title,movie.originalTitle].filter(Boolean).map(normalize));
+  const preferred = localizedTitles.get(normalize(title) + ' ' + year) ||
+    localizedTitles.get(normalize(movie.title) + ' ' + year);
+  const terms = [...new Set([preferred, title, movie.title, movie.originalTitle].filter(Boolean))];
+  const titles = new Set(terms.map(normalize));
   const wiki='https://pt.wikipedia.org/w/api.php', data='https://www.wikidata.org/w/api.php';
   const label=entity=>entity?.labels?.pt?.value || entity?.labels?.en?.value;
   const entity=async(ids,props)=> (await query(data,{action:'wbgetentities',ids,props,languages:'pt|en',format:'json'},fetchImpl)).entities || {};
   let genres=[];
   try {
     const params={action:'query',prop:'pageprops|description',ppprop:'wikibase_item',format:'json',formatversion:'2'};
-    const getPages=async extra=>(await query(wiki,{...params,...extra},fetchImpl)).query?.pages || [];
-    const film=page=>/^Q\d+$/.test(page.pageprops?.wikibase_item || '') && /\bfilme\b/i.test(page.description || page.title);
-    const direct=(await getPages({titles:title,redirects:'1'})).filter(film);
-    const candidates=direct.length ? direct : (await getPages({generator:'search',gsrsearch:[title,year,'filme'].filter(Boolean).join(' '),
-      gsrlimit:'6'})).filter(film);
+    const getPages=async (extra, endpoint=wiki)=>(await query(endpoint,{...params,...extra},fetchImpl)).query?.pages || [];
+    const film=page=>/^Q\d+$/.test(page.pageprops?.wikibase_item || '') &&
+      (!page.description || /\bfilms?\b|\bfilme\b/i.test(page.description));
+    const direct=(await getPages({titles:terms.join('|'),redirects:'1'})).filter(film);
+    if (preferred && !direct.some(page => normalize(page.title) === normalize(preferred))) {
+      direct.push(...(await getPages({titles:preferred,redirects:'1'}, 'https://en.wikipedia.org/w/api.php')).filter(film));
+    }
+    const candidates=direct.length ? direct : (await getPages({generator:'search',gsrsearch:[preferred || title,year,'filme'].filter(Boolean).join(' '),
+      gsrlimit:'8'})).filter(film);
     const ids=[...new Set(candidates.map(page=>page.pageprops.wikibase_item))];
     const works=ids.length ? Object.values(await entity(ids.join('|'),'claims|aliases|labels')) : [];
     const matched=works.filter(work=>{
@@ -107,7 +125,8 @@ export async function classifyGenres(movie,{fetchImpl=fetch,tmdbToken,allowTmdb=
         (!year || work.claims?.P577?.some(claim=>claim.mainsnak?.datavalue?.value?.time?.slice(1,5)===String(year)));
     });
     if(matched.length===1){
-      const ids=matched[0].claims.P136.filter(claim=>claim.rank!=='deprecated').map(claim=>claim.mainsnak?.datavalue?.value?.id)
+      const claims = [...(matched[0].claims.P31 || []), ...matched[0].claims.P136];
+      const ids=claims.filter(claim=>claim.rank!=='deprecated').map(claim=>claim.mainsnak?.datavalue?.value?.id)
         .filter(id=>/^Q\d+$/.test(id || '')).slice(0,15);
       if(ids.length){const labels=await entity(ids.join('|'),'labels');genres=normalizeGenres(ids.map(id=>label(labels[id])));}
     }
@@ -130,7 +149,7 @@ export async function classifyGenres(movie,{fetchImpl=fetch,tmdbToken,allowTmdb=
       if(genres.length)return fields(genres,'tmdb');
     } catch { /* tente a heurística */ }
   }
-  const text=normalize(title+' '+(movie.overview || ''));
+  const text=normalize(movie.overview || '');
   genres=GENRES.filter(genre=>new RegExp('\\b'+normalize(genre)+'\\b').test(text)).slice(0,3);
   return genres.length ? fields(genres,'heuristic','review') : initial;
 }

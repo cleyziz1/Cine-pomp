@@ -666,11 +666,11 @@ export function applyIdentificationResultToMovie(movie, result) {
     next.year = m.year || next.year;
     next.releaseDate = m.releaseDate || next.releaseDate || '';
     if (m.runtimeMinutes) next.runtimeMinutes = m.runtimeMinutes;
-    if (Array.isArray(m.genres) && m.genres.length > 0) next.genres = m.genres;
+    if (!movie.genresLocked && !movie.genresSource && Array.isArray(m.genres) && m.genres.length > 0) next.genres = m.genres;
     if (m.originalLanguage) next.originalLanguage = m.originalLanguage;
     if (m.rating) next.rating = m.rating;
-    if (!next.category || next.category === 'Filmes do Google Drive' || next.category === 'Auto') {
-      next.category = m.category || 'Lançamentos & Destaques';
+    if (!movie.genresLocked && !movie.genresSource && (!next.category || next.category === 'Filmes do Google Drive' || next.category === 'Auto')) {
+      next.category = m.category || '';
     }
     if (m.poster) next.poster = m.poster;
     if (m.backdrop) next.backdrop = m.backdrop;
