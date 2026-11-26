@@ -2820,7 +2820,7 @@
       : null;
 
   function activateCardScenePreview(card) {
-    if (!card || !card.isConnected) return;
+    if (!card || !card.isConnected || card.dataset.trailerId) return;
     if (cinemaRoomView && !cinemaRoomView.classList.contains('hidden')) return;
     stopActiveCardHoverPreview();
     if (isSaveDataEnabled()) return;
@@ -2907,11 +2907,14 @@
     const ratingBadgeHtml = honestRating
       ? `<span class="stream-card-rating">⭐ ${escapeHtml(honestRating)}</span>`
       : '';
+    const preview = /^[A-Za-z0-9_-]{11}$/.test(item.trailer?.youtubeId || '') ? item.trailer : null;
+    const trailerAttrs = preview ? ` data-trailer-id="${preview.youtubeId}" data-trailer-title="${escapeHtml(item.title)}" data-start="${Number(preview.start)||5}" data-end="${Number(preview.end)||35}"` : '';
     const ariaSuffix = subtitle ? ` (${subtitle})` : '';
     return `
-      <article class="stream-card" data-id="${escapeHtml(item.id)}" data-file-id="${escapeHtml(fileId)}" tabindex="0" role="button" aria-label="${escapeHtml(displayTitle)}${escapeHtml(ariaSuffix)}">
+      <article class="stream-card"${trailerAttrs} data-id="${escapeHtml(item.id)}" data-file-id="${escapeHtml(fileId)}" tabindex="0" role="button" aria-label="${escapeHtml(displayTitle)}${escapeHtml(ariaSuffix)}">
         <div class="stream-card-poster">
           ${posterHtml}
+          ${preview ? '<div class="trailer-slot" aria-hidden="true"></div>' : ''}
           <div class="card-scene-preview" role="presentation" data-scene-frame="0">
             <span class="card-preview-badge">CENA REAL</span>
           </div>

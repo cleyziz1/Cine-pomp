@@ -1,3 +1,5 @@
+import { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
+  queueTrailer, runTrailerJobs, trailerHealth } from './shared/trailer-catalog.mjs';
 // ============================================================================
 // CINE POMPEIA — CLOUDFLARE WORKER API, RBAC, SYNC, THUMBNAILS & STREAMING PROXY
 // Executa na borda da Cloudflare para atender /api/* no deploy *.workers.dev
@@ -1214,9 +1216,13 @@ async function handleStream(request, env, fileId) {
   });
 }
 
+function publicCatalogMovie(movie) {
+  return publicTrailerMovie(genreView(movie));
+}
+
 function enrichMovieForWorkerCatalog(movie, reg) {
   if (!movie) return movie;
-  movie = genreView(movie);
+  movie = publicCatalogMovie(movie);
   if (!movie.driveFileId) return movie;
   const fileId = movie.driveFileId;
   const regEntry = reg && reg.files && reg.files[fileId];
@@ -1577,7 +1583,7 @@ async function reconcileDriveFolderWorker(env, requestUrl, options = {}) {
             detectedAt,
             addedAt: Date.now()
           };
-          cat.movies.unshift(newEntry);
+          cat.movies.unshift(queueTrailer(newEntry));
           existingByFileId.set(file.fileId, newEntry);
           addedCount++;
           recordDriveSyncAudit({
@@ -1691,7 +1697,7 @@ async function reconcileDriveFolderWorker(env, requestUrl, options = {}) {
             detectedAt,
             addedAt: Date.now() - idx
           };
-          cat.movies.unshift(newEntry);
+          cat.movies.unshift(queueTrailer(newEntry));
           existingByFileId.set(file.fileId, newEntry);
           addedCount++;
           recordDriveSyncAudit({
@@ -1820,6 +1826,7 @@ async function executeWorkerAudiovisualAudit(env, requestUrl, reason = 'periodic
 
 export default {
   async scheduled(event, env, ctx) {
+    if (env?.ENVIRONMENT==='preview') return;
     const cronExpr = (event && event.cron) || '*/15 * * * *';
     const baseUrl = 'https://cine-pomp.cz-santosf.workers.dev/api/drive/catalog';
     const task = (async () => {
@@ -1836,7 +1843,7 @@ export default {
             workerIdentificationManager,
             () => cat.movies,
             async (updatedMap) => {
-              cat.movies = cat.movies.map((m) => updatedMap.get(m.id) || m);
+              cat.movies = cat.movies.map((m) => updatedMap.has(m.id) ? queueTrailer(updatedMap.get(m.id)) : m);
               cat.lastMetadataSyncAt = new Date().toISOString();
               await persistCatalogToDO(env, cat);
             },
@@ -1846,6 +1853,7 @@ export default {
       }
 
       await runWorkerGenres(env, baseUrl);
+      await getCatalogStateStub(env)?.fetch('https://do.internal/internal/trailers/maintain',{method:'POST'}).catch(()=>{});
       await executeWorkerAudiovisualAudit(env, baseUrl, `cron:${cronExpr}`).catch(
         () => {}
       );
@@ -1930,8 +1938,40 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
 
+    if (env?.ENVIRONMENT==='preview' && path==='/api/health') {
+      return jsonResponse({ok:true,environment:'preview',adminConfigured:false,testDataReady:false,
+        trailerFinder:{enabled:false,sources:[],quotaUsedToday:0}});
+    }
+    if (env?.ENVIRONMENT==='preview' && path.startsWith('/api/admin/')) return jsonResponse({ok:false,code:'unauthorized'},401);
+    if (env?.ENVIRONMENT==='preview' && path!=='/api/auth/login' && (path.startsWith('/api/') ||
+        path.startsWith('/media_cache/') || path==='/drive_catalog.json')) {
+      return jsonResponse({ok:false,code:'isolated_test_data_unavailable'},503);
+    }
+    if (isTrailerRoute(path,request.method)) {
+      if (path.startsWith('/api/admin/') && !(await verifyAdminRequest(request,env))) {
+        return jsonResponse({ok:false,code:'unauthorized'},401);
+      }
+      const stub = getCatalogStateStub(env);
+      if (!stub) return jsonResponse({ok:false,code:'trailer_storage_unavailable'},503);
+      if (request.method==='POST' && Number(request.headers.get('content-length'))>4096) {
+        return jsonResponse({ok:false,code:'payload_too_large'},413);
+      }
+      if (request.method==='POST' && path.startsWith('/api/admin/')) {
+        const catalog=await getCatalog(env,request.url);
+        if (!catalogRevision(catalog)) {
+          await persistCatalogToDO(env,catalog).catch(error=>{ if(error.code!=='catalog_conflict') throw error; });
+        }
+      }
+      const fromWorker = new Request('https://do.internal'+path,request);
+      fromWorker.headers.set('x-cine-trailer-ip',request.headers.get('cf-connecting-ip')||'unknown');
+      return stub.fetch(fromWorker);
+    }
+
     // Health-check leve para monitoramento da arquitetura híbrida (Vercel <-> Cloudflare)
     if (path === '/api/health' && (request.method === 'GET' || request.method === 'HEAD')) {
+      const trailerStub = getCatalogStateStub(env);
+      const trailerFinder = await trailerStub?.fetch('https://do.internal/internal/trailers/health')
+        .then(response=>response.json()).catch(()=>null) || trailerHealth([],null);
       return jsonResponse({
         ok: true,
         status: 'ok',
@@ -1950,6 +1990,8 @@ export default {
         environment: (env && env.ENVIRONMENT) || 'production',
         adminConfigured: isAdminAuthConfigured(env),
         adminDriveWrite: adminDriveClient(env).mode !== 'none',
+        trailerFinder,
+        testDataReady: ['test','staging'].includes(env?.ENVIRONMENT) && env.CINE_TRAILER_TEST_DATA==='1',
         releaseSha: /^[a-f0-9]{40}$/.test(env?.RELEASE_SHA || '') ? env.RELEASE_SHA : null,
         officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
         syncStatus: lastAutoSyncState.status,
@@ -2170,7 +2212,7 @@ export default {
       const { folders, movies } = await getCatalog(env, request.url);
       return request.method === 'HEAD'
         ? new Response(null, { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } })
-        : jsonResponse({ folders, movies: movies.map(genreView) }, 200, { 'Cache-Control': 'no-store' });
+        : jsonResponse({ folders, movies: movies.map(publicCatalogMovie) }, 200, { 'Cache-Control': 'no-store' });
     }
 
     if ((path === '/api/catalog/home' || path === '/api/catalog/genres') && request.method === 'GET') {
@@ -2542,10 +2584,10 @@ export default {
         addedAt: Date.now()
       };
       const cat = await getCatalog(env, request.url);
-      const added = addDriveMovie(cat, canonicalGenreRecord({ ...movieObj, ...genreInput }));
+      const added = addDriveMovie(cat, queueTrailer(canonicalGenreRecord({ ...movieObj, ...genreInput })));
       await persistCatalogToDO(env, added.catalog);
       scheduleWorkerGenres(env, request.url, ctx);
-      return jsonResponse({ success: true, movie: genreView(added.movie) });
+      return jsonResponse({ success: true, movie: publicCatalogMovie(added.movie) });
     }
 
     const movieItemMatch = path.match(/^\/api\/drive\/movies\/([^/]+)$/);
@@ -2662,7 +2704,7 @@ export default {
         workerIdentificationManager,
         () => cat.movies,
         async (updatedMap) => {
-          cat.movies = cat.movies.map((m) => updatedMap.get(m.id) || m);
+          cat.movies = cat.movies.map((m) => updatedMap.has(m.id) ? queueTrailer(updatedMap.get(m.id)) : m);
           cat.lastMetadataSyncAt = new Date().toISOString();
           await persistCatalogToDO(env, cat);
         },
@@ -2699,7 +2741,7 @@ export default {
       const force = body && body.force !== undefined ? Boolean(body.force) : true;
       const result = await identifyMovieWithTmdb(cat.movies[idx], { tmdbKey, force });
       if (!result.skipped) {
-        cat.movies[idx] = applyIdentificationResultToMovie(cat.movies[idx], result);
+        cat.movies[idx] = queueTrailer(applyIdentificationResultToMovie(cat.movies[idx], result));
         cat.lastMetadataSyncAt = new Date().toISOString();
         await persistCatalogToDO(env, cat);
       }
@@ -2756,7 +2798,7 @@ export default {
           identificationStatus: cat.movies[idx].tmdbId ? IDENTIFICATION_STATUS.AUTO_MATCHED : IDENTIFICATION_STATUS.PENDING
         };
       } else {
-        cat.movies[idx] = applyManualSelectionToMovie(cat.movies[idx], body || {});
+        cat.movies[idx] = queueTrailer(applyManualSelectionToMovie(cat.movies[idx], body || {}));
       }
       cat.lastMetadataSyncAt = new Date().toISOString();
       await persistCatalogToDO(env, cat);
@@ -3222,6 +3264,53 @@ export default {
  * Garante 1 instância autoritativa global por sala, persistência transacional em storage
  * e broadcast WebSocket instantâneo sem erros 404 entre isolates!
  */
+function catalogTrailerContext(object) {
+  const storage = object.state.storage;
+  if (!object.trailerFinder) object.trailerFinder = makeTrailers(object.env,
+    update => storage.transaction(async tx=>{
+      const next = update(await tx.get('trailer_quota'));
+      if (next) await tx.put('trailer_quota',next);
+      return next;
+    }));
+  const change = transform => storage.transaction(async tx=>{
+    const prior = await tx.get('catalog_state');
+    if (!prior) return false;
+    const movies = transform(prior.movies);
+    if (!movies) return false;
+    if (movies.some((movie,index)=>movie!==prior.movies[index])) {
+      await tx.put('catalog_state',{...prior,movies,catalogRevision:catalogRevision(prior)+1});
+    }
+    return true;
+  });
+  return {
+    finder:object.trailerFinder,
+    quota:()=>storage.get('trailer_quota'),
+    read:async()=>{
+      const state = await storage.get('catalog_state');
+      if (state) return state;
+      const seed = await object.env?.ASSETS?.fetch(new Request('https://assets.internal/drive_catalog.json'));
+      if (seed?.ok) {
+        const parsed=await seed.json().catch(()=>null);
+        if (Array.isArray(parsed?.movies)) return parsed;
+      }
+      return {movies:[],folders:[]};
+    },
+    change,
+    replace:(before,after)=>change(movies=>{
+      const current = movies.find(movie=>movie.id===before.id);
+      return current && JSON.stringify(current)===JSON.stringify(before)
+        ? movies.map(movie=>movie.id===before.id?after:movie) : null;
+    }),
+    schedule:async when=>{
+      if (!object.trailerFinder.sources.length || !storage.getAlarm) return;
+      const current = await storage.getAlarm();
+      if (current==null || current>when) await storage.setAlarm(when);
+    },
+    report:object.trailerReportLimiter ||= createTrailerLimiter(),
+    backup:catalog=>storage.put('backups/trailers/'+crypto.randomUUID(),catalog)
+  };
+}
+
 export class WatchTogetherRoomDO {
   constructor(state, env) {
     this.state = state;
@@ -3230,6 +3319,12 @@ export class WatchTogetherRoomDO {
     this.sockets = new Set(); // Set<{ socket, participantId, token }>
     this.hydrated = null;
     this.roomId = '';
+  }
+
+  async alarm() {
+    const context = catalogTrailerContext(this);
+    const next = await runTrailerJobs(context);
+    if (next!=null) await context.schedule(Math.max(Date.now()+1000,next));
   }
 
   async ensureHydrated() {
@@ -3395,6 +3490,20 @@ export class WatchTogetherRoomDO {
       return new Response(null, { status: 101, webSocket: clientSock });
     }
 
+    if (path === '/internal/trailers/health') {
+      const context = catalogTrailerContext(this);
+      return jsonResponse(trailerHealth(context.finder.sources,await context.quota()));
+    }
+    if (path === '/internal/trailers/maintain' && request.method==='POST') {
+      const context = catalogTrailerContext(this);
+      await context.change(queueStaleTrailers);
+      if ((await context.read()).movies.some(movie=>movie.trailerJob?.nextAt!=null)) await context.schedule(Date.now());
+      return new Response(null,{status:204});
+    }
+    if (isTrailerRoute(path,request.method)) {
+      return handleTrailers(request,catalogTrailerContext(this),request.headers.get('x-cine-trailer-ip') || 'unknown');
+    }
+
     // REST interno do Durable Object
     const cover = /^\/internal\/catalog-poster\/([a-f0-9]{64})$/.exec(path);
     if (cover && request.method === 'PUT') {
@@ -3417,7 +3526,7 @@ export class WatchTogetherRoomDO {
       if (!body || !Array.isArray(body.movies)) {
         return jsonResponse({ ok: false, error: 'Payload inválido para catalog_state' }, 400);
       }
-      return this.state.storage.transaction(async transaction => {
+      const response = await this.state.storage.transaction(async transaction => {
         const previous = await transaction.get('catalog_state');
         const revision = catalogRevision(previous);
         if (catalogRevision(body) !== revision) return jsonResponse({ ok: false, code: 'catalog_conflict' }, 409);
@@ -3427,6 +3536,10 @@ export class WatchTogetherRoomDO {
         await transaction.put('catalog_state', saved);
         return jsonResponse({ ok: true, totalMovies: saved.movies.length });
       });
+      if (response.ok && body.movies.some(movie=>movie.trailerJob?.nextAt!=null)) {
+        await catalogTrailerContext(this).schedule(Date.now()).catch(()=>{});
+      }
+      return response;
     }
 
     if (path === '/create' && request.method === 'POST') {
