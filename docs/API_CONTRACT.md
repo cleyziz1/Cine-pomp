@@ -19,5 +19,5 @@ A Fase 1 retorna `drive.status: "skipped_no_credentials"` com detalhe indicando 
 
 - Filmes expõem genres (até três gêneros canônicos), primaryGenre, category (alias de primaryGenre), genresStatus (ok, pending ou review), genresSource e genresLocked. Filme sem classificação tem genres:[] e category:"". Filtros aceitam aliases legados mapeáveis.
 - GET /api/catalog/home retorna {rows:[{id,title,kind,movieIds}]}, na ordem adicionados recentemente, novidades, gêneros e todos. GET /api/catalog/genres retorna {genres:[{name,count}]}.
-- PUT /api/drive/movies/:id aceita genres[] e genresLocked. Um valor não canônico ou lista com mais de três gêneros retorna 400.
+- POST /api/drive/movies e PUT /api/drive/movies/:id aceitam genres[] e genresLocked no JSON. primaryGenre e category são calculados no servidor quando genres está presente. Um valor não canônico ou lista com mais de três gêneros retorna 400.
 - Administrador pode enfileirar com POST /api/admin/genres/classify/:id e POST /api/admin/genres/classify-all. POST /api/admin/genres/migrate salva backup privado e aplica a normalização idempotente nos registros desbloqueados. Retorna {ok:true,changed,queued}. Operações de leitura não enfileiram classificação.
