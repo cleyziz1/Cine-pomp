@@ -2384,3 +2384,65 @@ body {
   color: var(--text-muted, #94a3b8);
   font-weight: 500;
 }
+
+/* Editor de gêneros e classificação no Admin */
+.admin-genre-editor {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  padding: 0.55rem 0.65rem;
+}
+
+.admin-genre-editor-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: #e2e8f0;
+  margin-bottom: 0.45rem;
+}
+
+.admin-genre-count {
+  font-size: 0.7rem;
+  color: var(--text-muted, #94a3b8);
+}
+
+.admin-genre-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.32rem;
+}
+
+.admin-genre-chip {
+  font-size: 0.72rem;
+  padding: 0.24rem 0.58rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  color: #cbd5e1;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.admin-genre-chip.selected {
+  background: var(--gold, #e5a93c);
+  border-color: var(--gold, #e5a93c);
+  color: #09090f;
+  font-weight: 700;
+}
+
+.admin-genre-chip.disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.admin-classify-status {
+  margin: 0.45rem 0;
+  padding: 0.45rem 0.65rem;
+  border-radius: 8px;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(59, 130, 246, 0.32);
+  font-size: 0.75rem;
+  color: #dbeafe;
+}

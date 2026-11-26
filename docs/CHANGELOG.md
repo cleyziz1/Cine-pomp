@@ -119,3 +119,8 @@ O smoke pós-merge confirmou que a Vercel dava precedência ao arquivo estático
 - **O que mudou**:
   - Barra `#catalogCategoryBar` no topo da área de filmes agora é gerada dinamicamente com `Todos`, `Novidades` (quando houver) e os gêneros presentes no catálogo com contagem por chip.
   - Suporte a rolagem horizontal suave, navegação por teclado (`ArrowLeft`, `ArrowRight`, `Home`, `End`, `Enter`, `Space` com `role="tablist"`/`role="tab"`/`aria-selected`), filtro em grade (`.catalog-filtered-section`) e integração direta com `globalSearchInput` sem disparar recarregamento nem sync.
+
+## 2026-11-26 — Bloco 10 (PR 4): Controles de Gênero no Admin e Atualização Ao Vivo
+- **O que mudou**:
+  - Editor de filme no painel Admin agora traz seleção múltipla da lista canônica de 18 gêneros (limite de 3) e opção `"Travar categorias"` (`genresLocked`), salvando `genres`, `primaryGenre` e `genresLocked` e reposicionando o card ao vivo sem recarregar a página.
+  - Lista administrativa ganhou filtro `"Sem categoria"` com contador, botão individual `"Classificar"` (`POST /api/admin/genres/classify/:id`) e botão em lote `"Classificar todos"` (`POST /api/admin/genres/classify-all`) com progresso e resultado.
