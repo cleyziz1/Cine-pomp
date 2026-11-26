@@ -1,3 +1,4 @@
+import { withAudioSelection, resolveAudioTrack } from './shared/audio-policy.mjs';
 // ============================================================================
 // CINE POMPEIA — CLOUDFLARE WORKER API, RBAC, SYNC, THUMBNAILS & STREAMING PROXY
 // Executa na borda da Cloudflare para atender /api/* no deploy *.workers.dev
@@ -787,8 +788,9 @@ async function probeMediaCodecsWorker(fileId, env, requestUrl) {
       audioCodecs: regEntry.audioCodecs || ['AAC'],
       audioTrackCount: Array.isArray(regEntry.audioTracks) ? regEntry.audioTracks.length : 1,
       isDualAudio: Array.isArray(regEntry.audioTracks) && regEntry.audioTracks.length > 1,
-      languages: regEntry.languages || [{ code: 'pt-BR', label: 'Português (Brasil)' }],
+      languages: regEntry.languages || [],
       audioTracks: regEntry.audioTracks || [],
+      audioRenditions: regEntry.audioRenditions || [],
       subtitleTracks: regEntry.subtitleTracks || [],
       browserVideoSupported: regEntry.container !== 'avi',
       browserAudioSupported: primaryCompat || isEbmlDual || hasSidecar || hasCompatMp4,
@@ -801,7 +803,7 @@ async function probeMediaCodecsWorker(fileId, env, requestUrl) {
         regEntry.sidecarAudioUrl ||
         (hasSidecar ? `/media_cache/${fileId}/audio_0.m4a` : null),
       sidecarAudioDurationSec: Number(regEntry.sidecarAudioDurationSec || 0),
-      sidecarAudioComplete: regEntry.sidecarAudioComplete !== false,
+      sidecarAudioComplete: regEntry.sidecarAudioComplete === true,
       hasCompatMp4,
       compatMp4Url: regEntry.compatMp4Url || null,
       compatDurationSec: Number(regEntry.compatDurationSec || 0),
@@ -1986,7 +1988,7 @@ export default {
       }
       const diag = await probeMediaCodecsWorker(diagMatch[1], env, request.url);
       if (diag.errorStatus) return jsonResponse({ error: diag.error }, diag.errorStatus);
-      return jsonResponse(diag);
+      return jsonResponse(withAudioSelection(diag));
     }
 
     // 2c. Previews da linha do tempo no deploy (FASE 4: /thumbnails/meta, /thumbnails.vtt, /thumbnails/frame)
@@ -2066,13 +2068,18 @@ export default {
     if (prepAudioMatch && request.method === 'POST') {
       const fileId = prepAudioMatch[1];
       const diag = await probeMediaCodecsWorker(fileId, env, request.url);
-      return jsonResponse({
-        success: true,
-        status: 'ready',
-        sidecarAudioUrl: diag.sidecarAudioUrl || `/media_cache/${fileId}/audio_0.m4a`,
-        streamUrl: diag.recommendedCustomPlayerUrl || `/api/videos/${fileId}/stream`,
-        message: 'Áudio AAC-LC Estéreo ativo no Player Personalizado.'
-      });
+      if (diag.errorStatus) return jsonResponse({ error: diag.error }, diag.errorStatus);
+      let body;
+      try { body = await request.json(); } catch { return jsonResponse({ error: 'JSON inválido.' }, 400); }
+      const selection = withAudioSelection(diag);
+      const track = resolveAudioTrack(selection.audioTracks, body?.trackIndex);
+      if (!track) return jsonResponse({ success: false, error: 'Faixa não verificada.' }, 422);
+      if (track.delivery.mode !== 'sidecar') return jsonResponse({
+        success: false, status: 'unavailable', trackIndex: track.trackIndex,
+        error: 'Sem cache completo verificado; Worker não executa FFmpeg.'
+      }, 409);
+      return jsonResponse({ success: true, status: 'ready', trackIndex: track.trackIndex,
+        sidecarAudioUrl: track.delivery.url, selectionGuaranteed: true });
     }
 
     const subMatch = path.match(/^\/api\/videos\/([a-zA-Z0-9_-]+)\/subtitles\/\d+\.vtt$/);

@@ -1,4 +1,5 @@
 require('dotenv').config();
+const { normalizeAudioLanguage, verifiedAudioTracks, resolveAudioTrack, selectedAudioMapArgs, compatibleAudioCodecArgs, withAudioSelection } = require('./src/shared/audio-policy.mjs');
 const express = require('express');
 const http = require('http');
 const path = require('path');
@@ -2620,20 +2621,7 @@ async function ensureHeadTailCache(fileId, totalSize) {
 }
 
 function normalizeLanguageTag(rawLang, titleHint = '', idx = 0) {
-  const s = `${rawLang || ''} ${titleHint || ''}`.toLowerCase();
-  if (/\b(por|pt|pt-br|portugues|português|dublado|br)\b/.test(s)) {
-    return { code: 'pt-BR', label: 'Português (Brasil)', flag: '🇧🇷' };
-  }
-  if (/\b(eng|en|english|ingles|inglês|original)\b/.test(s)) {
-    return { code: 'en', label: 'Inglês (Original)', flag: '🇺🇸' };
-  }
-  if (/\b(spa|es|espanol|espanhol)\b/.test(s)) {
-    return { code: 'es', label: 'Espanhol', flag: '🇪🇸' };
-  }
-  if (/\b(jpn|ja|japones|japonês)\b/.test(s)) {
-    return { code: 'ja', label: 'Japonês', flag: '🇯🇵' };
-  }
-  return { code: rawLang || `track_${idx + 1}`, label: titleHint || `Faixa de Áudio ${idx + 1}`, flag: '🎧' };
+  return normalizeAudioLanguage(rawLang, titleHint);
 }
 
 function formatCodecDisplayName(codecName) {
@@ -2681,7 +2669,7 @@ async function runFfprobeOnDriveFile(fileId, meta) {
 
     const headTail = await ensureHeadTailCache(fileId, meta.size);
     const probeEntries =
-      'format=format_name,duration,size,bit_rate:stream=index,codec_type,codec_name,codec_long_name,profile,channels,channel_layout,sample_rate,width,height:stream_tags=language,title';
+      'format=format_name,duration,size,bit_rate:stream=index,codec_type,codec_name,codec_long_name,profile,channels,channel_layout,sample_rate,width,height:stream_tags=language,title:stream_disposition=default';
 
     const runProbeTarget = (target, timeoutMs = 12000) =>
       new Promise((resolve) => {
@@ -2747,7 +2735,7 @@ async function runFfprobeOnDriveFile(fileId, meta) {
 }
 
 async function probeMediaCodecs(fileId) {
-  if (codecProbeCache.has(fileId)) {
+  if (codecProbeCache.has(fileId) && codecProbeCache.get(fileId).audioTracks?.every(t => t.metadataSource === 'ffprobe')) {
     const cached = codecProbeCache.get(fileId);
     // Atualiza status dinâmico de preparação
     const preparedMp4 = getPreparedMp4Path(fileId, 0);
@@ -2811,7 +2799,7 @@ async function probeMediaCodecs(fileId) {
 
       const rawLang = (as.tags && as.tags.language) || '';
       const rawTitle = (as.tags && as.tags.title) || '';
-      const normLang = normalizeLanguageTag(rawLang, rawTitle || (idx === 0 ? 'pt-BR' : 'en'), idx);
+      const normLang = normalizeLanguageTag(rawLang, rawTitle, idx);
       if (!detectedLanguages.some((l) => l.code === normLang.code)) {
         detectedLanguages.push({ code: normLang.code, label: normLang.label });
       }
@@ -2824,6 +2812,8 @@ async function probeMediaCodecs(fileId) {
       audioTracks.push({
         trackIndex: idx,
         streamIndex: as.index,
+        rawLanguage: rawLang, rawTitle, metadataSource: 'ffprobe',
+        languageEvidence: normLang.evidence, default: as.disposition?.default === 1,
         codec: String(as.codec_name || '').toLowerCase(),
         codecLabel: codecDisp,
         channels: Number(as.channels) || 2,
@@ -2944,37 +2934,7 @@ async function probeMediaCodecs(fileId) {
       else if (container === 'avi') audioCodecs.push('MP3/AC-3 (AVI)');
     }
 
-    const isDualByName = /\b(dual|dublado|multi)\b/i.test(fileName);
-    if (ascii.includes('por') || /\b(pt-?br|dublado|dual|portugues)\b/i.test(fileName)) {
-      detectedLanguages.push({ code: 'pt-BR', label: 'Português (Brasil)' });
-    }
-    if (ascii.includes('eng') || isDualByName) {
-      detectedLanguages.push({ code: 'en', label: 'Inglês (Original)' });
-    }
-    if (detectedLanguages.length === 0) {
-      detectedLanguages.push({ code: 'pt-BR', label: 'Português (Brasil)' });
-    }
-
-    detectedLanguages.forEach((lang, idx) => {
-      const primaryCodec = audioCodecs[0] || 'AAC';
-      const isCompat = ['AAC', 'Opus', 'Vorbis', 'Opus/Vorbis', 'MP3'].includes(primaryCodec) && container !== 'avi';
-      audioTracks.push({
-        trackIndex: idx,
-        streamIndex: idx + 1,
-        codec: primaryCodec.toLowerCase(),
-        codecLabel: primaryCodec,
-        channels: primaryCodec.includes('5.1') ? 6 : 2,
-        channelLayout: primaryCodec.includes('5.1') ? '5.1' : 'stereo',
-        sampleRate: 48000,
-        language: lang.code,
-        languageLabel: lang.label,
-        title: `${lang.label} (${primaryCodec})`,
-        label: `${lang.code === 'pt-BR' ? '🇧🇷' : '🇺🇸'} ${lang.label} • ${primaryCodec}`,
-        browserSupported: isCompat,
-        streamUrl: isCompat ? `/api/videos/${fileId}/stream` : `/api/videos/${fileId}/hls/${idx}/playlist.m3u8`
-      });
-    });
-
+    // Header substrings and filenames cannot identify individual audio streams.
     if (container === 'mp4') {
       const moovIdx = ascii.indexOf('moov');
       const mdatIdx = ascii.indexOf('mdat');
@@ -3088,7 +3048,8 @@ app.get('/api/videos/:id/diagnostics', async (req, res) => {
   if (diag.errorStatus) {
     return res.status(diag.errorStatus).json({ error: diag.error });
   }
-  res.json(diag);
+  res.json(withAudioSelection({ ...diag, ffmpegAvailable: await checkFfmpegAvailable(),
+    audioRenditions: mediaRegistry.files[fileId]?.audioRenditions || [] }, { runtime: 'node' }));
 });
 
 // ============================================================================
@@ -3137,6 +3098,8 @@ async function processNextMediaQueueJob() {
     job.status = 'processing';
     job.startedAt = new Date().toISOString();
     const diag = await probeMediaCodecs(job.fileId);
+    const selected = resolveAudioTrack(verifiedAudioTracks(diag.audioTracks), job.audioTrack);
+    if (!selected) throw new Error('Faixa de origem não verificada.');
     const mediaDir = getFileMediaDir(job.fileId);
     const outPath = path.join(mediaDir, `compatible_a${job.audioTrack}.mp4`);
     const tempPath = path.join(mediaDir, `compatible_a${job.audioTrack}.tmp.mp4`);
@@ -3153,12 +3116,7 @@ async function processNextMediaQueueJob() {
         '-map',
         `0:a:${job.audioTrack}`,
         ...(canCopyVideo ? ['-c:v', 'copy'] : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23']),
-        '-c:a',
-        'aac',
-        '-b:a',
-        '192k',
-        '-ac',
-        '2',
+        ...compatibleAudioCodecArgs(selected),
         '-movflags',
         '+faststart',
         tempPath
@@ -3200,6 +3158,8 @@ const HLS_SEG_DURATION = 10;
 const inFlightHlsSegments = new Map(); // `${fileId}:${trackIdx}:${segIdx}` -> Promise<string>
 
 async function ensureHlsSegment(fileId, trackIdx, segIdx, diag) {
+  const selected = resolveAudioTrack(verifiedAudioTracks(diag.audioTracks), trackIdx);
+  if (!selected) throw new Error('Faixa de origem não verificada.');
   const hlsDir = path.join(getFileMediaDir(fileId), `hls_a${trackIdx}`);
   fs.mkdirSync(hlsDir, { recursive: true });
   const segPath = path.join(hlsDir, `seg_${segIdx}.ts`);
@@ -3248,16 +3208,11 @@ async function ensureHlsSegment(fileId, trackIdx, segIdx, diag) {
         '-map',
         '0:v:0',
         '-map',
-        `0:a:${trackIdx}?`,
+        `0:a:${trackIdx}`,
         ...(canCopyVideo
           ? ['-c:v', 'copy']
           : ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23', '-pix_fmt', 'yuv420p']),
-        '-c:a',
-        'aac',
-        '-b:a',
-        '192k',
-        '-ac',
-        '2',
+        ...compatibleAudioCodecArgs(selected),
         '-output_ts_offset',
         String(startSec),
         '-f',
@@ -3291,20 +3246,14 @@ async function ensureHlsSegment(fileId, trackIdx, segIdx, diag) {
 // Stream de áudio AAC-LC sob demanda (para sidecar <audio> quando seeking além do cache inicial ou seleção de faixa)
 app.get('/api/videos/:id/audio-stream.m4a', async (req, res) => {
   const fileId = req.params.id;
-  const trackIdx = Math.max(0, parseInt(req.query.audioTrack || req.query.track || '0', 10) || 0);
   const startSec = Math.max(0, Number(req.query.start) || 0);
 
   if (!isValidDriveFileId(fileId)) return res.status(400).end();
   if (!isFileAuthorizedInCatalog(fileId) && !process.env.ALLOW_UNLISTED_DRIVE_IDS) return res.status(403).end();
-
-  if (startSec === 0 && trackIdx === 0) {
-    const cachedM4a = path.join(PUBLIC_MEDIA_CACHE_DIR, fileId, 'audio_0.m4a');
-    if (fs.existsSync(cachedM4a) && fs.statSync(cachedM4a).size > 1024) {
-      res.setHeader('Content-Type', 'audio/mp4');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      return fs.createReadStream(cachedM4a).pipe(res);
-    }
-  }
+  const diag = await probeMediaCodecs(fileId);
+  if (diag.errorStatus) return res.status(diag.errorStatus).json({ error: diag.error });
+  const selected = resolveAudioTrack(verifiedAudioTracks(diag.audioTracks), req.query.audioTrack ?? req.query.track);
+  if (!selected) return res.status(422).json({ error: 'Faixa de áudio não verificada.' });
 
   const hasFfmpeg = await checkFfmpegAvailable();
   if (!hasFfmpeg) return res.status(503).json({ error: 'FFmpeg indisponível.' });
@@ -3334,14 +3283,8 @@ app.get('/api/videos/:id/audio-stream.m4a', async (req, res) => {
     '-i',
     localStreamUrl,
     '-vn',
-    '-map',
-    `0:a:${trackIdx}?`,
-    '-c:a',
-    'aac',
-    '-b:a',
-    '128k',
-    '-ac',
-    '2',
+    ...selectedAudioMapArgs(selected),
+    ...compatibleAudioCodecArgs(selected),
     '-movflags',
     'frag_keyframe+empty_moov+default_base_moof',
     '-f',
@@ -3365,21 +3308,18 @@ app.get('/api/videos/:id/audio-stream.m4a', async (req, res) => {
 // Stream MP4 fragmentado progressivo em tempo real (-c:v copy -c:a aac) com encerramento automático ao desconectar
 app.get('/api/videos/:id/remux.mp4', async (req, res) => {
   const fileId = req.params.id;
-  const trackIdx = Math.max(0, parseInt(req.query.audioTrack || req.query.track || '0', 10) || 0);
   const startSec = Math.max(0, Number(req.query.start) || 0);
 
   if (!isValidDriveFileId(fileId)) return res.status(400).end();
   if (!isFileAuthorizedInCatalog(fileId) && !process.env.ALLOW_UNLISTED_DRIVE_IDS) return res.status(403).end();
-
-  const preparedMp4 = getPreparedMp4Path(fileId, trackIdx);
-  if (preparedMp4 && startSec === 0) {
-    return handleVideoStreamRequest(req, res);
-  }
+  const diag = await probeMediaCodecs(fileId);
+  if (diag.errorStatus) return res.status(diag.errorStatus).json({ error: diag.error });
+  const selected = resolveAudioTrack(verifiedAudioTracks(diag.audioTracks), req.query.audioTrack ?? req.query.track);
+  if (!selected) return res.status(422).json({ error: 'Faixa de áudio não verificada.' });
 
   const hasFfmpeg = await checkFfmpegAvailable();
   if (!hasFfmpeg) return res.status(503).json({ error: 'FFmpeg indisponível.' });
 
-  const diag = await probeMediaCodecs(fileId);
   const canCopyVideo = diag && diag.container !== 'avi' && !(diag.videoCodecs || []).includes('H.265 (HEVC)');
   const localStreamUrl =
     startSec > 0
@@ -3405,17 +3345,11 @@ app.get('/api/videos/:id/remux.mp4', async (req, res) => {
     localStreamUrl,
     '-map',
     '0:v:0',
-    '-map',
-    `0:a:${trackIdx}?`,
+    ...selectedAudioMapArgs(selected),
     ...(canCopyVideo
       ? ['-c:v', 'copy']
       : ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23', '-pix_fmt', 'yuv420p']),
-    '-c:a',
-    'aac',
-    '-b:a',
-    '192k',
-    '-ac',
-    '2',
+    ...compatibleAudioCodecArgs(selected),
     '-movflags',
     'frag_keyframe+empty_moov+default_base_moof+faststart',
     '-f',
@@ -3439,7 +3373,6 @@ app.get('/api/videos/:id/remux.mp4', async (req, res) => {
 // Playlist HLS VOD para reprodução direta no <video id="nativeVideo"> via Hls.js
 app.get('/api/videos/:id/hls/:track/playlist.m3u8', async (req, res) => {
   const fileId = req.params.id;
-  const trackIdx = Math.max(0, parseInt(req.params.track, 10) || 0);
   if (!isValidDriveFileId(fileId)) {
     return res.status(400).send('ID inválido');
   }
@@ -3449,6 +3382,10 @@ app.get('/api/videos/:id/hls/:track/playlist.m3u8', async (req, res) => {
 
   try {
     const diag = await probeMediaCodecs(fileId);
+    if (diag.errorStatus) return res.status(diag.errorStatus).json({ error: diag.error });
+    const selected = resolveAudioTrack(verifiedAudioTracks(diag.audioTracks), req.params.track);
+    if (!selected) return res.status(422).json({ error: 'Faixa não verificada.' });
+    const trackIdx = selected.trackIndex;
     if (diag.errorStatus) {
       return res.status(diag.errorStatus).send(diag.error);
     }
@@ -3482,7 +3419,6 @@ app.get('/api/videos/:id/hls/:track/playlist.m3u8', async (req, res) => {
 
 app.get('/api/videos/:id/hls/:track/seg_:segIdx.ts', async (req, res) => {
   const fileId = req.params.id;
-  const trackIdx = Math.max(0, parseInt(req.params.track, 10) || 0);
   const segIdx = Math.max(0, parseInt(req.params.segIdx, 10) || 0);
   const reqStartMs = Date.now();
 
@@ -3495,6 +3431,10 @@ app.get('/api/videos/:id/hls/:track/seg_:segIdx.ts', async (req, res) => {
 
   try {
     const diag = await probeMediaCodecs(fileId);
+    if (diag.errorStatus) return res.status(diag.errorStatus).json({ error: diag.error });
+    const selected = resolveAudioTrack(verifiedAudioTracks(diag.audioTracks), req.params.track);
+    if (!selected) return res.status(422).json({ error: 'Faixa não verificada.' });
+    const trackIdx = selected.trackIndex;
     const segPath = await ensureHlsSegment(fileId, trackIdx, segIdx, diag);
 
     // Só pré-aquece o próximo segmento se não houver outros segmentos HLS em geração concorrente
@@ -3513,7 +3453,7 @@ app.get('/api/videos/:id/hls/:track/seg_:segIdx.ts', async (req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=86400');
     fs.createReadStream(segPath).pipe(res);
   } catch (err) {
-    console.warn(`[HLS Segment Error] fileId=${fileId} track=${trackIdx} seg=${segIdx}: ${err.message}`);
+    console.warn(`[HLS Segment Error] fileId=${fileId} track=${req.params.track} seg=${segIdx}: ${err.message}`);
     res.status(502).json({ error: 'Falha ao processar segmento de vídeo/áudio: ' + err.message });
   }
 });
@@ -3549,11 +3489,16 @@ app.get('/api/videos/:id/subtitles/:subIdx.vtt', async (req, res) => {
 
 app.post('/api/videos/:id/prepare-audio', async (req, res) => {
   const fileId = req.params.id;
-  const trackIdx = Math.max(0, parseInt((req.body && req.body.trackIndex) || 0, 10) || 0);
   if (!isValidDriveFileId(fileId)) {
     return res.status(400).json({ error: 'ID de arquivo inválido.' });
   }
 
+  if (!isFileAuthorizedInCatalog(fileId) && !process.env.ALLOW_UNLISTED_DRIVE_IDS) return res.status(403).end();
+  const diag = await probeMediaCodecs(fileId);
+  if (diag.errorStatus) return res.status(diag.errorStatus).json({ error: diag.error });
+  const selected = resolveAudioTrack(verifiedAudioTracks(diag.audioTracks), req.body?.trackIndex);
+  if (!selected) return res.status(422).json({ error: 'Faixa não verificada.' });
+  const trackIdx = selected.trackIndex;
   const existingPrepared = getPreparedMp4Path(fileId, trackIdx);
   if (existingPrepared) {
     return res.json({
@@ -3566,10 +3511,9 @@ app.post('/api/videos/:id/prepare-audio', async (req, res) => {
   }
 
   const hasFfmpeg = await checkFfmpegAvailable();
-  const diag = await probeMediaCodecs(fileId);
   if (!hasFfmpeg) {
-    return res.status(200).json({
-      success: true,
+    return res.status(503).json({
+      success: false,
       status: 'unavailable_ffmpeg',
       ffmpegAvailable: false,
       diagnostics: diag
