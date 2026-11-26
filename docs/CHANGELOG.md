@@ -114,3 +114,8 @@ O smoke pós-merge confirmou que a Vercel dava precedência ao arquivo estático
   - `loadDriveStreamingCatalog` agora consulta `GET /api/catalog/home` em paralelo com `/api/drive/catalog` (sem sync automático) e renderiza exatamente os títulos recebidos em `rows[]`, omitindo fileiras vazias.
   - Fallback local quando `/api/catalog/home` não existir: `Adicionados recentemente` (últimos 20 por `addedAt`), `Novidades` (ano ≥ ano atual − 1), uma fileira por gênero a partir de `genres[]` (com fallback para `category` limpa; filme aparece em todas as fileiras de seus gêneros; fileiras vazias omitidas) e `Todos os filmes` ao final.
   - Atualização ao vivo (`applySingleMovieLiveUpdate`) invalida cache de fileiras e reposiciona o card automaticamente quando `genres`, `primaryGenre`, `category` ou `year` mudam.
+
+## 2026-11-26 — Bloco 10 (PR 3): Barra de Categorias com Chips, Contagem, Teclado e Integração com Busca
+- **O que mudou**:
+  - Barra `#catalogCategoryBar` no topo da área de filmes agora é gerada dinamicamente com `Todos`, `Novidades` (quando houver) e os gêneros presentes no catálogo com contagem por chip.
+  - Suporte a rolagem horizontal suave, navegação por teclado (`ArrowLeft`, `ArrowRight`, `Home`, `End`, `Enter`, `Space` com `role="tablist"`/`role="tab"`/`aria-selected`), filtro em grade (`.catalog-filtered-section`) e integração direta com `globalSearchInput` sem disparar recarregamento nem sync.
