@@ -8,6 +8,8 @@ const zlib = require('zlib');
 const { spawn, execFile } = require('child_process');
 const { Readable } = require('stream');
 const { Server } = require('socket.io');
+const { canonicalGenreRecord, catalogGenrePayload, catalogRows, editMovieGenres, enrichMovieGenres, nextGenreMovie, planGenreMutation } = require('./src/shared/genre-catalog.mjs');
+const { genreView, normalizeGenres } = require('./src/shared/genre-engine.mjs');
 const { CatalogError, catalogOnlyDrive, catalogRevision, normalizeTombstones, hiddenDriveIds,
   listTombstones, addDriveMovie, removeDriveMovie, restoreDriveMovie } = require('./src/shared/catalog-tombstones.mjs');
 const {
@@ -110,7 +112,7 @@ app.use((req, res, next) => {
 
 app.get('/drive_catalog.json', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ folders: driveCatalog.folders, movies: driveCatalog.movies });
+  res.json({ folders: driveCatalog.folders, movies: driveCatalog.movies.map(genreView) });
 });
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -482,6 +484,7 @@ function atomicCatalogWrite(file, json) {
 
 function saveDriveCatalog(catalog) {
   const next = normalizeTombstones(catalog);
+  next.movies = next.movies.map(canonicalGenreRecord);
   ensureOfficialFolderInCatalog(next);
   next.catalogRevision = catalogRevision(catalog) + 1;
   const json = JSON.stringify(next, null, 2);
@@ -496,12 +499,32 @@ function saveDriveCatalog(catalog) {
     try {
       // A cópia pública precisa da lápide, mas o snapshot fica no armazenamento administrativo.
       const { driveChangesPageToken: _token, ...publicCatalog } = next;
-      atomicCatalogWrite(PUBLIC_CATALOG_FILE, JSON.stringify({ ...publicCatalog, tombstones: listTombstones(next) }, null, 2));
+      atomicCatalogWrite(PUBLIC_CATALOG_FILE, JSON.stringify({ ...publicCatalog, movies: next.movies.map(genreView), tombstones: listTombstones(next) }, null, 2));
     } catch (_) {}
   }
 }
 
 let driveCatalog = loadDriveCatalog();
+
+let genreJobRunning = false;
+function scheduleGenreClassification() {
+  if (process.env.CINE_GENRES_ENRICHMENT === '0' || process.env.VERCEL || genreJobRunning) return;
+  const movie = nextGenreMovie(driveCatalog.movies);
+  if (!movie) return;
+  genreJobRunning = true;
+  enrichMovieGenres(movie, {
+    allowTmdb: process.env.CINE_GENRES_TMDB === '1', tmdbToken: process.env.TMDB_READ_ACCESS_TOKEN
+  }).then(fields => {
+    if (!driveCatalog.movies.includes(movie)) return;
+    const next = { ...driveCatalog, movies: driveCatalog.movies.map(current =>
+      current === movie ? { ...current, ...fields } : current) };
+    saveDriveCatalog(next);
+    driveCatalog = next;
+    io.emit('catalog_synced', { movies: next.movies.map(genreView) });
+  }).catch(() => console.warn('[GENRES] Falha ao persistir classificação.'))
+    .finally(() => { genreJobRunning = false; });
+}
+
 
 // Extrai o ID do arquivo do Google Drive a partir de qualquer formato de link
 function extractDriveFileId(input) {
@@ -634,8 +657,8 @@ async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = 
         runtimeMinutes: m.runtimeMinutes,
         genres: m.genres,
         originalLanguage: m.originalLanguage,
-        rating: m.rating || '8.5',
-        category: m.category || 'Lançamentos & Destaques',
+        rating: m.rating || null,
+        category: m.category || '',
         poster: m.poster,
         backdrop: m.backdrop,
         overview: m.overview || '',
@@ -652,8 +675,8 @@ async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = 
       return {
         title: title || (ident.parsedQuery && ident.parsedQuery.primaryTitle) || 'Filme',
         year: year || (ident.parsedQuery && ident.parsedQuery.year) || '',
-        rating: '8.0',
-        category: 'Filmes do Google Drive',
+        rating: null,
+        category: '',
         poster: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
         backdrop: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
         overview: `Filme disponível no catálogo POMPEIA (${title}).`,
@@ -703,8 +726,8 @@ async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = 
         return {
           title: best.trackName || title,
           year: best.releaseDate ? String(best.releaseDate).slice(0, 4) : year || '2024',
-          rating: '8.0',
-          category: best.primaryGenreName || 'Lançamentos & Destaques',
+          rating: null,
+          category: best.primaryGenreName || '',
           poster: hiResPoster,
           backdrop: hiResBackdrop,
           overview: best.longDescription || best.shortDescription || '',
@@ -721,8 +744,8 @@ async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = 
     return {
       title,
       year: year || '2024',
-      rating: '8.0',
-      category: 'Filmes do Google Drive',
+      rating: null,
+      category: '',
       poster: `/media_cache/${driveFileId}/poster_fallback.jpg`,
       backdrop: `/media_cache/${driveFileId}/poster_fallback.jpg`,
       overview: `Filme disponível no catálogo CINE POMPEIA (${title}).`,
@@ -739,7 +762,9 @@ async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = 
 // ==========================================
 
 function enrichMovieWithPlaybackInfo(movie) {
-  if (!movie || !movie.driveFileId) return movie;
+  if (!movie) return movie;
+  movie = genreView(movie);
+  if (!movie.driveFileId) return movie;
   const fileId = movie.driveFileId;
   const cachedDiag = codecProbeCache.get(fileId) || (mediaRegistry && mediaRegistry.files && mediaRegistry.files[fileId]);
   const posterFallbackUrl = `/media_cache/${fileId}/poster_fallback.jpg`;
@@ -811,6 +836,29 @@ function enrichMovieWithPlaybackInfo(movie) {
 }
 
 // Retorna o catálogo organizado em fileiras estilo Netflix/Prime Video
+app.get(['/api/catalog/home', '/api/catalog/genres'], (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+  res.json(catalogGenrePayload(req.path, driveCatalog.movies));
+});
+
+app.post(/^\/api\/admin\/genres\/(?:(classify)\/([^/]+)|(classify-all|migrate))$/, requireAdmin, (req, res) => {
+  const action = req.params[0] || req.params[2];
+  const plan = planGenreMutation(driveCatalog.movies, action, req.params[1]);
+  if (plan.status) return res.status(plan.status).json({ ok: false, code: plan.code });
+  if (action === 'migrate' && (plan.changed || plan.queued)) {
+    const backup = path.join(path.dirname(DRIVE_CATALOG_FILE), '.catalog-genres-backup-' + crypto.randomUUID() + '.json');
+    try { fs.writeFileSync(backup, JSON.stringify(driveCatalog), { flag: 'wx', mode: 0o600 }); }
+    catch { throw new CatalogError(503, 'backup_unavailable', 'Backup privado indisponível.'); }
+  }
+  if (plan.changed || plan.queued) {
+    const next = { ...driveCatalog, movies: plan.movies };
+    saveDriveCatalog(next);
+    driveCatalog = next;
+  }
+  if (action !== 'migrate') scheduleGenreClassification();
+  return res.json({ ok: true, changed: plan.changed, queued: plan.queued });
+});
+
 app.get('/api/drive/catalog', (req, res) => {
   res.setHeader('Cache-Control', 'no-cache, must-revalidate');
   const { query = '', category = 'all', includeUnavailable = 'false' } = req.query;
@@ -823,7 +871,7 @@ app.get('/api/drive/catalog', (req, res) => {
     .map(enrichMovieWithPlaybackInfo);
 
   if (category && category !== 'all') {
-    movies = movies.filter((m) => (m.category || '').toLowerCase() === String(category).toLowerCase());
+    movies = movies.filter((m) => normalizeGenres(category).some(genre => m.genres.includes(genre)));
   }
 
   if (q) {
@@ -841,35 +889,7 @@ app.get('/api/drive/catalog', (req, res) => {
     movies[0] ||
     null;
 
-  // Agrupa os filmes do Google Drive em trilhos (carrosséis) estilo Streaming
-  const rows = [];
-
-  if (movies.length > 0) {
-    rows.push({
-      id: 'recent_drive',
-      title: '☁️ Adicionados Recentemente no Seu Google Drive',
-      style: 'standard',
-      items: movies.slice(0, 10)
-    });
-  }
-
-  const categoriesMap = new Map();
-  for (const movie of movies) {
-    const cat = movie.category || 'Filmes no Google Drive';
-    if (!categoriesMap.has(cat)) {
-      categoriesMap.set(cat, []);
-    }
-    categoriesMap.get(cat).push(movie);
-  }
-
-  for (const [catName, items] of categoriesMap.entries()) {
-    rows.push({
-      id: `cat_${catName}`,
-      title: `🎬 ${catName}`,
-      style: 'standard',
-      items
-    });
-  }
+  const rows = catalogRows(movies);
 
   res.json({
     totalMovies: movies.length,
@@ -904,9 +924,9 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       id,
       title,
       rawUrl,
-      category = 'Lançamentos & Destaques',
+      category = '',
       year = '',
-      rating = '8.5',
+      rating = '',
       poster = '',
       backdrop = '',
       overview = '',
@@ -924,8 +944,8 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
 
     let finalTitle = String(title).trim();
     let finalYear = String(year || '').trim();
-    let finalRating = String(rating || '8.5').trim();
-    let finalCategory = String(category || 'Lançamentos & Destaques').trim();
+    let finalRating = String(rating || '').trim() || null;
+    let finalCategory = String(category || '').trim();
     let finalPoster = String(poster || '').trim();
     let finalBackdrop = String(backdrop || '').trim();
     let finalOverview = String(overview || '').trim();
@@ -944,7 +964,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
         if (!finalOverview && autoMeta.overview) finalOverview = autoMeta.overview;
         if (!finalYear && autoMeta.year) finalYear = autoMeta.year;
         if (autoMeta.rating) finalRating = autoMeta.rating;
-        if (finalCategory === 'Auto' && autoMeta.category) finalCategory = autoMeta.category;
+        if (!normalizeGenres(finalCategory).length && autoMeta.category) finalCategory = autoMeta.category;
         if (autoMeta.identifiedTitle && !poster) finalTitle = autoMeta.identifiedTitle;
       }
     }
@@ -958,16 +978,13 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
     if (!finalBackdrop) {
       finalBackdrop = finalPoster;
     }
-    if (!finalOverview) {
-      finalOverview = 'Filme armazenado no seu Google Drive pessoal pronto para reprodução sincronizada.';
-    }
 
     const movieObj = {
       id: id || (driveFileId ? `drive_${driveFileId}` : `drive_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
       title: finalTitle,
       originalTitle: (autoMeta && autoMeta.originalTitle) || '',
       identifiedTitle: (autoMeta && autoMeta.identifiedTitle) || '',
-      year: finalYear || new Date().getFullYear().toString(),
+      year: finalYear,
       releaseDate: (autoMeta && autoMeta.releaseDate) || '',
       runtimeMinutes: (autoMeta && autoMeta.runtimeMinutes) || null,
       genres: Array.isArray(autoMeta && autoMeta.genres) ? autoMeta.genres : [],
@@ -975,7 +992,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       tmdbId: (autoMeta && autoMeta.tmdbId) || null,
       mediaType: (autoMeta && autoMeta.mediaType) || 'movie',
       rating: finalRating,
-      category: finalCategory === 'Auto' ? 'Lançamentos & Destaques' : finalCategory,
+      category: finalCategory,
       featured: Boolean(featured),
       driveFileId,
       rawUrl: String(rawUrl).trim(),
@@ -998,11 +1015,12 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       addedAt: Date.now()
     };
 
-    const added = addDriveMovie(driveCatalog, movieObj);
+    const added = addDriveMovie(driveCatalog, canonicalGenreRecord(movieObj));
     saveDriveCatalog(added.catalog);
     driveCatalog = added.catalog;
-    io.emit('catalog_synced', { movies: driveCatalog.movies });
-    res.json({ success: true, movie: added.movie });
+    io.emit('catalog_synced', { movies: driveCatalog.movies.map(genreView) });
+    scheduleGenreClassification();
+    res.json({ success: true, movie: genreView(added.movie) });
   } catch (err) {
     res.status(err instanceof CatalogError ? err.status : 500).json({ error: err.message, code: err.code });
   }
@@ -1016,7 +1034,9 @@ app.put('/api/drive/movies/:id', requireAdmin, (req, res) => {
     return res.status(404).json({ error: 'Filme não encontrado no catálogo.' });
   }
   const existing = driveCatalog.movies[idx];
-  const { title, year, rating, category, poster, backdrop, overview, featured, manualOverride, posterLocked } = req.body || {};
+  const { title, year, rating, poster, backdrop, overview, featured, manualOverride, posterLocked } = req.body || {};
+  const genreEdit = editMovieGenres(existing, req.body || {});
+  if (!genreEdit) return res.status(400).json({ code: 'invalid_genres' });
   const posterEdited = poster !== undefined && String(poster).trim() !== String(existing.poster || '').trim();
 
   driveCatalog.movies[idx] = {
@@ -1024,7 +1044,7 @@ app.put('/api/drive/movies/:id', requireAdmin, (req, res) => {
     title: title !== undefined ? String(title).trim() : existing.title,
     year: year !== undefined ? String(year).trim() : existing.year,
     rating: rating !== undefined ? String(rating).trim() : existing.rating,
-    category: category !== undefined ? String(category).trim() : existing.category,
+    ...genreEdit,
     poster: poster !== undefined ? String(poster).trim() : existing.poster,
     backdrop: backdrop !== undefined ? String(backdrop).trim() : existing.backdrop,
     overview: overview !== undefined ? String(overview).trim() : existing.overview,
@@ -1038,7 +1058,7 @@ app.put('/api/drive/movies/:id', requireAdmin, (req, res) => {
   };
 
   saveDriveCatalog(driveCatalog);
-  io.emit('catalog_synced', { movies: driveCatalog.movies });
+  io.emit('catalog_synced', { movies: driveCatalog.movies.map(genreView) });
   res.json({ success: true, movie: driveCatalog.movies[idx] });
 });
 
@@ -1054,7 +1074,7 @@ app.post('/api/drive/movies/:id/restore', requireAdmin, (req, res, next) => {
     if (result.changed) {
       saveDriveCatalog(result.catalog);
       driveCatalog = result.catalog;
-      io.emit('catalog_synced', { movies: driveCatalog.movies });
+      io.emit('catalog_synced', { movies: driveCatalog.movies.map(genreView) });
     }
     res.json({ success: true, movie: result.movie, drive: catalogOnlyDrive() });
   } catch (error) {
@@ -1071,7 +1091,7 @@ app.delete('/api/drive/movies/:id', requireAdmin, (req, res, next) => {
       driveCatalog = result.catalog;
       driveMetaCache.delete(result.tombstone.driveFileId);
       codecProbeCache.delete(result.tombstone.driveFileId);
-      io.emit('catalog_synced', { movies: driveCatalog.movies, removedIds: [result.tombstone.id] });
+      io.emit('catalog_synced', { movies: driveCatalog.movies.map(genreView), removedIds: [result.tombstone.id] });
     }
     res.json({ success: true, removedId: result.tombstone.id, drive: result.tombstone.drive });
   } catch (error) {
@@ -1337,11 +1357,11 @@ async function syncDriveFolderById(folderId, options = {}) {
         originalLanguage: (meta && meta.originalLanguage) || '',
         tmdbId: (meta && meta.tmdbId) || null,
         mediaType: (meta && meta.mediaType) || 'movie',
-        rating: (meta && meta.rating) || '8.0',
+        rating: (meta && meta.rating) || null,
         category:
           defaultCategory !== 'Auto'
             ? defaultCategory
-            : (meta && meta.category) || 'Filmes do Google Drive',
+            : (meta && meta.category) || '',
         featured: idx === 0 && driveCatalog.movies.length === 0,
         driveFileId: file.fileId,
         folderId,
@@ -1415,6 +1435,7 @@ async function syncDriveFolderById(folderId, options = {}) {
 
   if (addedCount > 0 || removedMoviesList.length > 0 || updatedCount > 0 || trigger === 'manual') {
     saveDriveCatalog(driveCatalog);
+    scheduleGenreClassification();
   }
 
   if (addedCount > 0 || removedMoviesList.length > 0 || updatedCount > 0 || trigger === 'manual') {
@@ -4194,7 +4215,7 @@ function getInitialMovieForRoom() {
     id: first.id,
     title: first.title,
     year: first.year || 'HD',
-    category: first.category || 'Google Drive',
+    category: first.category || '',
     poster: first.poster,
     backdrop: first.backdrop || first.poster,
     overview: first.overview,
@@ -4898,6 +4919,7 @@ app.get(['/filmes', '/filmes/*', '/assistir-junto', '/assistir-junto/:roomId'], 
 
 if (!process.env.VERCEL) {
   server.listen(PORT, () => {
+    setInterval(scheduleGenreClassification, 60_000).unref();
     console.log(`\n🍿 CINE-POMPEIA (Google Drive Edition) rodando em http://localhost:${PORT}`);
     logStructured('DRIVE_SYNC', 'scheduler_initialized', {
       officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
