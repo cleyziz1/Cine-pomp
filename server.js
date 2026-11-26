@@ -4464,7 +4464,7 @@ function serializeRoom(room) {
     lightsOff: room.lightsOff,
     seats: room.seats.map(seat => seat && ({
       socketId: seat.socketId, name: seat.name, avatar: seat.avatar, seatIndex: seat.seatIndex,
-      joinedAt: seat.joinedAt, disconnected: Boolean(seat.disconnected)
+      joinedAt: seat.joinedAt, connected: !seat.disconnected
     })),
     participantCount: room.participants.size,
     maxSeats: MAX_SEATS,
