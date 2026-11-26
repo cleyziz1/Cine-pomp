@@ -30,7 +30,8 @@ export function editMovieGenres(movie, body) {
 }
 
 export function newMovieGenres(body) {
-  if (body?.genres === undefined && body?.genresLocked === undefined) return {};
+  if (body?.genresLocked !== undefined && typeof body.genresLocked !== 'boolean') return null;
+  if (!body?.genresLocked && (body?.genres === undefined || Array.isArray(body.genres) && !body.genres.length)) return {};
   return editMovieGenres({}, body);
 }
 
@@ -71,7 +72,7 @@ export function planGenreMutation(movies, action, id, now = Date.now()) {
 }
 
 export function nextGenreMovie(movies, now = Date.now()) {
-  return publicMovies(movies).filter(movie => !movie.genresLocked && genreFields(movie).genresStatus !== 'ok' &&
+  return publicMovies(movies).filter(movie => !movie.genresLocked && !movie.tmdbRatingCheckedAt && genreFields(movie).genresStatus !== 'ok' &&
     (movie.enrichment?.genres?.nextAt ?? 0) <= now &&
     !['cover', 'trailer'].some(stage => ['queued', 'running'].includes(movie.enrichment?.[stage]?.status)))
     .sort((a, b) => Number(b.addedAt || 0) - Number(a.addedAt || 0))[0];

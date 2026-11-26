@@ -27,7 +27,7 @@ async function assertGenresBeforeDelete(call, admin) {
   assert.equal((await admin(assign, 'PUT', { genres: ['Auto'] })).status, 400);
   assert.equal((await admin(assign, 'PUT', { genres: ['Ação', 'Aventura'] })).status, 200);
   const { rows } = await (await call('/api/catalog/home')).json();
-  assert.deepEqual(rows.map(row => row.kind), ['recent', 'genre', 'genre', 'all']);
+  assert.deepEqual(rows.map(row => row.kind), ['genre', 'genre', 'all']);
   assert.ok(rows.every(row => row.movieIds.includes(video.id)));
   const compact = await (await call('/api/drive/catalog?layout=ids')).json();
   assert.deepEqual(compact.homeRows, rows);

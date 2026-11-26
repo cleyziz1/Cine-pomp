@@ -1,3 +1,4 @@
+import { applyCatalogTmdbBackfill, lookupCatalogTmdb, tmdbVote, verifyCatalogSelection } from './shared/catalog-tmdb.mjs';
 import { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } from './shared/catalog-artwork.mjs';
 import { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
   queueTrailer, runTrailerJobs, trailerHealth } from './shared/trailer-catalog.mjs';
@@ -559,7 +560,7 @@ async function getCatalog(env, requestUrl, options = {}) {
         const existing = mergedMap.get(key);
         if (!existing) {
           mergedMap.set(key, sm);
-        } else if (!existing.manualOverride && !existing.posterLocked && !existing.tmdbId && sm.tmdbId) {
+        } else if (!existing.manualOverride && !existing.posterLocked && !existing.tmdbId && sm.tmdbId && !sm.tmdbRatingCheckedAt) {
           mergedMap.set(key, { ...existing, ...sm, id: existing.id });
         }
       }
@@ -574,7 +575,7 @@ async function getCatalog(env, requestUrl, options = {}) {
       adminDriveActions: persisted.adminDriveActions || [],
       lastReconciledAt: persisted.lastReconciledAt || (staticCatalog && staticCatalog.lastReconciledAt) || null,
       lastMetadataSyncAt: persisted.lastMetadataSyncAt || (staticCatalog && staticCatalog.lastMetadataSyncAt) || null,
-      movies: Array.from(mergedMap.values())
+      movies: Array.from(mergedMap.values(), applyCatalogTmdbBackfill)
     });
     runtimeCatalogLoadedAt = Date.now();
     return runtimeCatalog;
@@ -582,6 +583,7 @@ async function getCatalog(env, requestUrl, options = {}) {
 
   if (staticCatalog) {
     runtimeCatalog = normalizeTombstones(staticCatalog);
+    runtimeCatalog.movies = runtimeCatalog.movies.map(applyCatalogTmdbBackfill);
     runtimeCatalogLoadedAt = Date.now();
     return runtimeCatalog;
   }
@@ -597,61 +599,31 @@ async function getCatalog(env, requestUrl, options = {}) {
 // parseMovieFilename e computeTitleSimilarity importados de ./shared/media-utils.mjs
 
 async function fetchMetadataByTitleWorker(title, year, driveFileId, env, fileName = '') {
-  if (driveFileId && CURATED_PT_BR_METADATA[driveFileId]) {
-    return CURATED_PT_BR_METADATA[driveFileId];
-  }
   if (!title && !fileName) return null;
 
   // 1. Motor Inteligente TMDB (pt-BR prioritário, pontuação multi-critério, nunca associa capa errada)
   const tmdbKey = getTmdbAuthEnv(env);
   if (resolveTmdbAuth(tmdbKey).hasAuth) {
-    const tempMovie = { title: title || '', year: year || '', fileName: fileName || '', driveFileId };
-    const ident = await identifyMovieWithTmdb(tempMovie, { tmdbKey });
-    if (ident.status === IDENTIFICATION_STATUS.AUTO_MATCHED && ident.match) {
-      const m = ident.match;
-      return {
-        tmdbId: m.tmdbId,
-        mediaType: m.mediaType,
-        title: m.title,
-        identifiedTitle: m.title,
-        originalTitle: m.originalTitle,
-        year: m.year,
-        releaseDate: m.releaseDate,
-        runtimeMinutes: m.runtimeMinutes,
-        genres: m.genres,
-        originalLanguage: m.originalLanguage,
-        rating: m.rating || null,
-        category: m.category || '',
-        poster: m.poster,
-        backdrop: m.backdrop,
-        overview: m.overview || '',
-        metadataSource: 'tmdb_api',
-        posterSource: m.posterLang === 'pt-BR' ? 'tmdb_pt_br' : `tmdb_${m.posterLang || 'api'}`,
-        matchScore: m.confidence,
-        matchConfidence: m.confidence,
-        identificationStatus: IDENTIFICATION_STATUS.AUTO_MATCHED,
-        needsReview: false,
-        matchCandidates: ident.candidates || []
-      };
-    }
-    if (ident.status === IDENTIFICATION_STATUS.AMBIGUOUS || ident.status === IDENTIFICATION_STATUS.PENDING) {
-      return {
-        title: title || ident.parsedQuery?.primaryTitle || 'Filme',
-        year: year || ident.parsedQuery?.year || '',
-        rating: null,
-        category: '',
-        poster: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
-        backdrop: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
-        overview: `Filme disponível no catálogo POMPEIA (${title}).`,
-        metadataSource: 'pending_review',
-        posterSource: driveFileId ? 'ffmpeg_frame_fallback' : 'pending_placeholder',
-        matchScore: ident.confidence || 0,
-        matchConfidence: ident.confidence || 0,
-        identificationStatus: ident.status,
-        needsReview: true,
-        matchCandidates: ident.candidates || []
-      };
-    }
+    const result = await lookupCatalogTmdb({ title, year, fileName }, tmdbKey).catch(() => null);
+    if (result?.tmdbId) return {
+      ...result,
+      tmdbRatingCheckedAt: new Date().toISOString(),
+      genresSource: 'tmdb',
+      category: result.genres[0] || '',
+      metadataSource: 'tmdb_api',
+      posterSource: result.poster ? 'tmdb_pt_br' : 'pending_placeholder',
+      identificationStatus: IDENTIFICATION_STATUS.AUTO_MATCHED,
+      needsReview: false
+    };
+    if (result) return {
+      title, year, rating: null, genres: [],
+      tmdbRatingCheckedAt: new Date().toISOString(),
+      poster: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
+      metadataSource: 'pending_review',
+      identificationStatus: IDENTIFICATION_STATUS.PENDING,
+      needsReview: true
+    };
+
   }
 
   // 2. Consulta Apple iTunes Movies API Brasil (PT-BR, sem necessidade de chave de API!)
@@ -685,7 +657,7 @@ async function fetchMetadataByTitleWorker(title, year, driveFileId, env, fileNam
         const hiResBackdrop = best.artworkUrl100.replace(/100x100bb/i, '1200x675bb');
         return {
           title: best.trackName || title,
-          year: best.releaseDate ? String(best.releaseDate).slice(0, 4) : year || '2024',
+          year: best.releaseDate ? String(best.releaseDate).slice(0, 4) : year || '',
           rating: null,
           category: best.primaryGenreName || '',
           poster: hiResPoster,
@@ -703,7 +675,7 @@ async function fetchMetadataByTitleWorker(title, year, driveFileId, env, fileNam
   if (driveFileId) {
     return {
       title,
-      year: year || '2024',
+      year: year || '',
       rating: null,
       category: '',
       poster: `/media_cache/${driveFileId}/poster_fallback.jpg`,
@@ -1232,8 +1204,8 @@ function enrichMovieForWorkerCatalog(movie, reg) {
   const enriched = {
     ...movie,
     title: !movie.customEdited && curated ? curated.title : movie.title,
-    year: !movie.customEdited && curated ? curated.year : movie.year,
-    rating: !movie.customEdited && curated ? curated.rating : movie.rating ?? null,
+    year: !movie.tmdbRatingCheckedAt && !movie.customEdited && curated ? curated.year : movie.year,
+    rating: movie.rating ?? null,
     poster:
       !movie.customEdited && curated
         ? curated.poster
@@ -1244,7 +1216,7 @@ function enrichMovieForWorkerCatalog(movie, reg) {
       !movie.customEdited && curated
         ? curated.backdrop
         : movie.backdrop || movie.poster || `/media_cache/${fileId}/poster_fallback.jpg`,
-    overview: !movie.customEdited && curated ? curated.overview : movie.overview,
+    overview: !movie.tmdbRatingCheckedAt && !movie.customEdited && curated ? curated.overview : movie.overview,
     posterFallbackUrl: `/media_cache/${fileId}/poster_fallback.jpg`
   };
 
@@ -1545,10 +1517,12 @@ async function reconcileDriveFolderWorker(env, requestUrl, options = {}) {
             title: (autoMeta && autoMeta.title) || parsed.title,
             originalTitle: (autoMeta && autoMeta.originalTitle) || '',
             identifiedTitle: (autoMeta && autoMeta.identifiedTitle) || (autoMeta && autoMeta.title) || '',
-            year: (autoMeta && autoMeta.year) || parsed.year || '2024',
+            year: (autoMeta && autoMeta.year) || parsed.year || '',
             releaseDate: (autoMeta && autoMeta.releaseDate) || '',
             runtimeMinutes: (autoMeta && autoMeta.runtimeMinutes) || null,
-            genres: Array.isArray(autoMeta && autoMeta.genres) ? autoMeta.genres : [],
+            genres: autoMeta?.genres || [],
+            genresSource: autoMeta?.genresSource,
+            tmdbRatingCheckedAt: autoMeta?.tmdbRatingCheckedAt,
             originalLanguage: (autoMeta && autoMeta.originalLanguage) || '',
             tmdbId: (autoMeta && autoMeta.tmdbId) || null,
             mediaType: (autoMeta && autoMeta.mediaType) || 'movie',
@@ -1659,10 +1633,12 @@ async function reconcileDriveFolderWorker(env, requestUrl, options = {}) {
             title: (autoMeta && autoMeta.title) || parsed.title,
             originalTitle: (autoMeta && autoMeta.originalTitle) || '',
             identifiedTitle: (autoMeta && autoMeta.identifiedTitle) || (autoMeta && autoMeta.title) || '',
-            year: (autoMeta && autoMeta.year) || parsed.year || '2024',
+            year: (autoMeta && autoMeta.year) || parsed.year || '',
             releaseDate: (autoMeta && autoMeta.releaseDate) || '',
             runtimeMinutes: (autoMeta && autoMeta.runtimeMinutes) || null,
-            genres: Array.isArray(autoMeta && autoMeta.genres) ? autoMeta.genres : [],
+            genres: autoMeta?.genres || [],
+            genresSource: autoMeta?.genresSource,
+            tmdbRatingCheckedAt: autoMeta?.tmdbRatingCheckedAt,
             originalLanguage: (autoMeta && autoMeta.originalLanguage) || '',
             tmdbId: (autoMeta && autoMeta.tmdbId) || null,
             mediaType: (autoMeta && autoMeta.mediaType) || 'movie',
@@ -1831,6 +1807,11 @@ export default {
     const cronExpr = (event && event.cron) || '*/15 * * * *';
     const baseUrl = 'https://cine-pomp.cz-santosf.workers.dev/api/drive/catalog';
     const task = (async () => {
+      const persisted = await loadPersistedCatalogFromDO(env);
+      if (persisted?.movies?.some(movie => applyCatalogTmdbBackfill(movie) !== movie)) {
+        const movies = persisted.movies.map(applyCatalogTmdbBackfill);
+        await persistCatalogToDO(env, { ...persisted, movies }).catch(() => {});
+      }
       await workerDriveOperations(env, baseUrl).drain().catch(() => {});
       await reconcileDriveFolderWorker(env, baseUrl, {
         trigger: `cron:${cronExpr}`
@@ -2257,7 +2238,7 @@ export default {
       }
 
       const compactRows = url.searchParams.get('layout') === 'ids';
-      const etagSeed = `genres-v3:${compactRows}:${catalogRevision(cat)}:${visibleMovies.length}:${cat.lastReconciledAt || 'seed'}:${visibleMovies
+      const etagSeed = `genres-v4:${compactRows}:${catalogRevision(cat)}:${visibleMovies.length}:${cat.lastReconciledAt || 'seed'}:${visibleMovies
         .slice(0, 8)
         .map((m) => m.driveFileId || m.id)
         .join(',')}`;
@@ -2538,23 +2519,24 @@ export default {
       if (!isValidDriveFileId(driveFileId)) return jsonResponse({ error: 'Informe um link válido do Google Drive.' }, 400);
       const parsed = parseMovieFilename(title);
       const manualPoster = String((body && body.poster) || '').trim();
-      const autoMeta = manualPoster
-        ? null
-        : await fetchMetadataByTitleWorker(parsed.title, body.year || parsed.year, driveFileId, env, title);
+      const autoMeta = !manualPoster || resolveTmdbAuth(getTmdbAuthEnv(env)).hasAuth
+        ? await fetchMetadataByTitleWorker(parsed.title, body.year || parsed.year, driveFileId, env, title) : null;
 
       const movieObj = {
         id: (body && body.id) || (driveFileId ? `drive_${driveFileId}` : `drive_${Date.now()}`),
         title: (autoMeta && autoMeta.title) || (body && body.title) || parsed.title,
         originalTitle: (autoMeta && autoMeta.originalTitle) || '',
         identifiedTitle: (autoMeta && autoMeta.identifiedTitle) || '',
-        year: String((body && body.year) || (autoMeta && autoMeta.year) || parsed.year || ''),
+        year: String(autoMeta?.year || body.year || parsed.year || ''),
         releaseDate: (autoMeta && autoMeta.releaseDate) || '',
         runtimeMinutes: (autoMeta && autoMeta.runtimeMinutes) || null,
-        genres: Array.isArray(autoMeta && autoMeta.genres) ? autoMeta.genres : [],
+        genres: autoMeta?.genres || [],
+        genresSource: autoMeta?.genresSource,
+        tmdbRatingCheckedAt: autoMeta?.tmdbRatingCheckedAt,
         originalLanguage: (autoMeta && autoMeta.originalLanguage) || '',
         tmdbId: (autoMeta && autoMeta.tmdbId) || null,
         mediaType: (autoMeta && autoMeta.mediaType) || 'movie',
-        rating: (body && body.rating) || (autoMeta && autoMeta.rating) || null,
+        rating: autoMeta?.rating ?? null,
         category: String((body && body.category && body.category !== 'Auto' ? body.category : '') || (autoMeta && autoMeta.category) || ''),
         featured: Boolean(body && body.featured),
         driveFileId,
@@ -2637,7 +2619,7 @@ export default {
       const currentIndex = current.movies.findIndex(movie => movie.id === targetId && movie.driveFileId === existing.driveFileId);
       if (currentIndex === -1) return jsonResponse({ error: 'Filme não encontrado.' }, 404);
       const prev = current.movies[currentIndex];
-      const fieldsAllowed = ['title', 'year', 'rating', 'category', 'poster', 'backdrop', 'overview', 'featured', 'manualOverride', 'posterLocked', 'tmdbId'];
+      const fieldsAllowed = ['title', 'year', 'category', 'poster', 'backdrop', 'overview', 'featured', 'manualOverride', 'posterLocked', 'tmdbId'];
       const updates = Object.fromEntries(fieldsAllowed.filter(key => Object.hasOwn(fields, key)).map(key => [key, fields[key]]));
       const manualPosterEdited = updates.poster !== undefined && updates.poster !== prev.poster;
       current.movies[currentIndex] = {
@@ -2773,7 +2755,7 @@ export default {
           runtimeMinutes: Number(det.runtime || 0) || null,
           genres: Array.isArray(det.genres) ? det.genres.map((g) => g.name).filter(Boolean) : [],
           originalLanguage: det.original_language || '',
-          rating: det.vote_average ? Number(det.vote_average).toFixed(1) : '',
+          rating: tmdbVote(det),
           poster: imgs.poster,
           backdrop: imgs.backdrop,
           overview: det.overview || '',
@@ -2801,7 +2783,12 @@ export default {
           identificationStatus: cat.movies[idx].tmdbId ? IDENTIFICATION_STATUS.AUTO_MATCHED : IDENTIFICATION_STATUS.PENDING
         };
       } else {
-        cat.movies[idx] = queueTrailer(applyManualSelectionToMovie(cat.movies[idx], body || {}));
+        try {
+          const selection = await verifyCatalogSelection(body, getTmdbAuthEnv(env));
+          cat.movies[idx] = queueTrailer(applyManualSelectionToMovie(cat.movies[idx], selection));
+        } catch {
+          return jsonResponse({ error: 'Falha ao confirmar a seleção no TMDB.' }, 502);
+        }
       }
       cat.lastMetadataSyncAt = new Date().toISOString();
       await persistCatalogToDO(env, cat);

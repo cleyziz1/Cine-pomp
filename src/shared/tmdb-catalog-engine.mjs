@@ -4,6 +4,13 @@
 // ============================================================================
 
 import { computeTitleSimilarity, parseMovieFilename } from './media-utils.mjs';
+import { genreFields, tmdbGenreNames } from './genre-engine.mjs';
+
+export function tmdbVote(details) {
+  const value = details?.vote_average;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 10 &&
+    (details.vote_count == null || details.vote_count > 0) ? value.toFixed(1) : null;
+}
 
 export const TMDB_API_BASE = 'https://api.themoviedb.org/3';
 export const TMDB_IMAGE_BASE_W500 = 'https://image.tmdb.org/t/p/w500';
@@ -424,7 +431,7 @@ function formatCandidateSummary(details, scoreInfo) {
   const originalTitle = details.original_title || details.original_name || title;
   const releaseDate = details.release_date || details.first_air_date || '';
   const year = releaseDate ? releaseDate.slice(0, 4) : '';
-  const genres = Array.isArray(details.genres) ? details.genres.map((g) => g.name).filter(Boolean) : [];
+  const genres = tmdbGenreNames(details.genres?.length ? details.genres : details.genre_ids);
   return {
     tmdbId: Number(details.id),
     mediaType: details.media_type || 'movie',
@@ -435,7 +442,7 @@ function formatCandidateSummary(details, scoreInfo) {
     runtimeMinutes: Number(details.runtime || 0) || null,
     genres,
     originalLanguage: details.original_language || '',
-    rating: details.vote_average ? Number(details.vote_average).toFixed(1) : '',
+    rating: tmdbVote(details),
     category: mapGenresToCategory(details.genres, details.media_type),
     poster: images.poster,
     backdrop: images.backdrop,
@@ -666,11 +673,11 @@ export function applyIdentificationResultToMovie(movie, result) {
     next.year = m.year || next.year;
     next.releaseDate = m.releaseDate || next.releaseDate || '';
     if (m.runtimeMinutes) next.runtimeMinutes = m.runtimeMinutes;
-    if (!movie.genresLocked && !movie.genresSource && Array.isArray(m.genres) && m.genres.length > 0) next.genres = m.genres;
+    if (!movie.genresLocked && m.source !== 'itunes_br') Object.assign(next, genreFields({ genres: m.genres, genresSource: 'tmdb' }));
     if (m.originalLanguage) next.originalLanguage = m.originalLanguage;
-    if (m.rating) next.rating = m.rating;
-    if (!movie.genresLocked && !movie.genresSource && (!next.category || next.category === 'Filmes do Google Drive' || next.category === 'Auto')) {
-      next.category = m.category || '';
+    if (m.source !== 'itunes_br') {
+      next.rating = m.rating ?? null;
+      next.tmdbRatingCheckedAt = nowIso;
     }
     if (m.poster) next.poster = m.poster;
     if (m.backdrop) next.backdrop = m.backdrop;
@@ -735,10 +742,13 @@ export function applyManualSelectionToMovie(movie, selection) {
   if (selection.year) next.year = String(selection.year);
   if (selection.releaseDate) next.releaseDate = selection.releaseDate;
   if (selection.runtimeMinutes) next.runtimeMinutes = Number(selection.runtimeMinutes);
-  if (Array.isArray(selection.genres)) next.genres = selection.genres;
+  if (!movie.genresLocked && Array.isArray(selection.genres)) Object.assign(next, genreFields({ genres: selection.genres, genresSource: 'tmdb' }));
   if (selection.originalLanguage) next.originalLanguage = selection.originalLanguage;
-  if (selection.rating) next.rating = String(selection.rating);
-  if (selection.category) next.category = selection.category;
+  if (selection.tmdbRatingCheckedAt) {
+    next.rating = selection.rating ?? null;
+    next.tmdbRatingCheckedAt = selection.tmdbRatingCheckedAt;
+  }
+  if (selection.category && !Array.isArray(selection.genres) && !movie.genresLocked) next.category = selection.category;
   if (selection.poster) next.poster = selection.poster;
   if (selection.backdrop) next.backdrop = selection.backdrop;
   else if (selection.poster && !next.backdrop) next.backdrop = selection.poster;
