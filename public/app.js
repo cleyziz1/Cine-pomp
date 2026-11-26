@@ -2242,17 +2242,20 @@
   }
 
   function renderCatalogFromMoviesList(moviesList, category = 'all', query = '') {
+    currentCategory = category || 'all';
+    renderCategoryFilterBar(moviesList, currentCategory);
+
     let filtered = [...moviesList].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
 
-    if (category && category !== 'all') {
-      filtered = filtered.filter((m) => (m.category || '').toLowerCase() === String(category).toLowerCase());
+    if (currentCategory && currentCategory !== 'all') {
+      filtered = filtered.filter((m) => matchesCatalogCategory(m, currentCategory));
     }
     if (query) {
       const q = query.toLowerCase();
       filtered = filtered.filter(
         (m) =>
           (m.title || '').toLowerCase().includes(q) ||
-          (m.category || '').toLowerCase().includes(q) ||
+          getMovieGenresList(m).some((g) => g.toLowerCase().includes(q)) ||
           (m.year || '').includes(q)
       );
     }
@@ -2263,7 +2266,10 @@
       heroBanner.classList.add('hidden');
       streamingRowsContainer.classList.add('hidden');
       searchResultsSection.classList.remove('hidden');
-      searchResultsTitle.textContent = `🔍 Resultados para "${query}"`;
+      const catLabel = currentCategory && currentCategory !== 'all'
+        ? ` em ${currentCategory === '__novidades__' ? 'Novidades' : currentCategory}`
+        : '';
+      searchResultsTitle.textContent = `🔍 Resultados para "${query}"${catLabel}`;
       searchResultsGrid.innerHTML =
         filtered.length > 0
           ? filtered.map((m) => createPosterCardHtml(m)).join('')
@@ -2291,29 +2297,14 @@
       heroOverview.textContent = hero.overview;
     }
 
-    const rows = [];
-    if (filtered.length > 0) {
-      rows.push({
-        id: 'recent',
-        title: 'Adicionados recentemente',
-        style: 'standard',
-        items: filtered.slice(0, 20)
-      });
+    if (currentCategory && currentCategory !== 'all') {
+      renderFilteredCategoryGrid(currentCategory, filtered);
+      return;
     }
 
-    const catMap = new Map();
-    for (const m of filtered) {
-      const c = getPrimaryGenre(m);
-      if (!c) continue;
-      if (!catMap.has(c)) catMap.set(c, []);
-      catMap.get(c).push(m);
-    }
-    for (const [cName, items] of catMap.entries()) {
-      rows.push({ id: `cat_${cName}`, title: cName, style: 'standard', items });
-    }
-    if (filtered.length > 0 && catMap.size === 0) {
-      rows.push({ id: 'all_movies', title: 'Todos os filmes', style: 'standard', items: filtered });
-    }
+    const rows = Array.isArray(serverHomeRows)
+      ? buildCatalogRowsFromServer(serverHomeRows, moviesList)
+      : buildLocalCatalogRows(moviesList);
 
     renderStreamingRows(rows);
   }
@@ -2393,6 +2384,132 @@
     return normalizePublicGenre(movie.category);
   }
 
+  let serverHomeRows = null;
+
+  function getMovieGenresList(movie) {
+    if (!movie) return [];
+    const seen = new Set();
+    const out = [];
+    const pushGenre = (raw) => {
+      const clean = normalizePublicGenre(raw);
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(clean);
+    };
+    if (Array.isArray(movie.genres) && movie.genres.length > 0) {
+      for (const g of movie.genres) pushGenre(g);
+    }
+    if (out.length === 0) {
+      pushGenre(movie.primaryGenre);
+      pushGenre(movie.category);
+    }
+    return out;
+  }
+
+  function isNewReleaseMovie(movie, currentYear = new Date().getFullYear()) {
+    if (!movie) return false;
+    const yr = Number.parseInt(String(movie.year || '').trim().slice(0, 4), 10);
+    return Number.isFinite(yr) && yr >= currentYear - 1;
+  }
+
+  function matchesCatalogCategory(movie, category) {
+    if (!category || category === 'all') return true;
+    if (category === '__novidades__' || String(category).toLowerCase() === 'novidades') {
+      return isNewReleaseMovie(movie);
+    }
+    const target = String(category).trim().toLowerCase();
+    return getMovieGenresList(movie).some((g) => g.toLowerCase() === target);
+  }
+
+  function buildLocalCatalogRows(moviesList) {
+    const sorted = [...(Array.isArray(moviesList) ? moviesList : [])].sort(
+      (a, b) => (b.addedAt || 0) - (a.addedAt || 0)
+    );
+    if (sorted.length === 0) return [];
+    const rows = [];
+    rows.push({
+      id: 'recent',
+      title: 'Adicionados recentemente',
+      kind: 'recent',
+      items: sorted.slice(0, 20)
+    });
+
+    const currentYear = new Date().getFullYear();
+    const novidades = sorted.filter((m) => isNewReleaseMovie(m, currentYear));
+    if (novidades.length > 0) {
+      rows.push({
+        id: 'novidades',
+        title: 'Novidades',
+        kind: 'new',
+        items: novidades
+      });
+    }
+
+    const genreMap = new Map();
+    for (const m of sorted) {
+      const genres = getMovieGenresList(m);
+      for (const g of genres) {
+        if (!genreMap.has(g)) genreMap.set(g, []);
+        const list = genreMap.get(g);
+        if (!list.some((existing) => existing.id === m.id)) {
+          list.push(m);
+        }
+      }
+    }
+    const sortedGenreNames = Array.from(genreMap.keys()).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    for (const gName of sortedGenreNames) {
+      const items = genreMap.get(gName);
+      if (items && items.length > 0) {
+        rows.push({
+          id: `genre_${gName.toLowerCase().replace(/\s+/g, '_')}`,
+          title: gName,
+          kind: 'genre',
+          items
+        });
+      }
+    }
+
+    rows.push({
+      id: 'all_movies',
+      title: 'Todos os filmes',
+      kind: 'all',
+      items: sorted
+    });
+    return rows;
+  }
+
+  function buildCatalogRowsFromServer(serverRows, moviesList) {
+    if (!Array.isArray(serverRows) || serverRows.length === 0) {
+      return buildLocalCatalogRows(moviesList);
+    }
+    const byId = new Map((Array.isArray(moviesList) ? moviesList : []).map((m) => [m.id, m]));
+    const resolved = [];
+    for (const row of serverRows) {
+      if (!row || !row.title || !Array.isArray(row.movieIds)) continue;
+      const items = [];
+      const seen = new Set();
+      for (const id of row.movieIds) {
+        if (seen.has(id)) continue;
+        const movie = byId.get(id);
+        if (movie) {
+          seen.add(id);
+          items.push(movie);
+        }
+      }
+      if (items.length > 0) {
+        resolved.push({
+          id: String(row.id || row.title),
+          title: String(row.title),
+          kind: String(row.kind || 'genre'),
+          items
+        });
+      }
+    }
+    return resolved.length > 0 ? resolved : buildLocalCatalogRows(moviesList);
+  }
+
   function formatCardSubtitle(movie) {
     if (!movie) return '';
     const rawYear = String(movie.year || '').trim();
@@ -2437,9 +2554,16 @@
     const idx = allDriveMovies.findIndex((m) => m.id === updatedMovie.id);
     if (idx >= 0) {
       const prev = allDriveMovies[idx];
-      const catChanged = String(prev.category || '') !== String(updatedMovie.category || '');
+      const prevGenresKey = getMovieGenresList(prev).join('|');
+      const nextMerged = { ...prev, ...updatedMovie };
+      const nextGenresKey = getMovieGenresList(nextMerged).join('|');
+      const catChanged =
+        String(prev.category || '') !== String(nextMerged.category || '') ||
+        String(prev.primaryGenre || '') !== String(nextMerged.primaryGenre || '') ||
+        String(prev.year || '') !== String(nextMerged.year || '') ||
+        prevGenresKey !== nextGenresKey;
       const activeQuery = globalSearchInput ? globalSearchInput.value.trim() : '';
-      allDriveMovies[idx] = { ...prev, ...updatedMovie };
+      allDriveMovies[idx] = nextMerged;
       const searchAffected = Boolean(
         activeQuery &&
           (String(prev.title || '') !== String(allDriveMovies[idx].title || '') ||
@@ -2447,6 +2571,7 @@
       );
       saveLocalMoviesBackup(allDriveMovies);
       if (catChanged || searchAffected) {
+        if (catChanged) serverHomeRows = null;
         renderCatalogFromMoviesList(allDriveMovies, currentCategory, activeQuery);
       } else {
         updateMovieCardInCatalogDomInPlace(allDriveMovies[idx], prev);
@@ -2556,8 +2681,22 @@
 
     try {
       const params = new URLSearchParams({ category: 'all', query: '' });
-      const res = await fetch(`/api/drive/catalog?${params.toString()}`, { cache: 'no-store' });
-      if (res.ok) {
+      const [catalogSettled, homeSettled] = await Promise.allSettled([
+        fetch(`/api/drive/catalog?${params.toString()}`, { cache: 'no-store' }),
+        fetch('/api/catalog/home', { cache: 'no-store' })
+      ]);
+      const res = catalogSettled.status === 'fulfilled' ? catalogSettled.value : null;
+      if (homeSettled.status === 'fulfilled' && homeSettled.value && homeSettled.value.ok) {
+        try {
+          const homeData = await homeSettled.value.json();
+          serverHomeRows = Array.isArray(homeData && homeData.rows) ? homeData.rows : null;
+        } catch (_) {
+          serverHomeRows = null;
+        }
+      } else {
+        serverHomeRows = null;
+      }
+      if (res && res.ok) {
         const rawText = await res.text();
         if (rawText) {
           const data = JSON.parse(rawText);
@@ -2896,7 +3035,7 @@
         const cardsHtml = row.items.map((item, itemIdx) => createPosterCardHtml(item, rowIdx === 0 && itemIdx < 6)).join('');
 
         return `
-          <div class="catalog-row">
+          <div class="catalog-row" data-row-id="${escapeHtml(row.id || '')}" data-row-kind="${escapeHtml(row.kind || 'genre')}">
             <div class="row-header">
               <h3 class="row-title">${escapeHtml(row.title)}</h3>
             </div>
@@ -2949,13 +3088,115 @@
     driveManagerModal.classList.remove('hidden');
   });
 
-  document.querySelectorAll('.platform-pill').forEach((pill) => {
-    pill.addEventListener('click', () => {
-      document.querySelectorAll('.platform-pill').forEach((p) => p.classList.remove('active'));
-      pill.classList.add('active');
-      loadDriveStreamingCatalog(pill.dataset.category, '');
+  const catalogCategoryBar = document.getElementById('catalogCategoryBar');
+
+  function renderCategoryFilterBar(moviesList, activeCategory = 'all') {
+    if (!catalogCategoryBar) return;
+    const list = Array.isArray(moviesList) ? moviesList : [];
+    const currentYear = new Date().getFullYear();
+    const novidadesCount = list.filter((m) => isNewReleaseMovie(m, currentYear)).length;
+    const genreCounts = new Map();
+    for (const m of list) {
+      for (const g of getMovieGenresList(m)) {
+        genreCounts.set(g, (genreCounts.get(g) || 0) + 1);
+      }
+    }
+
+    const chips = [{ id: 'all', label: 'Todos', count: list.length }];
+    if (novidadesCount > 0) {
+      chips.push({ id: '__novidades__', label: 'Novidades', count: novidadesCount });
+    }
+    Array.from(genreCounts.entries())
+      .sort((a, b) => a[0].localeCompare(b[0], 'pt-BR'))
+      .forEach(([label, count]) => {
+        if (count > 0) chips.push({ id: label, label, count });
+      });
+
+    const hasActive = chips.some((c) => c.id === activeCategory);
+    if (!hasActive) {
+      currentCategory = 'all';
+    }
+    const effectiveActive = hasActive ? activeCategory : 'all';
+
+    catalogCategoryBar.innerHTML = chips
+      .map((chip) => {
+        const isActive = chip.id === effectiveActive;
+        return `<button type="button" class="platform-pill${isActive ? ' active' : ''}" role="tab" aria-selected="${isActive ? 'true' : 'false'}" tabindex="${isActive ? '0' : '-1'}" data-category="${escapeHtml(chip.id)}"><span class="category-chip-label">${escapeHtml(chip.label)}</span><span class="category-chip-count">${chip.count}</span></button>`;
+      })
+      .join('');
+  }
+
+  function renderFilteredCategoryGrid(category, filteredMovies) {
+    stopActiveCardHoverPreview();
+    const label = category === '__novidades__' ? 'Novidades' : category;
+    const count = Array.isArray(filteredMovies) ? filteredMovies.length : 0;
+    streamingRowsContainer.innerHTML = `
+      <div class="catalog-filtered-section" data-active-category="${escapeHtml(category)}">
+        <div class="catalog-filtered-header">
+          <h3 class="row-title">${escapeHtml(label)} <span class="catalog-filtered-count">(${count})</span></h3>
+          <button type="button" id="resetCategoryFilterBtn" class="btn-secondary btn-sm">← Ver todas as categorias</button>
+        </div>
+        ${
+          count > 0
+            ? `<div class="poster-grid">${filteredMovies.map((item, idx) => createPosterCardHtml(item, idx < 6)).join('')}</div>`
+            : '<p style="color:var(--text-muted); padding: 1.5rem 0;">Nenhum filme encontrado nesta categoria.</p>'
+        }
+      </div>
+    `;
+    const resetBtn = document.getElementById('resetCategoryFilterBtn');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', () => {
+        currentCategory = 'all';
+        const q = globalSearchInput ? globalSearchInput.value.trim() : '';
+        renderCatalogFromMoviesList(allDriveMovies, 'all', q);
+      });
+    }
+    bindPosterCardClicks(streamingRowsContainer);
+  }
+
+  function selectCatalogCategoryChip(categoryId, focusSelected = false) {
+    currentCategory = categoryId || 'all';
+    const q = globalSearchInput ? globalSearchInput.value.trim() : '';
+    renderCatalogFromMoviesList(allDriveMovies, currentCategory, q);
+    if (focusSelected && catalogCategoryBar) {
+      const activeBtn = catalogCategoryBar.querySelector(`.platform-pill[data-category="${CSS.escape(currentCategory)}"]`);
+      if (activeBtn) {
+        activeBtn.focus();
+        activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+      }
+    }
+  }
+
+  if (catalogCategoryBar) {
+    catalogCategoryBar.addEventListener('click', (e) => {
+      const pill = e.target.closest('.platform-pill');
+      if (!pill || !catalogCategoryBar.contains(pill)) return;
+      selectCatalogCategoryChip(pill.dataset.category || 'all', false);
     });
-  });
+
+    catalogCategoryBar.addEventListener('keydown', (e) => {
+      const pills = Array.from(catalogCategoryBar.querySelectorAll('.platform-pill'));
+      if (pills.length === 0) return;
+      const currentIdx = pills.indexOf(document.activeElement);
+      if (currentIdx < 0) return;
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight') nextIdx = (currentIdx + 1) % pills.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + pills.length) % pills.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = pills.length - 1;
+      else if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        selectCatalogCategoryChip(pills[currentIdx].dataset.category || 'all', true);
+        return;
+      }
+      if (nextIdx >= 0) {
+        e.preventDefault();
+        pills.forEach((p, idx) => p.setAttribute('tabindex', idx === nextIdx ? '0' : '-1'));
+        pills[nextIdx].focus();
+        pills[nextIdx].scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+      }
+    });
+  }
 
   globalSearchInput.addEventListener('input', () => {
     clearTimeout(searchDebounceTimer);
