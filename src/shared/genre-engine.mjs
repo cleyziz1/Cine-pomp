@@ -9,7 +9,7 @@ for(const [names,genres] of [
   ['acao e aventura|acao aventura|action adventure',['Ação','Aventura']],
   ['animacao familia',['Animação','Família']],
   ['infantil|infantil e familia|family',['Família']],
-  ['ficcao fantasia|ficcao cientifica e fantasia|sci fi fantasy',['Ficção científica','Fantasia']],
+  ['ficcao fantasia|ficcao e fantasia|ficcao cientifica e fantasia|sci fi fantasy',['Ficção científica','Fantasia']],
   ['ficcao cientifica|science fiction|sci fi',['Ficção científica']],
   ['terror suspense',['Terror','Suspense']],
   ['comedia romantica|romantic comedy',['Comédia','Romance']],
@@ -28,7 +28,18 @@ export function normalizeGenres(values) {
       .replace(/^(?:filme|cinema) (?:de |do |da )?/,'').replace(/ films?$/,'');
     return aliases.get(label) || [];
   });
-  return [...new Set(result)].slice(0,3);
+  return [...new Set(result)];
+}
+
+const tmdbGenres = new Map([
+  [28, 'Ação'], [12, 'Aventura'], [16, 'Animação'], [35, 'Comédia'], [80, 'Crime'],
+  [99, 'Documentário'], [18, 'Drama'], [10751, 'Família'], [14, 'Fantasia'], [878, 'Ficção científica'],
+  [27, 'Terror'], [9648, 'Mistério'], [10749, 'Romance'], [53, 'Suspense'], [10752, 'Guerra'],
+  [37, 'Faroeste'], [10402, 'Música'], [36, 'História']
+]);
+
+export function tmdbGenreNames(genres = []) {
+  return normalizeGenres(genres.map(genre => tmdbGenres.get(Number(genre?.id ?? genre)) || genre?.name));
 }
 
 export function genreFields(movie) {
@@ -45,8 +56,7 @@ export function genreView(movie) {
   if (!movie.customEdited) publicMovie.title=movie.title?.replace(/[\s:–—-]+$/,'') || movie.title;
   if (/^Filme armazenado no (?:seu )?Google Drive(?: pessoal pronto para reprodução sincronizada)?\.$/.test(movie.overview || ''))
     publicMovie.overview = '';
-  if (!movie.customEdited && /^(?:pending_review|pending_placeholder|ffmpeg_frame_fallback)$/.test(movie.metadataSource || movie.posterSource || '')
-      && ['8.0','8.5'].includes(String(movie.rating))) publicMovie.rating=null;
+  if (!movie.tmdbRatingCheckedAt && !movie.tmdbId) publicMovie.rating = null;
   return {...publicMovie,...genreFields(movie)};
 }
 
@@ -55,19 +65,24 @@ export function genreCounts(movies) {
     .filter(row=>row.count).sort((a,b)=>b.count-a.count || a.name.localeCompare(b.name,'pt-BR'));
 }
 
+export function catalogAddedAt(movie) {
+  const value = movie.addedAt;
+  return typeof value === 'number' && Number.isFinite(value) ? value : Date.parse(value) || 0;
+}
+
 export function buildHomeRows(movies, now = Date.now()) {
-  const date=value=>typeof value==='number'?value:Date.parse(value)||0;
-  const recent=[...movies].sort((a,b)=>date(b.addedAt)-date(a.addedAt) || String(a.id).localeCompare(String(b.id)));
-  const year=new Date(now).getUTCFullYear();
-  const latest=recent.filter(movie=>Number(movie.year)>=year-1).sort((a,b)=>Number(b.year)-Number(a.year));
+  const ordered = [...movies].sort((a, b) => catalogAddedAt(b) - catalogAddedAt(a) || String(a.id).localeCompare(String(b.id)));
+  const latest = ordered.filter(movie => catalogAddedAt(movie) >= now - 30 * 86400_000 && catalogAddedAt(movie) <= now);
+  const others = ordered.filter(movie => !genreFields(movie).genres.length);
   const row=(id,title,kind,items)=>({id,title,kind,movieIds:items.map(movie=>movie.id)});
   return [
-    row('recent','Adicionados recentemente','recent',recent.slice(0,20)),
     row('new','Novidades','new',latest),
+    row('recent','Adicionados recentemente','recent',ordered.filter(movie => catalogAddedAt(movie) > 0).slice(0,20)),
     ...genreCounts(movies).map(({name})=>row('genre-'+normalize(name).replaceAll(' ','-'),name,'genre',
-      recent.filter(movie=>genreFields(movie).genres.includes(name)))),
-    row('all','Todos os filmes','all',recent)
-  ].filter(item=>item.movieIds.length || item.kind==='all');
+      ordered.filter(movie=>genreFields(movie).genres.includes(name)))),
+    row('others','Outros','other',others),
+    row('all','Todos os filmes','all',ordered)
+  ].filter(item=>item.movieIds.length);
 }
 
 async function query(origin,params,fetchImpl,headers={}) {

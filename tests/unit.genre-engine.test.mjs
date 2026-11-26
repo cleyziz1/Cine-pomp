@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {normalizeGenres,genreView,buildHomeRows,classifyGenres} from '../src/shared/genre-engine.mjs';
 
 test('canonical aliases and placeholders',()=>{
-  assert.deepEqual(normalizeGenres(['Thriller','filme de comédia romântica','Ação']),['Suspense','Comédia','Romance']);
+  assert.deepEqual(normalizeGenres(['Thriller','filme de comédia romântica','Ação']),['Suspense','Comédia','Romance','Ação']);
   assert.deepEqual(normalizeGenres('filme de super-herói'),['Ação','Ficção científica']);
   for(const category of ['Auto','Filme','Filmes','Google Drive','Filmes do Google Drive','Filmes no Google Drive','Lançamentos & Destaques',''])
     assert.equal(genreView({category}).category,'');
@@ -12,13 +12,14 @@ test('canonical aliases and placeholders',()=>{
   assert.equal(genreView({title:'Clube da Luta -',customEdited:true}).title,'Clube da Luta -');
 });
 
-test('home rows distinguish year from recency and include all genres',()=>{
-  const movies=[{id:'a',addedAt:2,year:2020,genres:['Comédia','Romance']},{id:'b',addedAt:1,year:2026,genres:['Romance']},
-    {id:'c',addedAt:3,year:2012,category:'Auto'}];
-  const rows=buildHomeRows(movies,new Date('2026-11-26T09:00Z'));
+test('home rows use addition dates, include all genres and group unknown films',()=>{
+  const now = Date.parse('2026-11-26T09:00Z');
+  const movies=[{id:'a',addedAt:now-2,year:2020,genres:['Comédia','Romance']},{id:'b',addedAt:1,year:2026,genres:['Romance']},
+    {id:'c',addedAt:now-1,year:2012,category:'Auto'}];
+  const rows=buildHomeRows(movies,now);
   assert.deepEqual(rows.map(row=>[row.title,row.movieIds]),[
-    ['Adicionados recentemente',['c','a','b']],['Novidades',['b']],['Romance',['a','b']],
-    ['Comédia',['a']],['Todos os filmes',['c','a','b']]
+    ['Novidades',['c','a']],['Adicionados recentemente',['c','a','b']],['Romance',['a','b']],
+    ['Comédia',['a']],['Outros',['c']],['Todos os filmes',['c','a','b']]
   ]);
 });
 

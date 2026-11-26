@@ -1,3 +1,4 @@
+const { applyCatalogTmdbBackfill, lookupCatalogTmdb, tmdbVote, verifyCatalogSelection } = require('./src/shared/catalog-tmdb.mjs');
 const { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } = require('./src/shared/catalog-artwork.mjs');
 const { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
   queueTrailer, runTrailerJobs, trailerHealth } = require('./src/shared/trailer-catalog.mjs');
@@ -482,6 +483,7 @@ function loadDriveCatalog() {
   const catalog = candidates.sort((a, b) => catalogRevision(b) - catalogRevision(a))[0] ||
     normalizeTombstones(structuredClone(DEFAULT_DRIVE_CATALOG));
   ensureOfficialFolderInCatalog(catalog);
+  catalog.movies = catalog.movies.map(applyCatalogTmdbBackfill);
   return catalog;
 }
 
@@ -761,53 +763,26 @@ async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = 
   const tmdbKey = getLocalTmdbAuth();
 
   if (resolveTmdbAuth(tmdbKey).hasAuth) {
-    const tempMovie = { title: title || '', year: year || '', fileName: fileName || '', driveFileId };
-    const ident = await identifyMovieWithTmdb(tempMovie, { tmdbKey });
-    if (ident.status === IDENTIFICATION_STATUS.AUTO_MATCHED && ident.match) {
-      const m = ident.match;
-      return {
-        tmdbId: m.tmdbId,
-        mediaType: m.mediaType,
-        title: m.title,
-        identifiedTitle: m.title,
-        originalTitle: m.originalTitle,
-        year: m.year,
-        releaseDate: m.releaseDate,
-        runtimeMinutes: m.runtimeMinutes,
-        genres: m.genres,
-        originalLanguage: m.originalLanguage,
-        rating: m.rating || null,
-        category: m.category || '',
-        poster: m.poster,
-        backdrop: m.backdrop,
-        overview: m.overview || '',
-        metadataSource: 'tmdb_api',
-        posterSource: m.posterLang === 'pt-BR' ? 'tmdb_pt_br' : `tmdb_${m.posterLang || 'api'}`,
-        matchScore: m.confidence,
-        matchConfidence: m.confidence,
-        identificationStatus: IDENTIFICATION_STATUS.AUTO_MATCHED,
-        needsReview: false,
-        matchCandidates: ident.candidates || []
-      };
-    }
-    if (ident.status === IDENTIFICATION_STATUS.AMBIGUOUS || ident.status === IDENTIFICATION_STATUS.PENDING) {
-      return {
-        title: title || (ident.parsedQuery && ident.parsedQuery.primaryTitle) || 'Filme',
-        year: year || (ident.parsedQuery && ident.parsedQuery.year) || '',
-        rating: null,
-        category: '',
-        poster: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
-        backdrop: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
-        overview: `Filme disponível no catálogo POMPEIA (${title}).`,
-        metadataSource: 'pending_review',
-        posterSource: driveFileId ? 'ffmpeg_frame_fallback' : 'pending_placeholder',
-        matchScore: ident.confidence || 0,
-        matchConfidence: ident.confidence || 0,
-        identificationStatus: ident.status,
-        needsReview: true,
-        matchCandidates: ident.candidates || []
-      };
-    }
+    const result = await lookupCatalogTmdb({ title, year, fileName }, tmdbKey).catch(() => null);
+    if (result?.tmdbId) return {
+      ...result,
+      tmdbRatingCheckedAt: new Date().toISOString(),
+      genresSource: 'tmdb',
+      category: result.genres[0] || '',
+      metadataSource: 'tmdb_api',
+      posterSource: result.poster ? 'tmdb_pt_br' : 'pending_placeholder',
+      identificationStatus: IDENTIFICATION_STATUS.AUTO_MATCHED,
+      needsReview: false
+    };
+    if (result) return {
+      title, year, rating: null, genres: [],
+      tmdbRatingCheckedAt: new Date().toISOString(),
+      poster: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
+      metadataSource: 'pending_review',
+      identificationStatus: IDENTIFICATION_STATUS.PENDING,
+      needsReview: true
+    };
+
   }
 
   // Fallback 2: Apple iTunes Movies API Brasil (PT-BR, sem necessidade de API Key)
@@ -844,7 +819,7 @@ async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = 
         const hiResBackdrop = best.artworkUrl100.replace(/100x100bb/i, '1200x675bb');
         return {
           title: best.trackName || title,
-          year: best.releaseDate ? String(best.releaseDate).slice(0, 4) : year || '2024',
+          year: best.releaseDate ? String(best.releaseDate).slice(0, 4) : year || '',
           rating: null,
           category: best.primaryGenreName || '',
           poster: hiResPoster,
@@ -862,7 +837,7 @@ async function fetchMetadataByTitle(title, year, driveFileId = null, fileName = 
   if (driveFileId) {
     return {
       title,
-      year: year || '2024',
+      year: year || '',
       rating: null,
       category: '',
       poster: `/media_cache/${driveFileId}/poster_fallback.jpg`,
@@ -1078,7 +1053,7 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
 
     let finalTitle = String(title).trim();
     let finalYear = String(year || '').trim();
-    let finalRating = String(rating || '').trim() || null;
+    let finalRating = null;
     let finalCategory = String(category || '').trim();
     let finalPoster = String(poster || '').trim();
     let finalBackdrop = String(backdrop || '').trim();
@@ -1090,14 +1065,14 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       finalTitle = parsedFromRawTitle.title;
       if (!finalYear && parsedFromRawTitle.year) finalYear = parsedFromRawTitle.year;
     }
-    if (autoFetchCover && (!finalPoster || !finalBackdrop || !finalOverview)) {
+    if (autoFetchCover || resolveTmdbAuth(getLocalTmdbAuth()).hasAuth) {
       autoMeta = await fetchMetadataByTitle(parsedFromRawTitle.title, finalYear || parsedFromRawTitle.year, driveFileId, req.body.title);
       if (autoMeta) {
-        if (!finalPoster && autoMeta.poster) finalPoster = autoMeta.poster;
-        if (!finalBackdrop && autoMeta.backdrop) finalBackdrop = autoMeta.backdrop;
+        if (autoFetchCover && !finalPoster && autoMeta.poster) finalPoster = autoMeta.poster;
+        if (autoFetchCover && !finalBackdrop && autoMeta.backdrop) finalBackdrop = autoMeta.backdrop;
         if (!finalOverview && autoMeta.overview) finalOverview = autoMeta.overview;
-        if (!finalYear && autoMeta.year) finalYear = autoMeta.year;
-        if (autoMeta.rating) finalRating = autoMeta.rating;
+        if (autoMeta.tmdbId && autoMeta.year) finalYear = autoMeta.year;
+        finalRating = autoMeta.rating ?? null;
         if (!normalizeGenres(finalCategory).length && autoMeta.category) finalCategory = autoMeta.category;
         if (autoMeta.identifiedTitle && !poster) finalTitle = autoMeta.identifiedTitle;
       }
@@ -1121,7 +1096,9 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
       year: finalYear,
       releaseDate: (autoMeta && autoMeta.releaseDate) || '',
       runtimeMinutes: (autoMeta && autoMeta.runtimeMinutes) || null,
-      genres: Array.isArray(autoMeta && autoMeta.genres) ? autoMeta.genres : [],
+      genres: autoMeta?.genres || [],
+        genresSource: autoMeta?.genresSource,
+        tmdbRatingCheckedAt: autoMeta?.tmdbRatingCheckedAt,
       originalLanguage: (autoMeta && autoMeta.originalLanguage) || '',
       tmdbId: (autoMeta && autoMeta.tmdbId) || null,
       mediaType: (autoMeta && autoMeta.mediaType) || 'movie',
@@ -1216,7 +1193,6 @@ app.put('/api/drive/movies/:id', requireAdmin, express.raw({ type: 'multipart/fo
     ...latest,
     title: title !== undefined ? String(title).trim() : latest.title,
     year: year !== undefined ? String(year).trim() : latest.year,
-    rating: rating !== undefined ? String(rating).trim() : latest.rating,
     ...editMovieGenres(latest, edit.fields),
     poster: poster !== undefined ? String(poster).trim() : latest.poster,
     backdrop: backdrop !== undefined ? String(backdrop).trim() : latest.backdrop,
@@ -1548,7 +1524,9 @@ async function syncDriveFolderById(folderId, options = {}) {
         year: (meta && meta.year) || parsed.year,
         releaseDate: (meta && meta.releaseDate) || '',
         runtimeMinutes: (meta && meta.runtimeMinutes) || null,
-        genres: Array.isArray(meta && meta.genres) ? meta.genres : [],
+        genres: meta?.genres || [],
+        genresSource: meta?.genresSource,
+        tmdbRatingCheckedAt: meta?.tmdbRatingCheckedAt,
         originalLanguage: (meta && meta.originalLanguage) || '',
         tmdbId: (meta && meta.tmdbId) || null,
         mediaType: (meta && meta.mediaType) || 'movie',
@@ -2105,7 +2083,7 @@ app.get('/api/admin/movie-identification/search', requireAdmin, async (req, res)
         runtimeMinutes: Number(det.runtime || 0) || null,
         genres: Array.isArray(det.genres) ? det.genres.map((g) => g.name).filter(Boolean) : [],
         originalLanguage: det.original_language || '',
-        rating: det.vote_average ? Number(det.vote_average).toFixed(1) : '',
+        rating: tmdbVote(det),
         poster: imgs.poster,
         backdrop: imgs.backdrop,
         overview: det.overview || '',
@@ -2118,7 +2096,7 @@ app.get('/api/admin/movie-identification/search', requireAdmin, async (req, res)
   }
 });
 
-app.post('/api/admin/movie-identification/select/:movieId', requireAdmin, (req, res) => {
+app.post('/api/admin/movie-identification/select/:movieId', requireAdmin, async (req, res) => {
   const targetId = req.params.movieId;
   const idx = (driveCatalog.movies || []).findIndex((m) => m.id === targetId);
   if (idx === -1) return res.status(404).json({ error: 'Filme não encontrado.' });
@@ -2131,7 +2109,12 @@ app.post('/api/admin/movie-identification/select/:movieId', requireAdmin, (req, 
       identificationStatus: driveCatalog.movies[idx].tmdbId ? IDENTIFICATION_STATUS.AUTO_MATCHED : IDENTIFICATION_STATUS.PENDING
     };
   } else {
-    driveCatalog.movies[idx] = queueTrailer(applyManualSelectionToMovie(driveCatalog.movies[idx], body));
+    try {
+      const selection = await verifyCatalogSelection(body, getLocalTmdbAuth());
+      driveCatalog.movies[idx] = queueTrailer(applyManualSelectionToMovie(driveCatalog.movies[idx], selection));
+    } catch {
+      return res.status(502).json({ error: 'Falha ao confirmar a seleção no TMDB.' });
+    }
   }
   driveCatalog.lastMetadataSyncAt = new Date().toISOString();
   saveDriveCatalog(driveCatalog);

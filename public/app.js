@@ -2408,10 +2408,15 @@
     return out;
   }
 
-  function isNewReleaseMovie(movie, currentYear = new Date().getFullYear()) {
-    if (!movie) return false;
-    const yr = Number.parseInt(String(movie.year || '').trim().slice(0, 4), 10);
-    return Number.isFinite(yr) && yr >= currentYear - 1;
+  function catalogAddedAt(movie) {
+    const value = movie?.addedAt;
+    return typeof value === 'number' && Number.isFinite(value) ? value : Date.parse(value) || 0;
+  }
+
+  function isNewReleaseMovie(movie) {
+    const now = Date.now();
+    const addedAt = catalogAddedAt(movie);
+    return addedAt >= now - 30 * 86400_000 && addedAt <= now;
   }
 
   function matchesCatalogCategory(movie, category) {
@@ -2425,7 +2430,7 @@
 
   function buildLocalCatalogRows(moviesList) {
     const sorted = [...(Array.isArray(moviesList) ? moviesList : [])].sort(
-      (a, b) => (b.addedAt || 0) - (a.addedAt || 0)
+      (a, b) => catalogAddedAt(b) - catalogAddedAt(a)
     );
     if (sorted.length === 0) return [];
     const rows = [];
@@ -2433,13 +2438,12 @@
       id: 'recent',
       title: 'Adicionados recentemente',
       kind: 'recent',
-      items: sorted.slice(0, 20)
+      items: sorted.filter(movie => catalogAddedAt(movie) > 0).slice(0, 20)
     });
 
-    const currentYear = new Date().getFullYear();
-    const novidades = sorted.filter((m) => isNewReleaseMovie(m, currentYear));
+    const novidades = sorted.filter((m) => isNewReleaseMovie(m));
     if (novidades.length > 0) {
-      rows.push({
+      rows.unshift({
         id: 'novidades',
         title: 'Novidades',
         kind: 'new',
@@ -2458,7 +2462,8 @@
         }
       }
     }
-    const sortedGenreNames = Array.from(genreMap.keys()).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    const sortedGenreNames = Array.from(genreMap.keys()).sort((a, b) =>
+      genreMap.get(b).length - genreMap.get(a).length || a.localeCompare(b, 'pt-BR'));
     for (const gName of sortedGenreNames) {
       const items = genreMap.get(gName);
       if (items && items.length > 0) {
@@ -2470,6 +2475,11 @@
         });
       }
     }
+
+    if (rows[0]?.id === 'recent' && !rows[0].items.length) rows.shift();
+    else if (rows[1]?.id === 'recent' && !rows[1].items.length) rows.splice(1, 1);
+    const others = sorted.filter(movie => getMovieGenresList(movie).length === 0);
+    if (others.length) rows.push({ id: 'others', title: 'Outros', kind: 'other', items: others });
 
     rows.push({
       id: 'all_movies',
@@ -2526,7 +2536,7 @@
     const str = String(movie.rating).trim();
     if (!str) return null;
     const num = Number(str);
-    if (!Number.isFinite(num) || num <= 0 || num > 10) return null;
+    if (!Number.isFinite(num) || num < 0 || num > 10) return null;
     const pSrc = String(movie.posterSource || '').toLowerCase();
     const mSrc = String(movie.metadataSource || '').toLowerCase();
     const isUnverified =
@@ -2542,7 +2552,7 @@
     if (isUnverified && Math.abs(num - 8) < 0.001) {
       return null;
     }
-    return str;
+    return num.toFixed(1);
   }
 
   function applySingleMovieLiveUpdate(updatedMovie) {
@@ -3094,8 +3104,7 @@
   function renderCategoryFilterBar(moviesList, activeCategory = 'all') {
     if (!catalogCategoryBar) return;
     const list = Array.isArray(moviesList) ? moviesList : [];
-    const currentYear = new Date().getFullYear();
-    const novidadesCount = list.filter((m) => isNewReleaseMovie(m, currentYear)).length;
+    const novidadesCount = list.filter((m) => isNewReleaseMovie(m)).length;
     const genreCounts = new Map();
     for (const m of list) {
       for (const g of getMovieGenresList(m)) {
@@ -3274,6 +3283,7 @@
   const singleMovieGenresCount = document.getElementById('singleMovieGenresCount');
   const singleMovieGenresLocked = document.getElementById('singleMovieGenresLocked');
   let selectedEditGenres = [];
+  let editGenresChanged = false;
 
   function syncEditGenresUi() {
     if (singleMovieGenresCount) {
@@ -3306,6 +3316,7 @@
       }
     }
     selectedEditGenres = clean;
+    editGenresChanged = false;
     syncEditGenresUi();
   }
 
@@ -3316,6 +3327,7 @@
       if (!btn || btn.disabled) return;
       const genre = btn.dataset.genre;
       if (!genre) return;
+      editGenresChanged = true;
       if (selectedEditGenres.includes(genre)) {
         selectedEditGenres = selectedEditGenres.filter((g) => g !== genre);
       } else if (selectedEditGenres.length < MAX_MOVIE_GENRES) {
@@ -6131,7 +6143,9 @@
     const chosenGenres = selectedEditGenres.slice(0, MAX_MOVIE_GENRES);
     const primaryGenreVal = chosenGenres[0] || normalizePublicGenre(singleMovieCategory.value) || '';
     const genresLockedVal = Boolean(singleMovieGenresLocked && singleMovieGenresLocked.checked);
-    const effectiveCategoryVal = primaryGenreVal || singleMovieCategory.value;
+    const genreUpdates = !editingId || editGenresChanged
+      ? { category: primaryGenreVal || singleMovieCategory.value, genres: chosenGenres, primaryGenre: primaryGenreVal }
+      : {};
 
     setEditSaveStatusBadges({
       catalogState: 'pending',
@@ -6155,9 +6169,7 @@
           JSON.stringify({
             title,
             rawUrl,
-            category: effectiveCategoryVal,
-            genres: chosenGenres,
-            primaryGenre: primaryGenreVal,
+            ...genreUpdates,
             genresLocked: genresLockedVal,
             year: singleMovieYear.value.trim(),
             backdrop: singleMovieBackdrop.value.trim(),
@@ -6178,9 +6190,7 @@
         const payload = {
           title,
           rawUrl,
-          category: effectiveCategoryVal,
-          genres: chosenGenres,
-          primaryGenre: primaryGenreVal,
+          ...genreUpdates,
           genresLocked: genresLockedVal,
           year: singleMovieYear.value.trim(),
           poster: posterVal,

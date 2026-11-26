@@ -43,7 +43,7 @@ function buildTestMovies() {
       genres: ['Comédia'],
       rating: '7.4',
       tmdbId: 991002,
-      addedAt: now - 5000,
+      addedAt: now - 31 * 86400_000,
       overview: 'Comédia clássica fora de Novidades.',
       poster: '/assets/poster-placeholder.svg',
       backdrop: '/assets/poster-placeholder.svg'
@@ -143,7 +143,9 @@ test.describe('Cine Pompeia — Fileiras por Categoria/Gênero, Chips e Admin', 
     await expect(page.locator('#streamingRowsContainer .stream-card').first()).toBeVisible({ timeout: 20_000 });
 
     const rowTitles = await page.locator('#streamingRowsContainer .row-title').allTextContents();
-    expect(rowTitles[0]).toBe('Adicionados recentemente');
+    expect(rowTitles[0]).toBe('Novidades');
+    expect(rowTitles).toContain('Adicionados recentemente');
+    expect(rowTitles).toContain('Outros');
     expect(rowTitles).toContain('Novidades');
     expect(rowTitles).toContain('Ação');
     expect(rowTitles).toContain('Aventura');
