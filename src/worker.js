@@ -2256,7 +2256,8 @@ export default {
         );
       }
 
-      const etagSeed = `genres-v1:${catalogRevision(cat)}:${visibleMovies.length}:${cat.lastReconciledAt || 'seed'}:${visibleMovies
+      const compactRows = url.searchParams.get('layout') === 'ids';
+      const etagSeed = `genres-v2:${compactRows}:${catalogRevision(cat)}:${visibleMovies.length}:${cat.lastReconciledAt || 'seed'}:${visibleMovies
         .slice(0, 8)
         .map((m) => m.driveFileId || m.id)
         .join(',')}`;
@@ -2277,7 +2278,9 @@ export default {
         visibleMovies[0] ||
         null;
 
-      const rows = catalogRows(visibleMovies);
+      const layout = compactRows
+        ? { homeRows: catalogGenrePayload('/api/catalog/home', visibleMovies).rows }
+        : { rows: catalogRows(visibleMovies) };
 
       return jsonResponse(
         {
@@ -2289,7 +2292,7 @@ export default {
           lastReconciledAt: cat.lastReconciledAt || null,
           hero,
           movies: visibleMovies,
-          rows
+          ...layout
         },
         200,
         {

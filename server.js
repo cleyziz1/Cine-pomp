@@ -1005,7 +1005,9 @@ app.get('/api/drive/catalog', (req, res) => {
     movies[0] ||
     null;
 
-  const rows = catalogRows(movies);
+  const layout = req.query.layout === 'ids'
+    ? { homeRows: catalogGenrePayload('/api/catalog/home', movies).rows }
+    : { rows: catalogRows(movies) };
 
   res.json({
     totalMovies: movies.length,
@@ -1017,7 +1019,7 @@ app.get('/api/drive/catalog', (req, res) => {
     removedCount: Array.isArray(driveCatalog.removedMovies) ? driveCatalog.removedMovies.length : 0,
     hero,
     movies,
-    rows
+    ...layout
   });
 });
 
@@ -1260,7 +1262,7 @@ app.delete('/api/drive/movies/:id', requireAdmin, async (req, res, next) => {
       driveMetaCache.delete(removed.driveFileId);
       codecProbeCache.delete(removed.driveFileId);
     }
-    io.emit('catalog_synced', { movies: driveCatalog.movies, removedIds: [result.removedId] });
+    io.emit('catalog_synced', { movies: driveCatalog.movies.map(publicCatalogMovie), removedIds: [result.removedId] });
     res.status(result.status === 403 ? 403 : 200).json(result);
   } catch (error) {
     if (!(error instanceof CatalogError)) return next(error);

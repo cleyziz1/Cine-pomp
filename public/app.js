@@ -2680,26 +2680,19 @@
     const mergedMap = new Map();
 
     try {
-      const params = new URLSearchParams({ category: 'all', query: '' });
-      const [catalogSettled, homeSettled] = await Promise.allSettled([
-        fetch(`/api/drive/catalog?${params.toString()}`, { cache: 'no-store' }),
-        fetch('/api/catalog/home', { cache: 'no-store' })
-      ]);
-      const res = catalogSettled.status === 'fulfilled' ? catalogSettled.value : null;
-      if (homeSettled.status === 'fulfilled' && homeSettled.value && homeSettled.value.ok) {
-        try {
-          const homeData = await homeSettled.value.json();
-          serverHomeRows = Array.isArray(homeData && homeData.rows) ? homeData.rows : null;
-        } catch (_) {
-          serverHomeRows = null;
-        }
-      } else {
-        serverHomeRows = null;
-      }
+      serverHomeRows = null;
+      const params = new URLSearchParams({ category: 'all', query: '', layout: 'ids' });
+      const res = await fetch(`/api/drive/catalog?${params}`, { cache: 'no-cache' });
       if (res && res.ok) {
         const rawText = await res.text();
         if (rawText) {
           const data = JSON.parse(rawText);
+          if (Array.isArray(data.homeRows)) {
+            serverHomeRows = data.homeRows;
+          } else {
+            const legacyHome = await fetch('/api/catalog/home').then(r => r.ok ? r.json() : null).catch(() => null);
+            serverHomeRows = Array.isArray(legacyHome?.rows) ? legacyHome.rows : null;
+          }
           if (data.lastReconciledAt) lastKnownCatalogReconciledAt = data.lastReconciledAt;
           if (Array.isArray(data.movies)) {
             loadedFromServer = true;
@@ -4279,7 +4272,7 @@
               clearInterval(batchPollTimer);
               batchPollTimer = null;
               await loadMovieIdentificationSummary();
-              const catRes = await fetch('/api/drive/catalog?category=all&query=', { cache: 'no-store' }).catch(() => null);
+              const catRes = await fetch('/api/drive/catalog?category=all&query=&layout=ids', { cache: 'no-store' }).catch(() => null);
               if (catRes && catRes.ok) {
                 const catData = await catRes.json().catch(() => null);
                 if (catData && Array.isArray(catData.movies)) {
@@ -4346,7 +4339,7 @@
         if (Array.isArray(data.movies)) {
           applyCatalogSyncedPayload({ movies: data.movies });
         } else {
-          const catRes = await fetch('/api/drive/catalog?category=all&query=', { cache: 'no-store' }).catch(() => null);
+          const catRes = await fetch('/api/drive/catalog?category=all&query=&layout=ids', { cache: 'no-store' }).catch(() => null);
           if (catRes && catRes.ok) {
             const catData = await catRes.json().catch(() => null);
             if (catData && Array.isArray(catData.movies)) {
@@ -5376,6 +5369,10 @@
         } else {
           await loadDriveStreamingCatalog(currentCategory, globalSearchInput ? globalSearchInput.value.trim() : '');
         }
+        if (data.queued > 0 && !updatedMovies.length) {
+          if (mgrClassifyAllStatus) mgrClassifyAllStatus.textContent = `⏳ ${data.queued} filme(s) na fila de classificação.`;
+          return;
+        }
         const updated = Number(data.updated ?? data.classified ?? updatedMovies.length ?? 0);
         const skipped = Number(data.skipped ?? data.locked ?? 0);
         const failed = Number(data.failed ?? data.errors ?? 0);
@@ -5873,6 +5870,10 @@
             return;
           }
           const updatedMovie = data.movie || (Array.isArray(data.genres) ? { id: movieId, genres: data.genres, primaryGenre: data.primaryGenre || data.genres[0] || '', category: data.primaryGenre || data.genres[0] || '' } : null);
+          if (!updatedMovie && data.queued > 0 && mgrClassifyAllStatus) {
+            mgrClassifyAllStatus.classList.remove('hidden');
+            mgrClassifyAllStatus.textContent = '⏳ Filme na fila de classificação.';
+          }
           if (updatedMovie) {
             applySingleMovieLiveUpdate(updatedMovie);
             if (mgrClassifyAllStatus) {

@@ -13,7 +13,7 @@ export default function CatalogPage({ onSelectMovie, onOpenUpload }) {
     void import(/* @vite-ignore */ new URL('/ui/trailer-preview.js', location.origin).href).catch(() => {});
     let active = true;
     setLoading(true);
-    fetch('/api/drive/catalog?category=all&query=')
+    fetch('/api/drive/catalog?category=all&query=&layout=ids')
       .then((res) => (res.ok ? res.json() : { movies: [] }))
       .then((data) => {
         if (!active) return;

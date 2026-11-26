@@ -131,12 +131,13 @@ test('Worker keeps tombstones across seed reads, manual sync, restart and concur
   assert.equal((await storage.get('genre_backup:0')).movies[0].category, 'Google Drive');
   assert.deepEqual(await (await admin('/api/admin/genres/migrate', 'POST')).json(), { ok: true, changed: 0, queued: 0 });
   await assertGenresBeforeDelete(fetchApi, admin);
+  const beforeDelete = (await (await internal('GET')).json()).state.catalogRevision;
   const deleted = await admin('/api/drive/movies/' + video.id, 'DELETE');
   assert.equal(deleted.status, 200);
   assert.equal((await deleted.json()).drive.status, 'skipped_no_credentials');
   assert.equal((await admin('/api/drive/movies/' + id, 'DELETE')).status, 200);
   const old = (await (await internal('GET')).json()).state;
-  assert.equal(old.catalogRevision, 3);
+  assert.equal(old.catalogRevision, beforeDelete + 1);
   assert.equal(old.movies.length, 0);
   assert.equal(old.tombstones.length, 1);
   const hidden = await (await admin('/api/drive/removed')).json();
