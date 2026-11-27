@@ -9698,39 +9698,14 @@
     return oldest;
   }
 
-  function resolveReactionOriginCoords(data) {
-    const vw = window.innerWidth || 1280;
-    const vh = window.innerHeight || 720;
-    const jitterX = Math.random() * 34 - 17;
-    if (document.fullscreenElement) {
-      return { x: vw / 2 + jitterX, y: vh - 64 };
-    }
-    let seatBtn = null;
-    if (seatRowsContainer) {
-      if (data && data.publicId) {
-        const candidates = seatRowsContainer.querySelectorAll('.cinema-seat[data-public-id]');
-        for (let i = 0; i < candidates.length; i++) {
-          if (candidates[i].dataset.publicId === String(data.publicId)) {
-            seatBtn = candidates[i];
-            break;
-          }
-        }
-      }
-      if (!seatBtn && data && Number.isInteger(Number(data.seatIndex)) && Number(data.seatIndex) >= 0) {
-        seatBtn = seatRowsContainer.querySelector(`.cinema-seat[data-seat-index="${Number(data.seatIndex)}"]`);
-      }
-    }
-    if (seatBtn) {
-      const rect = seatBtn.getBoundingClientRect();
-      if (rect && rect.width > 0 && rect.height > 0 && rect.left >= -40 && rect.right <= vw + 40 && rect.top <= vh + 80 && rect.bottom >= 0) {
-        const x = Math.min(vw - 36, Math.max(36, rect.left + rect.width / 2 + jitterX * 0.5));
-        const y = Math.min(vh - 36, Math.max(80, rect.top + 8));
-        return { x, y };
-      }
-    }
-    return { x: vw / 2 + jitterX, y: vh - 64 };
+  function resolveReactionOriginCoords() {
+    const rect = screenReactionsLayer.getBoundingClientRect();
+    const w = rect.width || 640;
+    const h = rect.height || 360;
+    const x = w * (0.12 + Math.random() * 0.76);
+    const y = Math.max(60, h - 84);
+    return { x, y, w, h };
   }
-
   function spawnFloatingReaction(data) {
     if (!data || !screenReactionsLayer) return;
     const slot = acquireReactionPoolItem();
@@ -9739,9 +9714,9 @@
     slot.emojiNode.textContent = String(data.emoji || '🍿');
     slot.authorNode.textContent = String(data.userName || 'Participante');
 
-    const { x, y } = resolveReactionOriginCoords(data);
+    const { x, y, h } = resolveReactionOriginCoords();
     const swayX = Math.random() * 44 - 22;
-    const riseY = Math.min(340, Math.max(210, (window.innerHeight || 720) * 0.36));
+    const riseY = Math.max(140, Math.min(h * 0.72, y - 24));
     const reducedMotion =
       typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const durationMs = reducedMotion ? 900 : 2300;
