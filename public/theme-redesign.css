@@ -232,6 +232,7 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 
 /* Immediate interruption: hovering or focusing a card cancels entrance animation instantly */
 .catalog-row.row-revealed .stream-card:hover,
+.catalog-row.row-revealed .stream-card.card-engaged,
 .catalog-row.row-revealed .stream-card:focus-within,
 .catalog-row.row-reveal-done .row-header,
 .catalog-row.row-reveal-done .stream-card {
