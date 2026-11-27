@@ -9819,6 +9819,12 @@
     } catch (_) {}
   });
 
+  // Hover num card durante a animacao de entrada cancelava a animacao (animation:none) e, ao sair,
+  // ela reiniciava (fade/carrossel). Marca o card como engajado na 1a entrada para nunca repetir.
+  document.addEventListener('pointerover', (ev) => {
+    const card = ev.target && ev.target.closest ? ev.target.closest('.stream-card') : null;
+    if (card && !card.classList.contains('card-engaged')) card.classList.add('card-engaged');
+  }, { passive: true });
   let catalogRowRevealObserver = null;
 
   function markCatalogRowRevealed(rowEl, isIntroFirstRow = false) {
