@@ -71,11 +71,13 @@ body {
   font-size: 0.83rem;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: color 0.16s ease, background-color 0.16s ease;
 }
 
-.nav-tab:hover {
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .nav-tab:hover {
+    color: #fff;
+  }
 }
 
 .nav-tab.active {
@@ -174,12 +176,14 @@ body {
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  transition: all 0.2s ease;
+  transition: color 0.18s ease, background-color 0.18s ease, border-color 0.18s ease;
 }
 
-.super-tab-pill:hover {
-  background: #171d36;
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .super-tab-pill:hover {
+    background: #171d36;
+    color: #fff;
+  }
 }
 
 .super-tab-pill .tab-dot {
@@ -284,10 +288,12 @@ body {
   transition: opacity 0.25s ease, transform 0.25s ease, background 0.2s, border-color 0.2s;
 }
 
-.player-floating-back-btn:hover {
-  background: var(--surface-3);
-  border-color: var(--accent-border);
-  color: var(--text-primary);
+@media (hover: hover) and (pointer: fine) {
+  .player-floating-back-btn:hover {
+    background: var(--surface-3);
+    border-color: var(--accent-border);
+    color: var(--text-primary);
+  }
 }
 
 .cinema-player {
@@ -366,10 +372,6 @@ body {
   accent-color: var(--accent);
   height: 6px;
   cursor: pointer;
-}
-
-.cine-seek-wrapper:hover .cine-seek-bar-blue {
-  height: 8px;
 }
 
 .seek-preview-tooltip {
@@ -468,9 +470,11 @@ body {
   letter-spacing: -0.3px;
 }
 
-.sony-ctrl-btn:hover {
-  opacity: 1;
-  transform: scale(1.1);
+@media (hover: hover) and (pointer: fine) {
+  .sony-ctrl-btn:hover {
+    opacity: 1;
+    transform: scale(1.06);
+  }
 }
 
 .sony-time-label {
@@ -541,9 +545,11 @@ body {
   transition: border-color 0.15s, background 0.15s;
 }
 
-.stremio-stream-item:hover {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
+@media (hover: hover) and (pointer: fine) {
+  .stremio-stream-item:hover {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+  }
 }
 
 .stremio-stream-title {
@@ -588,9 +594,11 @@ body {
   transition: transform 0.18s, background 0.2s, border-color 0.2s;
 }
 
-.platform-pill:hover {
-  transform: translateY(-2px);
-  border-color: rgba(255, 255, 255, 0.35);
+@media (hover: hover) and (pointer: fine) {
+  .platform-pill:hover {
+    transform: translateY(-2px);
+    border-color: rgba(255, 255, 255, 0.35);
+  }
 }
 
 .platform-pill.active,
@@ -676,7 +684,9 @@ body {
   font-weight: 800;
   cursor: pointer;
 }
-.btn-hero-play:hover { background: var(--gold); }
+@media (hover: hover) and (pointer: fine) {
+  .btn-hero-play:hover { background: var(--gold); }
+}
 .btn-hero-info {
   background: rgba(109, 109, 110, 0.65);
   color: #fff;
@@ -741,9 +751,11 @@ body {
   align-items: center;
   justify-content: center;
 }
-.row-scroll-wrapper:hover .row-arrow,
+@media (hover: hover) and (pointer: fine) {
+  .row-scroll-wrapper:hover .row-arrow { opacity: 1; }
+  .row-arrow:hover { background: var(--surface-3); }
+}
 .row-scroll-wrapper:focus-within .row-arrow { opacity: 1; }
-.row-arrow:hover { background: rgba(35, 45, 85, 0.95); }
 .row-arrow.left { left: 0; border-radius: 0 10px 10px 0; }
 .row-arrow.right { right: 0; border-radius: 10px 0 0 10px; }
 
@@ -952,10 +964,12 @@ body {
   transition: opacity 0.22s var(--ease-out), transform 0.22s var(--ease-out), background-color 0.2s ease, border-color 0.2s ease;
 }
 
-.floating-open-chat-btn:hover {
-  background: var(--surface-3);
-  border-color: var(--accent);
-  transform: translateY(-1px);
+@media (hover: hover) and (pointer: fine) {
+  .floating-open-chat-btn:hover {
+    background: var(--surface-3);
+    border-color: var(--accent);
+    transform: translateY(-1px);
+  }
 }
 
 .chat-unread-badge {
@@ -979,10 +993,12 @@ body {
   transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
 }
 
-.btn-chat-collapse:hover {
-  background: var(--accent-soft);
-  color: var(--text-primary);
-  border-color: var(--accent-border);
+@media (hover: hover) and (pointer: fine) {
+  .btn-chat-collapse:hover {
+    background: var(--accent-soft);
+    color: var(--text-primary);
+    border-color: var(--accent-border);
+  }
 }
 
 .player-poster-overlay {
@@ -1216,11 +1232,13 @@ body {
   font-weight: 800;
   cursor: pointer;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.75);
-  transition: transform 0.18s ease, filter 0.18s ease;
+  transition: transform 0.18s var(--ease-out), background-color 0.18s ease;
 }
-.join-session-play-btn:hover {
-  transform: scale(1.04);
-  filter: brightness(1.06);
+@media (hover: hover) and (pointer: fine) {
+  .join-session-play-btn:hover {
+    transform: scale(1.04);
+    background: var(--accent-hover);
+  }
 }
 .join-session-subtext {
   font-size: 0.8rem;
@@ -1276,7 +1294,9 @@ body {
   cursor: pointer;
   transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
 }
-.reaction-btn:hover { border-color: rgba(245, 197, 24, 0.55); transform: translateY(-1px); }
+@media (hover: hover) and (pointer: fine) {
+  .reaction-btn:hover { border-color: rgba(245, 197, 24, 0.55); transform: translateY(-1px); }
+}
 .reaction-btn.is-reacting { transform: scale(1.22); border-color: var(--gold); background: rgba(245, 197, 24, 0.18); }
 
 .seating-auditorium {
@@ -1537,13 +1557,7 @@ body {
 .movie-card,
 .catalog-card,
 .action-option-card {
-  transition: transform var(--duration-hover, 180ms) var(--ease-out);
-}
-
-.action-option-card:hover,
-.active-room-item:hover {
-  transform: translateY(-2px);
-  border-color: rgba(245, 197, 24, 0.38);
+  transition: transform var(--duration-hover, 180ms) var(--ease-out), border-color 160ms ease;
 }
 
 .btn-primary,
@@ -1553,16 +1567,23 @@ body {
 .btn-icon,
 .avatar-btn,
 .btn-close-floating {
-  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, filter 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+  transition: transform 0.16s var(--ease-out), border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease;
 }
 
-.btn-primary:hover:not(:disabled),
-.btn-blue-pill:hover:not(:disabled),
-.btn-gold:hover:not(:disabled),
-.btn-secondary:hover:not(:disabled),
-.avatar-btn:hover {
-  transform: translateY(-1px);
-  filter: brightness(1.07);
+@media (hover: hover) and (pointer: fine) {
+  .action-option-card:hover,
+  .active-room-item:hover {
+    transform: translateY(-2px);
+    border-color: rgba(245, 197, 24, 0.38);
+  }
+
+  .btn-primary:hover:not(:disabled),
+  .btn-blue-pill:hover:not(:disabled),
+  .btn-gold:hover:not(:disabled),
+  .btn-secondary:hover:not(:disabled),
+  .avatar-btn:hover {
+    transform: translateY(-1px);
+  }
 }
 
 .btn-primary:active:not(:disabled),
@@ -1600,12 +1621,14 @@ body {
 }
 
 .cinema-seat {
-  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.24s ease, border-color 0.22s ease, background 0.24s ease;
+  transition: transform 0.18s var(--ease-out), border-color 0.18s ease, background-color 0.18s ease;
 }
 
-.cinema-seat:hover:not(.occupied) {
-  transform: translateY(-3px) scale(1.03);
-  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(245, 197, 24, 0.35);
+@media (hover: hover) and (pointer: fine) {
+  .cinema-seat:hover:not(.occupied) {
+    transform: translateY(-3px) scale(1.03);
+    border-color: var(--accent-border);
+  }
 }
 
 .cinema-seat:active {
@@ -1852,10 +1875,15 @@ body {
   transition: border-color 0.18s ease, background 0.18s ease;
 }
 
-.ident-candidate-card:hover,
+@media (hover: hover) and (pointer: fine) {
+  .ident-candidate-card:hover {
+    border-color: var(--accent);
+    background: var(--surface-3);
+  }
+}
 .ident-candidate-card:focus-visible {
-  border-color: var(--gold, #e5a93c);
-  background: rgba(30, 41, 59, 0.92);
+  border-color: var(--accent);
+  background: var(--surface-3);
 }
 
 .ident-candidate-thumb {
@@ -2276,7 +2304,7 @@ body {
 .admin-upload-bar-fill {
   height: 100%;
   background: linear-gradient(90deg, var(--accent), var(--accent-hover));
-  transition: width 0.2s ease;
+  transition: opacity 0.15s ease;
 }
 
 @media (prefers-reduced-motion: reduce) {

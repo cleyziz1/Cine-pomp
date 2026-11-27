@@ -2465,21 +2465,74 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
   .stream-card:hover .stream-card-hover { opacity: 0; }
 }
 
-/* --- 8b. Break-UI Hardening ----------------------------------------------- */
+/* --- 8b. Break-UI Hardening & Empty States -------------------------------- */
+
+.row-track,
+.platform-hub-bar,
+.main-nav-tabs {
+  touch-action: pan-x;
+}
 
 .stream-card-info,
 .movie-info-text,
 .chat-msg-header,
-.seating-header > div { min-width: 0; }
+.seating-header > div,
+.addon-row-item > div,
+.section-title-row > * {
+  min-width: 0;
+}
+
 .movie-info-text { flex: 1; }
 .movie-poster-mini { flex-shrink: 0; }
 #navMovieShort { display: inline-block; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+#roomNameDisplay { display: inline-block; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .room-now-playing-banner { max-width: min(360px, 60vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.detail-title { overflow-wrap: anywhere; }
+.detail-title,
+#searchResultsTitle,
+.addon-row-item strong {
+  overflow-wrap: anywhere;
+}
 .chat-author { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
 .chat-time { flex-shrink: 0; }
 
-/* --- 9. Responsive & Mobile-Native (refined further in Stage 4) ----------- */
+.empty-catalog-state {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 0.65rem;
+  padding: 3.25rem 1.5rem;
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  border-top-color: var(--specular-top);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
+}
+
+.empty-catalog-icon {
+  font-size: 2.2rem;
+  line-height: 1;
+}
+
+.empty-catalog-state h3 {
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  font-weight: 800;
+  color: var(--accent);
+  margin: 0;
+}
+
+.empty-catalog-state p {
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  max-width: 46ch;
+  line-height: 1.55;
+  margin: 0;
+}
+
+/* --- 9. Responsive & Mobile-Native App Polish ----------------------------- */
 
 @media (pointer: coarse) {
   input, textarea, select { font-size: 16px !important; }
@@ -2507,7 +2560,7 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
   .cinema-topbar {
     padding: calc(0.45rem + env(safe-area-inset-top, 0px)) max(0.75rem, env(safe-area-inset-right, 0px)) 0.48rem max(0.75rem, env(safe-area-inset-left, 0px));
     gap: 0.4rem;
-    background: rgba(6, 7, 13, 0.9);
+    background: rgba(7, 8, 12, 0.92);
     backdrop-filter: blur(20px) saturate(160%);
     -webkit-backdrop-filter: blur(20px) saturate(160%);
     border-bottom: 1px solid var(--border-subtle);
@@ -2533,20 +2586,28 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
   .streaming-rows-container { padding: 1.4rem max(0.85rem, env(safe-area-inset-left, 0px)) 3.5rem max(0.85rem, env(safe-area-inset-right, 0px)); gap: 2rem; }
   .platform-hub-bar { padding: 0.8rem max(0.85rem, env(safe-area-inset-left, 0px)) 0.35rem; }
   .poster-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.85rem; }
-  .cine-custom-controls { left: 6px; right: 6px; bottom: 6px; padding: 0.55rem 0.7rem; }
-  .cine-controls-left, .cine-controls-right { gap: 0.35rem; }
-  .cine-volume-slider { width: 48px; }
-  .sony-time-label { font-size: 0.7rem; padding: 0.18rem 0.45rem; }
+  .cinema-layout { padding: 0.65rem max(0.65rem, env(safe-area-inset-left, 0px)) 1.5rem max(0.65rem, env(safe-area-inset-right, 0px)); gap: 0.85rem; }
+  .cine-custom-controls { left: 6px; right: 6px; bottom: 6px; padding: 0.5rem 0.62rem; gap: 0.35rem; }
+  .cine-controls-row { flex-wrap: wrap; gap: 0.35rem; }
+  .cine-controls-left, .cine-controls-right { gap: 0.28rem; }
+  .cine-volume-slider { display: none; }
+  .cine-volume-box { padding: 0; border: none; background: transparent; }
+  .sony-ctrl-btn.text-btn span { display: none; }
+  .sony-time-label { font-size: 0.68rem; padding: 0.16rem 0.42rem; }
   .seating-auditorium { padding: 0.95rem 0.85rem 1.15rem; }
   .chat-input-bar { padding-bottom: calc(0.7rem + env(safe-area-inset-bottom, 0px)); }
   .detail-backdrop { height: 220px; }
   .detail-title { font-size: 1.45rem; }
   .detail-body { padding: 0.5rem 1.1rem calc(1.25rem + env(safe-area-inset-bottom, 0px)); }
+  .admin-modal-header { padding: 1rem 1.1rem 0.65rem; }
+  .admin-modal-body { padding: 0.85rem 1.1rem calc(1.25rem + env(safe-area-inset-bottom, 0px)); }
+  .admin-category-year-grid { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 380px) {
   .form-row { grid-template-columns: 1fr; }
   .avatar-picker { grid-template-columns: repeat(4, 1fr); }
+  .topbar-right #copyInviteBtn { display: none; }
 }
 
 @media (min-width: 1680px) {
@@ -2558,6 +2619,16 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
 
+  html[data-intro="active"] .cinema-topbar,
+  html[data-intro="active"] #heroBackdropMedia,
+  html[data-intro="active"] .hero-badges,
+  html[data-intro="active"] .hero-title,
+  html[data-intro="active"] .hero-overview,
+  html[data-intro="active"] .hero-buttons,
+  html[data-intro="active"] #catalogCategoryBar,
+  .catalog-row.row-revealed .row-header,
+  .catalog-row.row-revealed .stream-card,
+  .detail-kenburns-layer,
   #streamingHomeView:not(.hidden),
   #cinemaRoomView:not(.hidden),
   .chat-msg,
@@ -2569,15 +2640,20 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
   .modal-backdrop:not(.hidden) .lobby-card,
   .modal-backdrop:not(.hidden) .detail-modal-card,
   .native-sources-drawer:not(.hidden) {
-    animation: cineScrimIn 180ms ease 0ms both;
+    animation: cineScrimIn 160ms ease 0ms both;
     transform: none;
   }
 
-  .skeleton-card, .stream-card-poster .poster-skeleton { animation: none; }
+  .skeleton-card::after,
+  .stream-card-poster .poster-skeleton::after {
+    animation: none;
+  }
 
   .stream-card,
   .stream-card-poster img,
   .card-scene-preview,
+  .cinema-seat,
+  .reaction-btn,
   .btn-primary, .btn-gold, .btn-hero-play, .btn-blue-pill, .btn-secondary, .btn-hero-info,
   .platform-pill, .nav-tab, .sony-ctrl-btn, .cine-custom-controls, .player-floating-back-btn {
     transition-property: opacity, background-color, color, border-color;

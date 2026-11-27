@@ -81,20 +81,20 @@ html, body {
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
-  border-radius: 10px;
+  border-radius: 999px;
   border: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.05);
   color: var(--text);
-  padding: 0.5rem 0.9rem;
+  padding: 0.5rem 0.95rem;
   font-size: 0.84rem;
   font-weight: 600;
   cursor: pointer;
-  transition: border-color 0.2s ease, background 0.2s ease;
+  touch-action: manipulation;
+  transition: transform 140ms var(--ease-out, ease), border-color 160ms ease, background-color 160ms ease, color 160ms ease;
 }
 
-.btn:hover:not(:disabled) {
-  border-color: var(--border-gold);
-  background: rgba(255, 255, 255, 0.1);
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .btn:disabled {
@@ -103,14 +103,22 @@ html, body {
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, #e5a93c, #c8861e);
-  color: #111;
+  background: var(--gold);
+  color: #08090d;
   border-color: transparent;
+  font-weight: 700;
 }
 
-.btn-primary:hover:not(:disabled) {
-  filter: brightness(1.06);
-  background: linear-gradient(135deg, #f0b94f, #d39125);
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover:not(:disabled) {
+    border-color: var(--border-gold);
+    background: rgba(255, 255, 255, 0.1);
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    background: #ffd43b;
+    color: #08090d;
+  }
 }
 
 .btn-active {

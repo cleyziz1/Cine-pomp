@@ -2272,7 +2272,7 @@
       searchResultsGrid.innerHTML =
         filtered.length > 0
           ? filtered.map((m) => createPosterCardHtml(m)).join('')
-          : '<p style="color:var(--text-muted);">Nenhum filme encontrado com esse termo no catálogo.</p>';
+          : '<div class="empty-catalog-state"><span class="empty-catalog-icon">🎬</span><h3>Nenhum filme encontrado</h3><p>Nenhum filme encontrado com esse termo no catálogo.</p></div>';
       bindPosterCardClicks(searchResultsGrid);
       return;
     }
@@ -2900,9 +2900,10 @@
   function renderStreamingRows(rows) {
     if (!rows || rows.length === 0) {
       streamingRowsContainer.innerHTML = `
-        <div style="text-align:center; padding: 3rem 1rem; background: var(--bg-panel); border-radius: 16px; border: 1px solid var(--border-color);">
-          <h3 style="color: var(--gold); margin-bottom: 0.5rem;">Catálogo vazio</h3>
-          <p style="color: var(--text-muted); margin-bottom: 1.2rem;">Nenhum filme disponível no momento. Assim que novos títulos forem adicionados, eles aparecerão aqui organizados por categoria.</p>
+        <div class="empty-catalog-state">
+          <span class="empty-catalog-icon">🍿</span>
+          <h3>Catálogo vazio</h3>
+          <p>Nenhum filme disponível no momento. Assim que novos títulos forem adicionados, eles aparecerão aqui organizados por categoria.</p>
           <button id="emptyStateAddBtn" class="btn-gold btn-large admin-only ${isAdminUser() ? '' : 'hidden'}">Gerenciar catálogo</button>
         </div>
       `;
@@ -3022,7 +3023,7 @@
         ${
           count > 0
             ? `<div class="poster-grid">${filteredMovies.map((item, idx) => createPosterCardHtml(item, idx < 6)).join('')}</div>`
-            : '<p style="color:var(--text-muted); padding: 1.5rem 0;">Nenhum filme encontrado nesta categoria.</p>'
+            : '<div class="empty-catalog-state"><span class="empty-catalog-icon">🎞️</span><h3>Categoria vazia</h3><p>Nenhum filme encontrado nesta categoria.</p></div>'
         }
       </div>
     `;
