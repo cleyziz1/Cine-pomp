@@ -6551,10 +6551,27 @@
     }
   }
 
+  function syncMuteIconUi(muted) {
+    if (!nativeMuteBtn) return;
+    const highIcon = nativeMuteBtn.querySelector('.icon-vol-high');
+    const mutedIcon = nativeMuteBtn.querySelector('.icon-vol-muted');
+    if (highIcon && mutedIcon) {
+      highIcon.classList.toggle('hidden', Boolean(muted));
+      mutedIcon.classList.toggle('hidden', !muted);
+    } else {
+      nativeMuteBtn.textContent = muted ? '🔇' : '🔊';
+    }
+    nativeMuteBtn.classList.toggle('is-muted', Boolean(muted));
+  }
+
   function applyAudioMuteAndVolumeUi() {
     const effectivelyMuted = userAudioMuted || userAudioVolume === 0;
-    if (nativeMuteBtn) nativeMuteBtn.textContent = effectivelyMuted ? '🔇' : '🔊';
-    if (nativeVolumeBar) nativeVolumeBar.value = String(effectivelyMuted ? 0 : userAudioVolume);
+    syncMuteIconUi(effectivelyMuted);
+    if (nativeVolumeBar) {
+      const volVal = effectivelyMuted ? 0 : userAudioVolume;
+      nativeVolumeBar.value = String(volVal);
+      nativeVolumeBar.style.setProperty('--vol-pct', `${Math.round(volVal * 100)}%`);
+    }
     if (compatSidecarAudioActive && compatSidecarAudio && !compatSidecarFallbackToNative) {
       
       if (!nativeVideo.muted) nativeVideo.muted = true;
@@ -7478,7 +7495,7 @@
       p.catch(() => {
         showJoinSessionAutoplayOverlay();
         nativeVideo.muted = true;
-        if (nativeMuteBtn) nativeMuteBtn.textContent = '🔇';
+        syncMuteIconUi(true);
         nativeVideo
           .play()
           .then(() => {
@@ -8124,10 +8141,50 @@
     }
   }
 
+  const nativeSpeedBtn = document.getElementById('nativeSpeedBtn');
+  const SPEED_CYCLE_RATES = [1, 1.25, 1.5, 0.75];
+
+  function updateSpeedControlsUi(rateValue) {
+    const rate = Number(rateValue) > 0 ? Number(rateValue) : 1;
+    const rounded = Math.round(rate * 100) / 100;
+    if (nativeSpeedBtn) {
+      nativeSpeedBtn.textContent = `${rounded}x`;
+      nativeSpeedBtn.classList.toggle('is-active-rate', Math.abs(rounded - 1) > 0.04);
+    }
+    document.querySelectorAll('.speed-option').forEach((opt) => {
+      const optRate = Number(opt.dataset.speed) || 1;
+      opt.classList.toggle('active', Math.abs(optRate - rounded) < 0.04);
+    });
+  }
+
+  function updateFullscreenIconUi() {
+    if (!nativeFullscreenBtn) return;
+    const isFs = Boolean(document.fullscreenElement);
+    const enterIcon = nativeFullscreenBtn.querySelector('.icon-fs-enter');
+    const exitIcon = nativeFullscreenBtn.querySelector('.icon-fs-exit');
+    if (enterIcon && exitIcon) {
+      enterIcon.classList.toggle('hidden', isFs);
+      exitIcon.classList.toggle('hidden', !isFs);
+    }
+    nativeFullscreenBtn.title = isFs ? 'Sair da Tela Cheia (F / Esc)' : 'Tela Cheia (F)';
+  }
+  document.addEventListener('fullscreenchange', updateFullscreenIconUi);
+
   function updateCustomPlayerUi() {
     const isPaused = nativeVideo.paused;
-    nativePlayPauseBtn.textContent = isPaused ? '▶' : '⏸';
+    const playIcon = nativePlayPauseBtn ? nativePlayPauseBtn.querySelector('.icon-play') : null;
+    const pauseIcon = nativePlayPauseBtn ? nativePlayPauseBtn.querySelector('.icon-pause') : null;
+    if (playIcon && pauseIcon) {
+      playIcon.classList.toggle('hidden', !isPaused);
+      pauseIcon.classList.toggle('hidden', isPaused);
+    } else if (nativePlayPauseBtn) {
+      nativePlayPauseBtn.textContent = isPaused ? '▶' : '⏸';
+    }
+    if (nativePlayPauseBtn) {
+      nativePlayPauseBtn.setAttribute('aria-label', isPaused ? 'Reproduzir vídeo' : 'Pausar vídeo');
+    }
     nativeCenterPlayBtn.classList.toggle('playing', !isPaused);
+    updateSpeedControlsUi(nativeVideo.playbackRate || 1);
 
     const cur = nativeVideo.currentTime || 0;
     const dur = getEffectiveDuration();
@@ -8311,17 +8368,35 @@
     showPlayerControlsAndScheduleHide();
   });
 
+  function applyPlaybackSpeedRate(rate) {
+    if (!iCanControl()) return;
+    const validRate = Number(rate) > 0 ? Number(rate) : 1;
+    nativeVideo.playbackRate = validRate;
+    updateSpeedControlsUi(validRate);
+    sendRoomAction('playback_command', {
+      action: 'seek',
+      currentTime: nativeVideo.currentTime,
+      playbackRate: validRate
+    });
+  }
+
+  if (nativeSpeedBtn) {
+    nativeSpeedBtn.addEventListener('click', () => {
+      if (!iCanControl()) return;
+      const curRate = Math.round((nativeVideo.playbackRate || 1) * 100) / 100;
+      const idx = SPEED_CYCLE_RATES.findIndex((r) => Math.abs(r - curRate) < 0.04);
+      const nextRate = SPEED_CYCLE_RATES[(idx + 1) % SPEED_CYCLE_RATES.length];
+      applyPlaybackSpeedRate(nextRate);
+      showPlayerControlsAndScheduleHide();
+    });
+  }
+
   document.querySelectorAll('.speed-option').forEach((opt) => {
     opt.addEventListener('click', () => {
       if (!iCanControl()) return;
       const rate = Number(opt.dataset.speed) || 1;
-      nativeVideo.playbackRate = rate;
       nativeSourcesDrawer.classList.add('hidden');
-      sendRoomAction('playback_command', {
-        action: 'seek',
-        currentTime: nativeVideo.currentTime,
-        playbackRate: rate
-      });
+      applyPlaybackSpeedRate(rate);
     });
   });
 
@@ -8330,15 +8405,17 @@
     sendRoomAction('trigger_clapperboard', { targetTime: nativeVideo.currentTime || 0 });
   });
 
-  nativeFullscreenBtn.addEventListener('click', () => {
+  function toggleNativeFullscreen() {
     if (!document.fullscreenElement) {
       screenWrapper.requestFullscreen().catch(() => {});
     } else {
       document.exitFullscreen().catch(() => {});
     }
-  });
+  }
 
-  const PLAYER_CONTROLS_IDLE_MS = 3000;
+  nativeFullscreenBtn.addEventListener('click', toggleNativeFullscreen);
+
+  const PLAYER_CONTROLS_IDLE_MS = 2800;
   let controlsInactivityTimer = null;
   let isHoveringControlsOrMenu = false;
   let isDraggingSeekOrVolume = false;
@@ -8426,8 +8503,65 @@
   });
 
   document.addEventListener('keydown', (e) => {
-    if (cinemaRoomView && !cinemaRoomView.classList.contains('hidden')) {
-      showPlayerControlsAndScheduleHide();
+    if (!cinemaRoomView || cinemaRoomView.classList.contains('hidden')) return;
+    showPlayerControlsAndScheduleHide();
+
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    const openModal = document.querySelector('.modal-backdrop:not(.hidden)');
+    if (openModal) return;
+
+    const target = e.target;
+    const tag = target && target.tagName ? String(target.tagName).toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || (target && target.isContentEditable)) {
+      return;
+    }
+
+    const key = e.key;
+    const lower = String(key || '').toLowerCase();
+
+    if (key === ' ' || lower === 'k') {
+      if (key === ' ' && (tag === 'button' || tag === 'a' || tag === 'summary')) return;
+      e.preventDefault();
+      toggleNativePlayPause();
+      return;
+    }
+    if (key === 'ArrowLeft' || lower === 'j') {
+      if (!iCanControl()) return;
+      e.preventDefault();
+      nativeVideo.currentTime = Math.max(0, (nativeVideo.currentTime || 0) - 10);
+      return;
+    }
+    if (key === 'ArrowRight' || lower === 'l') {
+      if (!iCanControl()) return;
+      e.preventDefault();
+      const dur = getEffectiveDuration() || 99999;
+      nativeVideo.currentTime = Math.min(dur, (nativeVideo.currentTime || 0) + 10);
+      return;
+    }
+    if (key === 'ArrowUp') {
+      e.preventDefault();
+      userAudioMuted = false;
+      userAudioVolume = Math.min(1, Math.round(((userAudioVolume || 0) + 0.1) * 100) / 100);
+      applyAudioMuteAndVolumeUi();
+      return;
+    }
+    if (key === 'ArrowDown') {
+      e.preventDefault();
+      userAudioVolume = Math.max(0, Math.round(((userAudioVolume || 0) - 0.1) * 100) / 100);
+      userAudioMuted = userAudioVolume === 0;
+      applyAudioMuteAndVolumeUi();
+      return;
+    }
+    if (lower === 'm') {
+      e.preventDefault();
+      userAudioMuted = !userAudioMuted;
+      if (!userAudioMuted && userAudioVolume === 0) userAudioVolume = 1;
+      applyAudioMuteAndVolumeUi();
+      return;
+    }
+    if (lower === 'f') {
+      e.preventDefault();
+      toggleNativeFullscreen();
     }
   });
 
@@ -9447,13 +9581,15 @@
 
   function createChatMessageNode(msg) {
     if (!msg || msg.type === 'system') return null;
+    const isMineMsg = Boolean((myPublicId && msg.publicId === myPublicId) || (mySocketId && msg.socketId === mySocketId));
     const div = document.createElement('div');
-    div.className = 'chat-msg';
+    div.className = isMineMsg ? 'chat-msg is-mine' : 'chat-msg';
 
     const header = document.createElement('div');
     header.className = 'chat-msg-header';
 
     const left = document.createElement('div');
+    left.className = 'chat-msg-author-group';
     const author = document.createElement('span');
     author.className = 'chat-author';
     author.textContent = `${msg.avatar || '🍿'} ${msg.userName || 'Participante'}`;

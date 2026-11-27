@@ -133,18 +133,18 @@
 
   
   <div id="driveManagerModal" class="modal-backdrop hidden">
-    <div class="detail-modal-card" style="max-width: 960px;">
-      <div class="modal-header" style="padding: 1.25rem 1.75rem 0.5rem;">
+    <div class="detail-modal-card admin-modal-shell">
+      <div class="modal-header admin-modal-header">
         <div>
-          <h2 style="color: var(--gold);">☁️ Central do Seu Google Drive (5TB) — Modo Administrador</h2>
-          <p style="font-size: 0.84rem; color: var(--text-muted); margin-top: 2px;">
+          <h2 class="admin-modal-title">☁️ Central do Seu Google Drive (5TB) — Modo Administrador</h2>
+          <p class="admin-modal-subtitle">
             Sincronize uma pasta inteira do Google Drive, adicione/edite filmes ou reconcilie arquivos excluídos no Drive
           </p>
         </div>
-        <button id="closeDriveManagerBtn" class="btn-icon" title="Fechar">✕</button>
+        <button id="closeDriveManagerBtn" class="btn-icon" title="Fechar" aria-label="Fechar painel administrativo">✕</button>
       </div>
 
-      <div class="detail-body" style="padding-top: 0.75rem;">
+      <div class="detail-body admin-modal-body">
         <div id="adminDriveStatusBanner" class="admin-drive-status-banner readonly" role="status" aria-live="polite">
           <div class="admin-drive-status-main">
             <span id="adminDriveStatusText">Verificando estado do Google Drive...</span>
@@ -155,7 +155,7 @@
 
         <div class="detail-actions-grid">
           
-          <div class="action-option-card" style="border-color: var(--accent-border);">
+          <div class="action-option-card admin-card-accent">
             <div class="option-header">
               <span class="option-icon">📂</span>
               <div>
@@ -168,7 +168,7 @@
               </div>
             </div>
 
-            <div id="autoSyncStatusBadge" style="margin-bottom:0.65rem; padding:0.5rem 0.75rem; border-radius:var(--radius-sm); background:var(--accent-soft); border:1px solid var(--accent-border); color:var(--accent-text); font-size:0.76rem; display:flex; align-items:center; justify-content:space-between; gap:0.5rem; flex-wrap:wrap;">
+            <div id="autoSyncStatusBadge" class="admin-autosync-badge">
               <span>🔒 <strong>Sincronização Manual Controlada</strong> — filmes excluídos não voltam ao atualizar a página</span>
             </div>
 
@@ -195,7 +195,7 @@
               <button type="submit" id="syncFolderSubmitBtn" class="btn-blue-pill btn-large">
                 🔄 Escanear Pasta do Drive & Importar Filmes
               </button>
-              <button type="button" id="reconcileDriveBtn" class="btn-secondary btn-sm" style="width:100%;">
+              <button type="button" id="reconcileDriveBtn" class="btn-secondary btn-sm admin-full-btn">
                 🧹 Verificar Integridade & Limpar Filmes Excluídos do Drive
               </button>
               <div id="syncFolderStatus" class="status-msg hidden"></div>
@@ -203,7 +203,7 @@
           </div>
 
           
-          <div class="action-option-card" style="border-color: rgba(245, 197, 24, 0.45);">
+          <div class="action-option-card admin-card-accent">
             <div class="option-header">
               <span class="option-icon">🎬</span>
               <div>
@@ -216,12 +216,11 @@
 
             <form id="addSingleMovieForm" class="option-controls">
               <input type="hidden" id="singleMovieIdInput" value="" />
-              <div style="display:flex; gap:0.45rem;">
+              <div class="admin-inline-row">
                 <input
                   type="text"
                   id="singleMovieTitle"
-                  class="detail-input"
-                  style="flex:1;"
+                  class="detail-input admin-flex-1"
                   placeholder="Nome do Filme (ex: Homem-Aranha: Um Novo Dia)"
                   required
                 />
@@ -238,7 +237,7 @@
                 required
               />
 
-              <div style="display:grid; grid-template-columns: 1fr 95px; gap:0.45rem;">
+              <div class="admin-category-year-grid">
                 <select id="singleMovieCategory" class="toolbar-select">
                   <option value="Auto">✨ Categoria Automática</option>
                   <option value="Ação">Ação</option>
@@ -269,7 +268,7 @@
                   <span id="singleMovieGenresCount" class="admin-genre-count">0/3 selecionados</span>
                 </div>
                 <div id="singleMovieGenresPicker" class="admin-genre-picker" role="group" aria-label="Gêneros canônicos"></div>
-                <label class="admin-checkbox-row" style="margin-top:0.35rem;">
+                <label class="admin-checkbox-row admin-mt-xs">
                   <input type="checkbox" id="singleMovieGenresLocked" />
                   <span>🔒 Travar categorias (impedir sobrescrita automática)</span>
                 </label>
@@ -298,13 +297,13 @@
                     accept="image/jpeg,image/png,image/webp"
                     class="detail-input"
                   />
-                  <div style="font-size:0.7rem; color:var(--text-muted); margin-top:3px;">Formatos aceitos: JPG, PNG ou WebP (máx. 5 MB).</div>
+                  <div class="admin-field-hint">Formatos aceitos: JPG, PNG ou WebP (máx. 5 MB).</div>
                 </div>
 
                 <div class="admin-cover-preview-row">
                   <img id="editCoverPreviewImg" src="/assets/poster-placeholder.svg" alt="Pré-visualização da capa" class="admin-cover-preview-thumb" />
-                  <div style="min-width:0; flex:1;">
-                    <div style="font-size:0.74rem; color:#e2e8f0; font-weight:600;">Pré-visualização da capa</div>
+                  <div class="admin-preview-meta">
+                    <div class="admin-preview-label">Pré-visualização da capa</div>
                     <div id="editCoverValidationMsg" class="admin-cover-validation">Nenhuma alteração pendente de capa.</div>
                   </div>
                 </div>
@@ -328,8 +327,8 @@
                 <span id="saveStatusDriveBadge" class="admin-save-pill">Drive: —</span>
               </div>
 
-              <div style="display:flex; gap:0.5rem;">
-                <button type="submit" id="saveSingleMovieBtn" class="btn-gold btn-large" style="flex:1;">
+              <div class="admin-inline-row">
+                <button type="submit" id="saveSingleMovieBtn" class="btn-gold btn-large admin-flex-1">
                   ➕ Salvar no Catálogo do Drive
                 </button>
                 <button type="button" id="cancelEditMovieBtn" class="btn-secondary btn-sm hidden">
@@ -340,7 +339,7 @@
           </div>
         </div>
 
-        <div class="admin-catalog-tabs-wrap" style="margin-top: 0.75rem;">
+        <div class="admin-catalog-tabs-wrap">
           <div class="admin-catalog-tabs" role="tablist" aria-label="Abas do gerenciador">
             <button type="button" id="adminTabActiveBtn" class="admin-tab-btn active" role="tab" aria-selected="true">
               🎞️ Filmes no Catálogo (<span id="managerMoviesCount">0</span>)
@@ -355,19 +354,18 @@
 
           <div id="adminActiveMoviesPanel" role="tabpanel">
             <div class="admin-list-filter-bar">
-              <label class="admin-checkbox-row" style="margin:0;">
+              <label class="admin-checkbox-row admin-m-0">
                 <input type="checkbox" id="mgrSelectAllVisibleCheckbox" />
                 <span>Selecionar visíveis</span>
               </label>
               <input
                 type="search"
                 id="mgrSearchFilterInput"
-                class="detail-input"
-                style="max-width:220px; padding:0.32rem 0.6rem; font-size:0.76rem;"
+                class="detail-input admin-filter-search"
                 placeholder="Filtrar filmes..."
                 aria-label="Filtrar lista administrativa"
               />
-              <div style="display:flex; gap:0.35rem; flex-wrap:wrap; align-items:center;">
+              <div class="admin-filter-pills">
                 <button type="button" id="mgrFilterAllBtn" class="btn-secondary btn-xs active">Todos</button>
                 <button type="button" id="mgrFilterUncategorizedBtn" class="btn-secondary btn-xs">
                   🏷️ Sem categoria (<span id="mgrUncategorizedCount">0</span>)
@@ -384,7 +382,7 @@
 
             <div id="adminBulkActionBar" class="admin-bulk-bar hidden" role="region" aria-label="Ações em massa">
               <span id="adminBulkSelectedCount">0 selecionados</span>
-              <div style="display:flex; gap:0.45rem; align-items:center;">
+              <div class="admin-filter-pills">
                 <button type="button" id="adminBulkDeleteBtn" class="btn-danger-solid btn-sm">🗑️ Excluir selecionados</button>
                 <button type="button" id="adminBulkClearBtn" class="btn-secondary btn-xs">Limpar seleção</button>
               </div>
@@ -392,14 +390,14 @@
 
             <div id="adminBulkResultsPanel" class="admin-bulk-results hidden" aria-live="polite"></div>
 
-            <div id="managerMoviesList" class="stremio-addons-list" style="max-height: 290px;"></div>
+            <div id="managerMoviesList" class="stremio-addons-list admin-list-md"></div>
           </div>
 
           <div id="adminRemovedMoviesPanel" class="hidden" role="tabpanel">
-            <p style="font-size:0.76rem; color:var(--text-muted); margin-bottom:0.5rem;">
+            <p class="admin-panel-note">
               Lápides registradas impedem que filmes excluídos voltem ao atualizar o catálogo. Restaure quando desejar.
             </p>
-            <div id="removedMoviesList" class="stremio-addons-list" style="max-height: 260px;"></div>
+            <div id="removedMoviesList" class="stremio-addons-list admin-list-sm"></div>
           </div>
 
           <div id="adminUploadPanel" class="hidden" role="tabpanel">
@@ -407,9 +405,9 @@
               <span id="uploadReplaceContextText">Substituindo arquivo</span>
               <button type="button" id="cancelReplaceModeBtn" class="btn-secondary btn-xs">Cancelar substituição</button>
             </div>
-            <form id="adminResumableUploadForm" class="option-controls" style="gap:0.55rem;">
+            <form id="adminResumableUploadForm" class="option-controls">
               <input type="hidden" id="uploadReplaceMovieIdInput" value="" />
-              <div style="display:grid; grid-template-columns:1fr 110px; gap:0.45rem;">
+              <div class="admin-category-year-grid">
                 <input type="text" id="uploadVideoTitleInput" class="detail-input" placeholder="Título do filme" required />
                 <input type="text" id="uploadVideoYearInput" class="detail-input" placeholder="Ano" />
               </div>
@@ -429,7 +427,7 @@
                 class="detail-input"
                 required
               />
-              <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+              <div class="admin-filter-pills">
                 <button type="submit" id="startResumableUploadBtn" class="btn-gold btn-sm">☁️ Enviar filme</button>
                 <button type="button" id="pauseUploadBtn" class="btn-secondary btn-sm hidden">⏸ Pausar</button>
                 <button type="button" id="resumeUploadBtn" class="btn-blue-pill btn-sm hidden">▶ Retomar</button>
@@ -438,9 +436,9 @@
               </div>
               <div id="uploadProgressBox" class="admin-upload-progress hidden">
                 <div class="admin-upload-bar-track">
-                  <div id="uploadProgressBarFill" class="admin-upload-bar-fill" style="width:0%;"></div>
+                  <div id="uploadProgressBarFill" class="admin-upload-bar-fill"></div>
                 </div>
-                <div id="uploadProgressLabel" style="font-size:0.73rem; color:#cbd5e1; margin-top:4px;">0%</div>
+                <div id="uploadProgressLabel" class="admin-upload-progress-label">0%</div>
               </div>
               <div id="uploadStatusMessage" class="status-msg hidden"></div>
             </form>
@@ -448,21 +446,21 @@
         </div>
 
         
-        <div id="movieIdentificationSection" style="margin-top: 1rem; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 0.85rem;">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.55rem; flex-wrap:wrap;">
+        <div id="movieIdentificationSection" class="admin-section-block">
+          <div class="admin-section-head">
             <div>
-              <h4 style="color:#fff; margin:0;">Capas e identificação (<span id="movieIdentSummaryBadge">carregando...</span>)</h4>
-              <div id="movieIdentLastSyncText" style="font-size:0.72rem; color:var(--text-muted); margin-top:2px;">Última sincronização: -</div>
+              <h4 class="admin-section-title">Capas e identificação (<span id="movieIdentSummaryBadge">carregando...</span>)</h4>
+              <div id="movieIdentLastSyncText" class="admin-section-sub">Última sincronização: -</div>
             </div>
-            <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
+            <div class="admin-filter-pills">
               <button type="button" id="runBatchIdentifyBtn" class="btn-gold btn-sm">✨ Corrigir todas as capas</button>
               <button type="button" id="refreshMovieIdentBtn" class="btn-secondary btn-sm">↻ Atualizar</button>
             </div>
           </div>
-          <div id="batchIdentifyProgress" class="hidden" style="margin-bottom:0.5rem; padding:0.55rem 0.75rem; border-radius:var(--radius-sm); background:var(--accent-soft); border:1px solid var(--accent-border); font-size:0.76rem; color:var(--accent-text);"></div>
+          <div id="batchIdentifyProgress" class="admin-batch-progress hidden"></div>
           <div id="batchIdentifyItemResults" class="admin-bulk-results hidden"></div>
-          <div id="movieIdentKpis" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:0.45rem; margin-bottom:0.65rem; font-size:0.74rem;"></div>
-          <div id="movieIdentFilterBar" style="display:flex; gap:0.35rem; flex-wrap:wrap; margin-bottom:0.55rem;">
+          <div id="movieIdentKpis" class="admin-kpi-grid"></div>
+          <div id="movieIdentFilterBar" class="admin-filter-pills admin-mb-sm">
             <button type="button" class="btn-secondary btn-sm ident-filter-btn active" data-ident-filter="all">Todos</button>
             <button type="button" class="btn-secondary btn-sm ident-filter-btn" data-ident-filter="verified">✔ Capas OK</button>
             <button type="button" class="btn-secondary btn-sm ident-filter-btn" data-ident-filter="pending">⏳ Pendentes</button>
@@ -470,37 +468,37 @@
             <button type="button" class="btn-secondary btn-sm ident-filter-btn" data-ident-filter="missing">✖ Sem capa</button>
             <button type="button" class="btn-secondary btn-sm ident-filter-btn" data-ident-filter="locked">🔒 Travadas</button>
           </div>
-          <div id="movieIdentList" class="stremio-addons-list" style="max-height: 360px;"></div>
-          <details style="margin-top:0.55rem;">
-            <summary style="cursor:pointer; font-size:0.76rem; color:var(--text-muted);">Histórico de processamento</summary>
-            <div id="identificationHistoryList" class="stremio-addons-list" style="max-height: 150px; margin-top:0.4rem;"></div>
+          <div id="movieIdentList" class="stremio-addons-list admin-list-lg"></div>
+          <details class="admin-history-details">
+            <summary>Histórico de processamento</summary>
+            <div id="identificationHistoryList" class="stremio-addons-list admin-list-xs"></div>
           </details>
         </div>
 
         
-        <div style="margin-top: 1rem; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 0.85rem;">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.55rem; flex-wrap:wrap;">
-            <h4 style="color:#fff; margin:0;">Integridade Audiovisual (<span id="healthSummaryBadge">carregando...</span>)</h4>
-            <div style="display:flex; gap:0.4rem;">
+        <div class="admin-section-block">
+          <div class="admin-section-head">
+            <h4 class="admin-section-title">Integridade Audiovisual (<span id="healthSummaryBadge">carregando...</span>)</h4>
+            <div class="admin-filter-pills">
               <button type="button" id="runAudiovisualAuditBtn" class="btn-gold btn-sm">▶ Executar Auditoria</button>
               <button type="button" id="refreshMoviesHealthBtn" class="btn-secondary btn-sm">Atualizar</button>
             </div>
           </div>
-          <div id="audiovisualAuditKpis" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(135px, 1fr)); gap:0.45rem; margin-bottom:0.65rem; font-size:0.74rem;"></div>
-          <div id="adminMoviesHealthList" class="stremio-addons-list" style="max-height: 240px;"></div>
+          <div id="audiovisualAuditKpis" class="admin-kpi-grid"></div>
+          <div id="adminMoviesHealthList" class="stremio-addons-list admin-list-sm"></div>
         </div>
       </div>
     </div>
   </div>
 
-  <div id="adminDeleteConfirmModal" class="modal-backdrop hidden" style="z-index: 10060;">
-    <div class="detail-modal-card" style="max-width: 540px;">
-      <div class="modal-header" style="padding: 1rem 1.4rem 0.5rem;">
-        <h3 style="color: var(--gold); margin:0;">🗑️ Excluir Filme do Catálogo</h3>
-        <button type="button" id="closeDeleteModalBtn" class="btn-icon" title="Fechar">✕</button>
+  <div id="adminDeleteConfirmModal" class="modal-backdrop admin-top-modal hidden">
+    <div class="detail-modal-card admin-modal-compact">
+      <div class="modal-header admin-modal-header">
+        <h3 class="admin-modal-title">🗑️ Excluir Filme do Catálogo</h3>
+        <button type="button" id="closeDeleteModalBtn" class="btn-icon" title="Fechar" aria-label="Fechar confirmação">✕</button>
       </div>
-      <div class="detail-body" style="padding-top: 0.65rem; display:flex; flex-direction:column; gap:0.75rem;">
-        <div id="deleteModalTargetSummary" style="font-size:0.86rem; color:#f8fafc; font-weight:600;"></div>
+      <div class="detail-body admin-delete-body">
+        <div id="deleteModalTargetSummary" class="admin-delete-summary"></div>
 
         <label class="admin-delete-option safe-option">
           <input type="radio" name="adminDeleteMode" id="deleteModeTrashRadio" value="trash" checked />
@@ -514,7 +512,7 @@
         </label>
 
         <div>
-          <label for="deleteModalReasonInput" style="font-size:0.74rem; color:var(--text-muted); display:block; margin-bottom:4px;">Motivo da exclusão (opcional, exibido na aba Removidos):</label>
+          <label for="deleteModalReasonInput" class="admin-field-label">Motivo da exclusão (opcional, exibido na aba Removidos):</label>
           <input type="text" id="deleteModalReasonInput" class="detail-input" placeholder="Ex.: Sem áudio compatível, duplicado..." maxlength="120" />
         </div>
 
@@ -527,15 +525,15 @@
               <p>Ação irreversível: remove o item do catálogo e apaga o arquivo permanentemente do Google Drive.</p>
             </div>
           </label>
-          <div id="permanentDeleteConfirmWrap" class="hidden" style="margin-top:0.55rem;">
-            <div style="font-size:0.74rem; color:#fecaca; margin-bottom:4px;">
-              Digite exatamente o título <strong id="permanentDeleteExpectedTitle" style="color:#fff;"></strong> para liberar a exclusão definitiva:
+          <div id="permanentDeleteConfirmWrap" class="admin-mt-xs hidden">
+            <div class="admin-danger-prompt">
+              Digite exatamente o título <strong id="permanentDeleteExpectedTitle"></strong> para liberar a exclusão definitiva:
             </div>
             <input type="text" id="permanentDeleteConfirmInput" class="detail-input" autocomplete="off" placeholder="Digite o título exato do filme" />
           </div>
         </div>
 
-        <div style="display:flex; justify-content:flex-end; gap:0.5rem; margin-top:0.25rem;">
+        <div class="admin-modal-footer-actions">
           <button type="button" id="cancelDeleteModalBtn" class="btn-secondary btn-sm">Cancelar</button>
           <button type="button" id="confirmDeleteModalBtn" class="btn-gold btn-sm">🗑️ Mover para a lixeira</button>
         </div>
@@ -549,33 +547,33 @@
   </div>
 
   
-  <div id="tmdbPickerModal" class="modal-backdrop hidden" style="z-index: 10050;">
-    <div class="detail-modal-card" style="max-width: 680px;">
-      <div class="modal-header" style="padding: 1rem 1.4rem 0.5rem;">
+  <div id="tmdbPickerModal" class="modal-backdrop admin-picker-modal hidden">
+    <div class="detail-modal-card admin-modal-medium">
+      <div class="modal-header admin-modal-header">
         <div>
-          <h3 id="tmdbPickerTitle" style="color: var(--gold); margin:0;">Selecionar Correspondência</h3>
-          <p id="tmdbPickerSubtitle" style="font-size: 0.78rem; color: var(--text-muted); margin-top:2px;"></p>
+          <h3 id="tmdbPickerTitle" class="admin-modal-title">Selecionar Correspondência</h3>
+          <p id="tmdbPickerSubtitle" class="admin-modal-subtitle"></p>
         </div>
-        <button id="closeTmdbPickerBtn" class="btn-icon" title="Fechar">✕</button>
+        <button id="closeTmdbPickerBtn" class="btn-icon" title="Fechar" aria-label="Fechar seletor TMDB">✕</button>
       </div>
-      <div class="detail-body" style="padding-top:0.65rem;">
-        <form id="tmdbPickerSearchForm" style="display:flex; gap:0.45rem; margin-bottom:0.75rem; flex-wrap:wrap;">
-          <input type="text" id="tmdbPickerQueryInput" class="detail-input" style="flex:1; min-width:180px;" placeholder="Pesquisar título no TMDB..." required />
-          <input type="text" id="tmdbPickerYearInput" class="detail-input" style="width:86px;" placeholder="Ano" />
+      <div class="detail-body admin-modal-body">
+        <form id="tmdbPickerSearchForm" class="admin-picker-search-form">
+          <input type="text" id="tmdbPickerQueryInput" class="detail-input admin-flex-1" placeholder="Pesquisar título no TMDB..." required />
+          <input type="text" id="tmdbPickerYearInput" class="detail-input admin-year-input" placeholder="Ano" />
           <button type="submit" class="btn-blue-pill btn-sm">🔍 Buscar</button>
         </form>
-        <div id="tmdbPickerResults" class="stremio-addons-list" style="max-height: 260px;"></div>
-        <div style="margin-top:0.85rem; padding-top:0.75rem; border-top:1px solid rgba(255,255,255,0.08); display:flex; flex-direction:column; gap:0.55rem;">
-          <div style="font-size:0.78rem; color:#e2e8f0; font-weight:600;">Capa manual (enviar imagem, colar URL ou escolher cena acima — fica travada contra sobrescrita automática):</div>
-          <div style="display:flex; gap:0.45rem; flex-wrap:wrap; align-items:center;">
-            <input type="file" id="tmdbManualCoverUploadInput" accept="image/jpeg,image/png,image/webp" class="detail-input" style="flex:1; min-width:190px; font-size:0.74rem;" aria-label="Enviar arquivo de capa manual" />
-            <input type="url" id="tmdbManualPosterInput" class="detail-input" style="flex:1; min-width:190px;" placeholder="https://... (ou envie imagem ao lado)" />
+        <div id="tmdbPickerResults" class="stremio-addons-list admin-list-sm"></div>
+        <div class="admin-manual-cover-box">
+          <div class="admin-preview-label">Capa manual (enviar imagem, colar URL ou escolher cena acima — fica travada contra sobrescrita automática):</div>
+          <div class="admin-picker-manual-row">
+            <input type="file" id="tmdbManualCoverUploadInput" accept="image/jpeg,image/png,image/webp" class="detail-input admin-flex-1" aria-label="Enviar arquivo de capa manual" />
+            <input type="url" id="tmdbManualPosterInput" class="detail-input admin-flex-1" placeholder="https://... (ou envie imagem ao lado)" />
             <button type="button" id="saveManualPosterBtn" class="btn-gold btn-sm">🔒 Salvar Capa Manual</button>
           </div>
           <div class="admin-cover-preview-row">
             <img id="tmdbManualPreviewImg" src="/assets/poster-placeholder.svg" alt="Pré-visualização da capa manual" class="admin-cover-preview-thumb" width="44" height="66" />
-            <div style="min-width:0;">
-              <div style="font-size:0.72rem; color:#cbd5e1; font-weight:600;">Pré-visualização da capa manual</div>
+            <div class="admin-preview-meta">
+              <div class="admin-preview-label">Pré-visualização da capa manual</div>
               <div id="tmdbManualValidationMsg" class="admin-cover-validation">JPG, PNG ou WebP até 5 MB, ou URL HTTPS válida.</div>
             </div>
           </div>
@@ -916,7 +914,7 @@
               </div>
             </div>
 
-            <div id="nativeLoadingBadge" class="hidden" style="position:absolute;top:14px;right:16px;z-index:25;background:rgba(10,12,22,0.86);color:#e2e8f0;padding:6px 12px;border-radius:999px;font-size:0.78rem;border:1px solid rgba(255,255,255,0.14);pointer-events:none;">
+            <div id="nativeLoadingBadge" class="native-loading-badge hidden">
               ⏳ Carregando vídeo...
             </div>
             <div id="joinSessionAutoplayOverlay" class="join-session-autoplay-overlay hidden">
@@ -925,11 +923,11 @@
               </button>
               <span id="joinSessionSubtext" class="join-session-subtext">Toque para iniciar o filme sincronizado com o Anfitrião</span>
             </div>
-            <div id="nativeErrorBanner" class="hidden" style="position:absolute;top:54px;left:50%;transform:translateX(-50%);z-index:35;background:rgba(153,27,27,0.95);color:#fecaca;padding:12px 18px;border-radius:10px;font-size:0.82rem;max-width:88%;text-align:center;border:1px solid rgba(248,113,113,0.45);display:flex;flex-direction:column;align-items:center;gap:8px;">
+            <div id="nativeErrorBanner" class="native-error-banner hidden" role="alert">
               <span id="nativeErrorText"></span>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
-                <button type="button" id="nativeErrorRetryBtn" class="btn-gold btn-xs" style="pointer-events:auto;">🔄 Tentar de novo</button>
-                <button type="button" id="nativeErrorSyncHostBtn" class="btn-secondary btn-xs" style="pointer-events:auto;">⚡ Sincronizar com o Anfitrião</button>
+              <div class="native-error-actions">
+                <button type="button" id="nativeErrorRetryBtn" class="btn-gold btn-xs">🔄 Tentar de novo</button>
+                <button type="button" id="nativeErrorSyncHostBtn" class="btn-secondary btn-xs">⚡ Sincronizar com o Anfitrião</button>
               </div>
             </div>
             <div id="nativeAudioDiagBanner" class="audio-diag-banner hidden">
@@ -941,52 +939,57 @@
                 <button type="button" id="switchCompatibleAudioBtn" class="btn-gold btn-xs">
                   🔊 Ativar Áudio Compatível (AAC Estéreo)
                 </button>
-                <button type="button" id="dismissAudioDiagBtn" class="btn-icon" style="font-size:0.95rem;" title="Fechar aviso">✕</button>
+                <button type="button" id="dismissAudioDiagBtn" class="btn-icon audio-diag-close-btn" title="Fechar aviso" aria-label="Fechar diagnóstico">✕</button>
               </div>
             </div>
 
             
-            <div id="nativeSourcesDrawer" class="native-sources-drawer hidden" style="width: 295px;">
+            <div id="nativeSourcesDrawer" class="native-sources-drawer hidden">
               <div class="drawer-header">
-                <strong>⚙️ Velocidade, Áudio &amp; Legendas</strong>
-                <button id="closeSourcesDrawerBtn" class="btn-icon">✕</button>
+                <strong>Velocidade, Áudio &amp; Legendas</strong>
+                <button id="closeSourcesDrawerBtn" class="btn-icon" aria-label="Fechar opções">✕</button>
               </div>
               <div class="native-stremio-list">
-                <div class="stremio-stream-item speed-option" data-speed="0.75"><span class="stremio-stream-title">0.75x (Lento)</span></div>
-                <div class="stremio-stream-item speed-option" data-speed="1"><span class="stremio-stream-title">1.0x (Normal)</span><span class="stremio-pt-badge">PADRÃO</span></div>
-                <div class="stremio-stream-item speed-option" data-speed="1.25"><span class="stremio-stream-title">1.25x (Rápido)</span></div>
-                <div class="stremio-stream-item speed-option" data-speed="1.5"><span class="stremio-stream-title">1.5x (Super Rápido)</span></div>
+                <div class="native-drawer-group-label">VELOCIDADE DE REPRODUÇÃO</div>
+                <div class="native-speed-grid">
+                  <button type="button" class="stremio-stream-item speed-option" data-speed="0.75"><span class="stremio-stream-title">0.75x</span></button>
+                  <button type="button" class="stremio-stream-item speed-option active" data-speed="1"><span class="stremio-stream-title">1.0x</span><span class="stremio-pt-badge">PADRÃO</span></button>
+                  <button type="button" class="stremio-stream-item speed-option" data-speed="1.25"><span class="stremio-stream-title">1.25x</span></button>
+                  <button type="button" class="stremio-stream-item speed-option" data-speed="1.5"><span class="stremio-stream-title">1.5x</span></button>
+                </div>
 
                 
-                <div id="audioTrackSection" style="margin-top:4px; border-top:1px solid rgba(255,255,255,0.08); padding-top:8px;">
-                  <div style="font-size:0.72rem; color:var(--gold); font-weight:700; margin-bottom:4px;">
-                    🎧 FAIXA DE ÁUDIO &amp; CODEC (FFPROBE)
+                <div id="audioTrackSection" class="native-drawer-section">
+                  <div class="native-drawer-group-label">
+                    FAIXA DE ÁUDIO &amp; CODEC (FFPROBE)
                   </div>
-                  <div id="audioCodecBadgeInfo" style="font-size:0.72rem; color:var(--text-muted); margin-bottom:6px;">
+                  <div id="audioCodecBadgeInfo" class="native-drawer-subinfo">
                     Verificando codec de áudio...
                   </div>
-                  <div id="audioTracksListContainer" style="display:flex; flex-direction:column; gap:4px;"></div>
+                  <div id="audioTracksListContainer" class="native-drawer-stack"></div>
                 </div>
 
                 
-                <div id="embeddedSubtitlesSection" class="hidden" style="margin-top:4px; border-top:1px solid rgba(255,255,255,0.08); padding-top:8px;">
-                  <div style="font-size:0.72rem; color:var(--gold); font-weight:700; margin-bottom:4px;">
-                    💬 LEGENDAS EMBUTIDAS NO ARQUIVO
+                <div id="embeddedSubtitlesSection" class="native-drawer-section hidden">
+                  <div class="native-drawer-group-label">
+                    LEGENDAS EMBUTIDAS NO ARQUIVO
                   </div>
-                  <div id="embeddedSubtitlesContainer" style="display:flex; flex-direction:column; gap:4px;"></div>
+                  <div id="embeddedSubtitlesContainer" class="native-drawer-stack"></div>
                 </div>
 
-                <label class="stremio-stream-item" style="cursor:pointer; margin-top:4px; border-top:1px solid rgba(255,255,255,0.08); padding-top:8px;">
+                <label class="stremio-stream-item native-subtitle-upload-label">
                   <span class="stremio-stream-title">💬 Carregar Legenda Externa (.vtt / .srt)</span>
                   <input type="file" id="subtitleFileInput" accept=".vtt,.srt" class="hidden" />
                 </label>
-                <div id="subtitleClearBtn" class="stremio-stream-item hidden"><span class="stremio-stream-title" style="color:#fca5a5;">✕ Desativar Legenda</span></div>
+                <button type="button" id="subtitleClearBtn" class="stremio-stream-item native-subtitle-clear-btn hidden"><span class="stremio-stream-title">✕ Desativar Legenda</span></button>
               </div>
             </div>
 
             
-            <button id="nativeCenterPlayBtn" class="native-center-play" title="Play / Pause Sincronizado">
-              ▶
+            <button id="nativeCenterPlayBtn" class="native-center-play" title="Play / Pause Sincronizado (Espaço / K)" aria-label="Reproduzir ou pausar sessão">
+              <svg class="cine-icon cine-icon-lg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11-6.86a1 1 0 0 0 0-1.7l-11-6.86A1 1 0 0 0 8 5.14z"/>
+              </svg>
             </button>
 
             
@@ -1021,21 +1024,43 @@
               </div>
               <div class="cine-controls-row">
                 <div class="cine-controls-left">
-                  <button id="nativePlayPauseBtn" class="sony-ctrl-btn" title="Play / Pause" aria-label="Reproduzir ou pausar vídeo">▶</button>
-                  <button id="nativeRewindBtn" class="sony-ctrl-btn text-btn" title="Voltar 10 segundos" aria-label="Voltar 10 segundos">-10</button>
-                  <button id="nativeForwardBtn" class="sony-ctrl-btn text-btn" title="Avançar 10 segundos" aria-label="Avançar 10 segundos">+10</button>
+                  <button id="nativePlayPauseBtn" type="button" class="sony-ctrl-btn is-primary-ctrl" title="Play / Pause (Espaço ou K)" aria-label="Reproduzir ou pausar vídeo" aria-keyshortcuts="Space K">
+                    <svg class="cine-icon icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11-6.86a1 1 0 0 0 0-1.7l-11-6.86A1 1 0 0 0 8 5.14z"/></svg>
+                    <svg class="cine-icon icon-pause hidden" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4.2" height="14" rx="1.2"/><rect x="13.8" y="5" width="4.2" height="14" rx="1.2"/></svg>
+                  </button>
+                  <button id="nativeRewindBtn" type="button" class="sony-ctrl-btn text-btn" title="Voltar 10 segundos (← ou J)" aria-label="Voltar 10 segundos" aria-keyshortcuts="ArrowLeft J">
+                    <svg class="cine-icon cine-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+                    <span>10s</span>
+                  </button>
+                  <button id="nativeForwardBtn" type="button" class="sony-ctrl-btn text-btn" title="Avançar 10 segundos (→ ou L)" aria-label="Avançar 10 segundos" aria-keyshortcuts="ArrowRight L">
+                    <span>10s</span>
+                    <svg class="cine-icon cine-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+                  </button>
                   <div class="cine-volume-box">
-                    <button id="nativeMuteBtn" class="sony-ctrl-btn" title="Volume / Mudo" aria-label="Ativar ou silenciar áudio">🔊</button>
+                    <button id="nativeMuteBtn" type="button" class="sony-ctrl-btn" title="Volume / Mudo (M)" aria-label="Ativar ou silenciar áudio" aria-keyshortcuts="M">
+                      <svg class="cine-icon icon-vol-high" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                      <svg class="cine-icon icon-vol-muted hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+                    </button>
                     <input type="range" id="nativeVolumeBar" min="0" max="1" step="0.05" value="1" class="cine-volume-slider" aria-label="Controle de volume" />
                   </div>
                   <span id="nativeTimeLabel" class="sony-time-label" aria-live="off">00:00 / 00:00</span>
                 </div>
 
                 <div class="cine-controls-right">
-                  <button id="nativeSettingsGearBtn" class="sony-ctrl-btn" title="Velocidade, Áudio e Legendas" aria-label="Configurações de velocidade, áudio e legendas">⚙️</button>
-                  <button id="nativeCastSyncBtn" class="sony-ctrl-btn" title="Sincronizar Todos na Sala" aria-label="Sincronizar reprodução com todos na sala">📺</button>
-                  <button id="playerChatToggleBtn" class="sony-ctrl-btn" title="Ocultar / Mostrar Chat Lateral" aria-label="Alternar visibilidade do chat lateral">💬</button>
-                  <button id="nativeFullscreenBtn" class="sony-ctrl-btn" title="Tela Cheia" aria-label="Alternar tela cheia">⛶</button>
+                  <button id="nativeSpeedBtn" type="button" class="sony-ctrl-btn cine-speed-pill" title="Alternar velocidade de reprodução" aria-label="Velocidade de reprodução">1x</button>
+                  <button id="nativeSettingsGearBtn" type="button" class="sony-ctrl-btn" title="Áudio, Legendas e Velocidade" aria-label="Configurações de velocidade, áudio e legendas">
+                    <svg class="cine-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                  </button>
+                  <button id="nativeCastSyncBtn" type="button" class="sony-ctrl-btn" title="Claquete de Sincronia para a Sala" aria-label="Sincronizar reprodução com todos na sala">
+                    <svg class="cine-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M2 7l4-4h14l2 4"/><path d="M7 3l2 4"/><path d="M13 3l2 4"/></svg>
+                  </button>
+                  <button id="playerChatToggleBtn" type="button" class="sony-ctrl-btn" title="Ocultar / Mostrar Chat Lateral (C)" aria-label="Alternar visibilidade do chat lateral" aria-keyshortcuts="C">
+                    <svg class="cine-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                  </button>
+                  <button id="nativeFullscreenBtn" type="button" class="sony-ctrl-btn" title="Tela Cheia (F)" aria-label="Alternar tela cheia" aria-keyshortcuts="F">
+                    <svg class="cine-icon icon-fs-enter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+                    <svg class="cine-icon icon-fs-exit hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></svg>
+                  </button>
                 </div>
               </div>
             </div>

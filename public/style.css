@@ -912,7 +912,6 @@ body {
   max-width: 1740px;
   margin: 0 auto;
   padding: 1rem 1.4rem 2rem;
-  transition: grid-template-columns 0.32s cubic-bezier(0.4, 0, 0.2, 1), gap 0.32s ease;
 }
 
 .cinema-layout.chat-collapsed {
@@ -1325,7 +1324,7 @@ body {
 .cinema-seat {
   position: relative;
   background: var(--seat-free);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid var(--seat-free-border);
   border-radius: 14px 14px 8px 8px;
   padding: 0.5rem 0.35rem 0.42rem;
   display: flex;
@@ -1335,8 +1334,8 @@ body {
   min-height: 74px;
   cursor: pointer;
 }
-.cinema-seat.occupied { background: linear-gradient(180deg, #dc2626 0%, #7f1d1d 100%); }
-.cinema-seat.mine { background: linear-gradient(180deg, #f59e0b 0%, #b45309 100%); border-color: #fde68a; }
+.cinema-seat.occupied { background: linear-gradient(180deg, #2a3146 0%, #191d2b 100%); border-color: var(--seat-occupied-border); }
+.cinema-seat.mine { background: linear-gradient(180deg, var(--accent-hover) 0%, var(--accent-press) 100%); border-color: var(--accent-text); }
 .cinema-seat.disconnected {
   background: linear-gradient(180deg, #334155 0%, #1e293b 100%) !important;
   border: 1px dashed rgba(203, 213, 225, 0.45) !important;

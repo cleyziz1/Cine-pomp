@@ -128,22 +128,22 @@
   font-weight: 700;
   letter-spacing: 0.02em;
   background: rgba(255, 255, 255, 0.08);
-  color: #d4d4d8;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-default);
   pointer-events: none;
-  transition: all 0.2s ease;
+  transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease;
 }
 
 .wt-provider-pill.detected-youtube {
-  background: rgba(239, 68, 68, 0.18);
-  color: #fca5a5;
-  border-color: rgba(239, 68, 68, 0.45);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-color: var(--accent-border);
 }
 
 .wt-provider-pill.detected-invalid {
-  background: rgba(251, 191, 36, 0.14);
-  color: #fde68a;
-  border-color: rgba(251, 191, 36, 0.35);
+  background: var(--status-warn-soft);
+  color: var(--status-warn-text);
+  border-color: var(--status-warn-border);
 }
 
 .wt-submit-btn {
@@ -253,8 +253,7 @@
   grid-template-columns: minmax(0, 1fr) 372px;
   gap: 1.2rem;
   align-items: start;
-  animation: wtFadeSlideUp 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
-  transition: grid-template-columns 0.28s cubic-bezier(0.22, 1, 0.36, 1), gap 0.28s ease;
+  animation: wtFadeSlideUp 0.36s var(--ease-out) both;
 }
 
 .wt-room-stage.social-collapsed {
@@ -553,9 +552,9 @@
 
 .wt-provider-tag {
   flex-shrink: 0;
-  background: rgba(239, 68, 68, 0.16);
-  color: #fca5a5;
-  border: 1px solid rgba(239, 68, 68, 0.38);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 1px solid var(--accent-border);
   border-radius: 999px;
   padding: 0.22rem 0.65rem;
   font-size: 0.7rem;
