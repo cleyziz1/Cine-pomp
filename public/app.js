@@ -8827,13 +8827,12 @@
     }
   });
   nativeVideo.addEventListener('stalled', () => {
+    if (nativeVideo.paused || nativeVideo.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return;
     isGuestBuffering = true;
     isHostBuffering = true;
-    if (!nativeVideo.paused && nativeVideo.readyState < 2) {
-      if (compatSidecarAudioActive) compatSidecarAudio.pause();
-      setPlayerState('buffering', '⏳ Sincronizando buffer...');
-      recordStallOrWaitingEvent();
-    }
+    if (compatSidecarAudioActive) compatSidecarAudio.pause();
+    setPlayerState('buffering', '⏳ Sincronizando buffer...');
+    recordStallOrWaitingEvent();
   });
   nativeVideo.addEventListener('loadedmetadata', () => {
     updateCustomPlayerUi();
