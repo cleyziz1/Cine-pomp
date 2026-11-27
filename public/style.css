@@ -825,7 +825,6 @@ body {
   top: 8px;
   right: 8px;
   background: rgba(8, 10, 18, 0.86);
-  backdrop-filter: blur(4px);
   color: var(--gold);
   font-size: 0.72rem;
   font-weight: 700;
