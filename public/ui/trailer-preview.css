@@ -25,9 +25,9 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  opacity: 0;
+  opacity: 1;
   transform: scale(1.01) translate3d(0, 0, 0);
-  transition: opacity 220ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+  transition: none;
   pointer-events: none;
 }
 

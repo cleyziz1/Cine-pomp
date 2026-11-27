@@ -145,11 +145,13 @@ function cancelTouchPress() {
 }
 
 function resolveCardBackdropUrl(card) {
+  // A capa do proprio card vem primeiro: a camada de zoom e identica a imagem visivel,
+  // entao nada "some e reaparece" (antes trocava pelo backdrop 16:9 com fade).
+  const img = card.querySelector('img.poster-img, .stream-card-poster img, img');
+  const currentSrc = img?.complete && img.naturalWidth > 0 ? img.currentSrc || img.getAttribute('src') || '' : '';
+  if (currentSrc && !currentSrc.includes('poster-placeholder.svg')) return currentSrc;
   const attrUrl = (card.dataset.backdrop || '').trim();
   if (attrUrl && !attrUrl.includes('poster-placeholder.svg')) return attrUrl;
-  const img = card.querySelector('img.poster-img, img');
-  const currentSrc = img?.currentSrc || img?.getAttribute('src') || '';
-  if (currentSrc && !currentSrc.includes('poster-placeholder.svg')) return currentSrc;
   return '';
 }
 
@@ -308,29 +310,7 @@ function fallbackToKenBurns(card, token, shouldReport = false) {
 
   const slot = card.querySelector('.trailer-slot');
   if (!slot) return;
-  // Ensure Ken Burns image remains mounted; if card had no backdrop, cycle YouTube stills gracefully
-  if (!slot.querySelector('.trailer-kenburns-img') && getTrailerKey(card)) {
-    const key = getTrailerKey(card);
-    const images = [1, 2, 3].map((idx) => {
-      const image = document.createElement('img');
-      image.className = 'trailer-still-img';
-      image.alt = '';
-      image.decoding = 'async';
-      image.src = `https://i.ytimg.com/vi/${key}/${idx}.jpg`;
-      slot.append(image);
-      return image;
-    });
-    images[0].classList.add('trailer-still-active');
-    for (let idx = 1; idx < images.length; idx++) {
-      stillTimers.push(
-        setTimeout(() => {
-          if (active?.token !== token) return;
-          images[idx - 1].classList.remove('trailer-still-active');
-          images[idx].classList.add('trailer-still-active');
-        }, idx * 1300)
-      );
-    }
-  }
+  // Sem ciclo de quadros do YouTube: a capa permanece solida, apenas com zoom lento.
 }
 
 function makeSurface(card, mode) {
@@ -496,7 +476,8 @@ const visibleObserver = new IntersectionObserver(
 );
 
 function schedule(card, delayMs) {
-  if (!card || intentCard === card || !allowedPreview()) return;
+  // allowedPreview() forca layout; e verificado so quando o timer dispara (em start()).
+  if (!card || intentCard === card) return;
   if (reducedMotion.matches && !getTrailerKey(card)) return;
   cancelIntent();
   intentCard = card;
@@ -636,13 +617,21 @@ reducedMotion.addEventListener('change', () => {
   if (reducedMotion.matches && active?.mode === 'auto') stop();
 });
 
+let guardFrame = 0;
 new MutationObserver((records) => {
+  let relevant = false;
   for (const record of records) {
     for (const node of record.addedNodes) {
       if (node.nodeType === 1) decorate(node);
     }
+    // Trocas de classe dentro dos proprios cards (hover/trailer) nao mudam a permissao da previa.
+    if (record.type !== 'attributes' || !record.target.closest?.(CARD_SELECTOR)) relevant = true;
   }
-  if (active && (!active.card.isConnected || !allowedPreview())) stop();
+  if (!active || !relevant || guardFrame) return;
+  guardFrame = requestAnimationFrame(() => {
+    guardFrame = 0;
+    if (active && (!active.card.isConnected || !allowedPreview())) stop();
+  });
 }).observe(document.body, {
   childList: true,
   subtree: true,
