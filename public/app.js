@@ -1507,6 +1507,7 @@
       document.body.classList.remove('experience-movies', 'experience-watch-together');
       document.title = 'Pompeia — O que vamos assistir hoje?';
       if (entryPortalView) entryPortalView.classList.remove('hidden');
+      triggerPortalIntroOnce();
       streamingHomeView.classList.add('hidden');
       cinemaRoomView.classList.add('hidden');
       if (lobbyModal) lobbyModal.classList.add('hidden');
@@ -1575,6 +1576,7 @@
 
       cinemaRoomView.classList.add('hidden');
       streamingHomeView.classList.remove('hidden');
+      triggerCatalogIntroOnce();
       navCatalogBtn.classList.add('active');
       navCinemaRoomBtn.classList.remove('active');
 
@@ -2282,16 +2284,32 @@
     const hero = filtered.find((m) => m.featured && m.backdrop) || filtered[0] || moviesList[0];
     if (hero) {
       currentHeroMovie = hero;
-      const bgUrl = hero.backdrop || hero.poster;
-      heroBanner.style.backgroundImage = `url('${bgUrl}')`;
+      const rawBg = hero.backdrop || hero.poster || '/assets/poster-placeholder.svg';
+      const bgUrl = /^https:\/\/image\.tmdb\.org\/t\/p\/original\//.test(rawBg)
+        ? rawBg.replace('/t/p/original/', '/t/p/w1280/')
+        : rawBg;
+      const heroBackdropMedia = document.getElementById('heroBackdropMedia');
+      if (heroBackdropMedia) {
+        heroBackdropMedia.style.backgroundImage = `url('${bgUrl}')`;
+        heroBanner.style.backgroundImage = 'none';
+      } else {
+        heroBanner.style.backgroundImage = `url('${bgUrl}')`;
+      }
+      const heroGenreBadge = document.getElementById('heroGenreBadge');
+      const heroGenre = getPrimaryGenre(hero);
+      if (heroGenreBadge) {
+        heroGenreBadge.textContent = heroGenre;
+        heroGenreBadge.classList.toggle('hidden', !heroGenre);
+      }
       const honestHeroRating = getHonestMovieRating(hero);
       if (heroRating) {
         heroRating.textContent = honestHeroRating ? `⭐ ${honestHeroRating}` : '';
         heroRating.classList.toggle('hidden', !honestHeroRating);
       }
       heroYear.textContent = hero.year || '';
+      heroYear.classList.toggle('hidden', !hero.year);
       heroTitle.textContent = sanitizeDisplayTitle(hero.title);
-      heroOverview.textContent = hero.overview;
+      heroOverview.textContent = hero.overview || '';
     }
 
     if (currentCategory && currentCategory !== 'all') {
@@ -4869,8 +4887,23 @@
       return;
     }
     heroBanner.classList.remove('hidden');
-    const bgUrl = nextHero.backdrop || nextHero.poster || '/assets/poster-placeholder.svg';
-    heroBanner.style.backgroundImage = `url('${bgUrl}')`;
+    const rawBg = nextHero.backdrop || nextHero.poster || '/assets/poster-placeholder.svg';
+    const bgUrl = /^https:\/\/image\.tmdb\.org\/t\/p\/original\//.test(rawBg)
+      ? rawBg.replace('/t/p/original/', '/t/p/w1280/')
+      : rawBg;
+    const heroBackdropMedia = document.getElementById('heroBackdropMedia');
+    if (heroBackdropMedia) {
+      heroBackdropMedia.style.backgroundImage = `url('${bgUrl}')`;
+      heroBanner.style.backgroundImage = 'none';
+    } else {
+      heroBanner.style.backgroundImage = `url('${bgUrl}')`;
+    }
+    const heroGenreBadge = document.getElementById('heroGenreBadge');
+    const heroGenre = getPrimaryGenre(nextHero);
+    if (heroGenreBadge) {
+      heroGenreBadge.textContent = heroGenre;
+      heroGenreBadge.classList.toggle('hidden', !heroGenre);
+    }
     const honestNextHeroRating = getHonestMovieRating(nextHero);
     if (heroRating) {
       heroRating.textContent = honestNextHeroRating ? `⭐ ${honestNextHeroRating}` : '';
@@ -9736,20 +9769,41 @@
     });
   }
 
-  (function initCineIntroChoreography() {
+  function triggerPortalIntroOnce() {
     try {
       const reduceMotion =
         typeof window.matchMedia === 'function' &&
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       if (reduceMotion) return;
-      if (sessionStorage.getItem('cp_intro_played_v8') === '1') return;
-      sessionStorage.setItem('cp_intro_played_v8', '1');
+      if (sessionStorage.getItem('cp_portal_intro_v9') === '1') return;
+      sessionStorage.setItem('cp_portal_intro_v9', '1');
+      document.documentElement.dataset.portalIntro = 'active';
+      setTimeout(() => {
+        delete document.documentElement.dataset.portalIntro;
+      }, 900);
+    } catch (_) {}
+  }
+
+  function triggerCatalogIntroOnce() {
+    try {
+      const reduceMotion =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reduceMotion) return;
+      if (sessionStorage.getItem('cp_catalog_intro_v9') === '1') return;
+      sessionStorage.setItem('cp_catalog_intro_v9', '1');
       document.documentElement.dataset.intro = 'active';
       setTimeout(() => {
         delete document.documentElement.dataset.intro;
-      }, 1280);
+      }, 1150);
     } catch (_) {}
-  })();
+  }
+
+  if (document.body.classList.contains('portal-active')) {
+    triggerPortalIntroOnce();
+  } else if (streamingHomeView && !streamingHomeView.classList.contains('hidden')) {
+    triggerCatalogIntroOnce();
+  }
 
   (function initTopbarScrollGlass() {
     const topbar = document.querySelector('.cinema-topbar');

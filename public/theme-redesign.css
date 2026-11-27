@@ -161,33 +161,33 @@ a:focus-visible,
   animation: cineViewEnter 240ms var(--ease-out) both;
 }
 
-/* Opening sequence timeline (runs only when html[data-intro="active"]) */
+/* Opening sequence timeline (runs only when html[data-intro="active"], finishes <= 1.05s) */
 html[data-intro="active"] .cinema-topbar {
-  animation: cineTopbarDrop 340ms var(--ease-out) 0ms both;
+  animation: cineTopbarDrop 300ms var(--ease-out) 0ms backwards;
 }
 
-html[data-intro="active"] #heroBanner {
-  animation: cineHeroZoomIn 540ms var(--ease-out) 70ms both;
+html[data-intro="active"] #heroBackdropMedia {
+  animation: cineHeroZoomIn 520ms var(--ease-out) 40ms backwards;
 }
 
 html[data-intro="active"] .hero-badges {
-  animation: cineScrimIn 280ms var(--ease-out) 170ms both;
+  animation: cineScrimIn 260ms var(--ease-out) 130ms backwards;
 }
 
 html[data-intro="active"] .hero-title {
-  animation: cineHeroLeadIn 400ms var(--ease-out) 190ms both;
+  animation: cineHeroLeadIn 380ms var(--ease-out) 150ms backwards;
 }
 
 html[data-intro="active"] .hero-overview {
-  animation: cineHeroSupportIn 360ms var(--ease-out) 260ms both;
+  animation: cineHeroSupportIn 340ms var(--ease-out) 215ms backwards;
 }
 
 html[data-intro="active"] .hero-buttons {
-  animation: cineHeroSupportIn 340ms var(--ease-out) 320ms both;
+  animation: cineHeroSupportIn 320ms var(--ease-out) 270ms backwards;
 }
 
 html[data-intro="active"] #catalogCategoryBar {
-  animation: cineHeroSupportIn 300ms var(--ease-out) 380ms both;
+  animation: cineHeroSupportIn 280ms var(--ease-out) 320ms backwards;
 }
 
 /* Scroll-Reveal Rows & Per-Card Stagger (IntersectionObserver)
@@ -541,17 +541,26 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 
 .hero-banner {
   position: relative;
-  min-height: clamp(540px, 78svh, 760px);
+  min-height: clamp(500px, 74svh, 720px);
   margin: 0;
   border-radius: 0;
-  background-size: cover;
-  background-position: center 22%;
+  background-color: var(--surface-0);
   display: flex;
   align-items: flex-end;
-  padding: calc(var(--topbar-height) + 3rem) var(--gutter) clamp(2.75rem, 6vw, 4.5rem);
+  padding: calc(var(--topbar-height) + 3rem) var(--gutter) clamp(2.5rem, 5.5vw, 4rem);
   border-bottom: none;
   overflow: hidden;
   isolation: isolate;
+}
+
+.hero-backdrop-media {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background-size: cover;
+  background-position: center 20%;
+  transform: scale(1) translate3d(0, 0, 0);
+  pointer-events: none;
 }
 
 .hero-gradient-overlay {
@@ -595,8 +604,9 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 }
 
 .hero-rating,
-.hero-year {
-  background: rgba(13, 15, 26, 0.72);
+.hero-year,
+.hero-genre-badge {
+  background: rgba(11, 13, 20, 0.78);
   color: var(--text-primary);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-pill);
@@ -605,6 +615,10 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
   font-weight: 700;
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
+}
+
+.hero-genre-badge {
+  color: var(--text-secondary);
 }
 
 .hero-rating {

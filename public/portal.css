@@ -110,7 +110,45 @@ body.experience-watch-together #adminAuthBtn {
   flex-direction: column;
   align-items: center;
   gap: clamp(1.35rem, 2.6vh, 2rem);
-  animation: portalFadeIn 320ms var(--ease-out) both;
+}
+
+/* Choreographed Portal Entrance (1x per visit, <= 650ms, non-blocking) */
+html[data-portal-intro="active"] .cinema-topbar {
+  animation: portalTopbarDrop 300ms var(--ease-out) 0ms backwards;
+}
+
+html[data-portal-intro="active"] .portal-header {
+  animation: portalFadeIn 360ms var(--ease-out) 55ms backwards;
+}
+
+html[data-portal-intro="active"] #portalCardMovies {
+  animation: portalCardIn 400ms var(--ease-out) 135ms backwards;
+}
+
+html[data-portal-intro="active"] #portalCardWatchTogether {
+  animation: portalCardIn 400ms var(--ease-out) 210ms backwards;
+}
+
+@keyframes portalTopbarDrop {
+  from {
+    opacity: 0;
+    transform: translateY(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes portalCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .portal-header {

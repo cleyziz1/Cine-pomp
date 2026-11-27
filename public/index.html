@@ -110,7 +110,7 @@
         <button id="closeAdminLoginBtn" class="btn-icon" title="Fechar">✕</button>
       </div>
       <p class="modal-desc">
-        Apenas o Administrador pode adicionar, importar, editar ou remover filmes do catálogo do Google Drive.
+        Apenas o Administrador pode adicionar, importar, editar ou remover títulos do catálogo do Pompeia.
       </p>
       <form id="adminLoginForm" class="lobby-form">
         <div class="form-group">
@@ -777,10 +777,12 @@
 
     
     <div id="heroBanner" class="hero-banner">
+      <div id="heroBackdropMedia" class="hero-backdrop-media" aria-hidden="true"></div>
       <div class="hero-gradient-overlay"></div>
       <div class="hero-content">
         <div class="hero-badges">
           <span class="hero-top-badge">EM DESTAQUE</span>
+          <span id="heroGenreBadge" class="hero-genre-badge hidden"></span>
           <span id="heroRating" class="hero-rating hidden"></span>
           <span id="heroYear" class="hero-year">2026</span>
         </div>
