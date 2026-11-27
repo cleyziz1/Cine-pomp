@@ -2569,7 +2569,7 @@
         prevGenresKey !== nextGenresKey;
       const activeQuery = globalSearchInput ? globalSearchInput.value.trim() : '';
       allDriveMovies[idx] = nextMerged;
-      const trailerChanged = String(prev.trailer_alternatives) !== String(nextMerged.trailer_alternatives) || prev.trailer?.youtubeId !== nextMerged.trailer?.youtubeId ||
+      const trailerChanged = prev.trailer_key !== nextMerged.trailer_key || String(prev.trailer_alternatives) !== String(nextMerged.trailer_alternatives) || prev.trailer?.youtubeId !== nextMerged.trailer?.youtubeId ||
         prev.trailer?.start !== nextMerged.trailer?.start || prev.trailer?.end !== nextMerged.trailer?.end;
       const searchAffected = Boolean(
         activeQuery &&
@@ -2610,7 +2610,7 @@
         const prev = allDriveMovies[idx];
         return prev && prev.id === m.id && String(prev.category || '') === String(m.category || '') &&
           String(prev.year || '') === String(m.year || '') && getMovieGenresList(prev).join('|') === getMovieGenresList(m).join('|') &&
-          String(prev.trailer_alternatives) === String(m.trailer_alternatives) && prev.trailer?.youtubeId === m.trailer?.youtubeId && prev.trailer?.start === m.trailer?.start && prev.trailer?.end === m.trailer?.end;
+          String(prev.trailer_key || '') === String(m.trailer_key || '') && String(prev.trailer_alternatives) === String(m.trailer_alternatives) && prev.trailer?.youtubeId === m.trailer?.youtubeId && prev.trailer?.start === m.trailer?.start && prev.trailer?.end === m.trailer?.end;
       });
 
     if (!sameOrderAndCategories) serverHomeRows = null;
@@ -2771,6 +2771,23 @@
     return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`;
   }
 
+  function resolveMovieTrailerKey(item) {
+    if (!item) return null;
+    const direct = typeof item.trailer_key === 'string' ? item.trailer_key.trim() : '';
+    if (/^[A-Za-z0-9_-]{11}$/.test(direct)) return direct;
+    const nested = typeof item.trailer?.youtubeId === 'string' ? item.trailer.youtubeId.trim() : '';
+    if (/^[A-Za-z0-9_-]{11}$/.test(nested)) return nested;
+    return null;
+  }
+
+  function resolveCardBackdropPreviewUrl(item) {
+    const raw = String(item?.backdrop || item?.backdropUrl || item?.poster || item?.posterLocal || '').trim();
+    if (!raw || raw.includes('placehold.co')) return '';
+    const m = raw.match(/^(https:\/\/image\.tmdb\.org\/t\/p\/)([^/]+)(\/.+)$/);
+    if (m) return `${m[1]}w780${m[3]}`;
+    return raw;
+  }
+
   function createPosterCardHtml(item, isPriority = false) {
     const fileId = item.driveFileId || extractDriveFileId(item.rawUrl || item.streamUrl || '') || '';
     const displayTitle = sanitizeDisplayTitle(item.title);
@@ -2778,20 +2795,24 @@
     const posterHtml =
       typeof window.renderPoster === 'function'
         ? window.renderPoster(item, { title: displayTitle, year: item.year, priority: Boolean(isPriority) })
-        : `<img src="${escapeHtml(item.posterLocal || item.poster || '/assets/poster-placeholder.svg')}" alt="${escapeHtml(displayTitle)}" ${isPriority ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async" />`;
+        : `<img src="${escapeHtml(item.posterLocal || item.poster || '/assets/poster-placeholder.svg')}" alt="${escapeHtml(displayTitle)}" width="342" height="513" ${isPriority ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"'} decoding="async" />`;
     const honestRating = getHonestMovieRating(item);
     const ratingBadgeHtml = honestRating
       ? `<span class="stream-card-rating">⭐ ${escapeHtml(honestRating)}</span>`
       : '';
-    const preview = /^[A-Za-z0-9_-]{11}$/.test(item.trailer?.youtubeId || '') ? item.trailer : null;
-    const alternatives = (item.trailer_alternatives || []).filter(id => /^[A-Za-z0-9_-]{11}$/.test(id)).slice(0, 2);
-    const trailerAttrs = preview ? ` data-trailer-id="${preview.youtubeId}" data-trailer-alternatives="${alternatives.join(',')}" data-trailer-title="${escapeHtml(item.title)}" data-start="${Number(preview.start)||5}" data-end="${Number(preview.end)||35}"` : '';
+    const trailerKey = resolveMovieTrailerKey(item);
+    const alternatives = (item.trailer_alternatives || []).filter((id) => /^[A-Za-z0-9_-]{11}$/.test(id) && id !== trailerKey).slice(0, 2);
+    const backdropThumb = resolveCardBackdropPreviewUrl(item);
+    const trailerAttrs = trailerKey
+      ? ` data-trailer-key="${trailerKey}" data-trailer-id="${trailerKey}" data-trailer-alternatives="${alternatives.join(',')}" data-trailer-title="${escapeHtml(displayTitle)}" data-start="${Number(item.trailer?.start) || 5}" data-end="${Number(item.trailer?.end) || 35}"`
+      : ' data-trailer-key=""';
+    const backdropAttr = backdropThumb ? ` data-backdrop="${escapeHtml(backdropThumb)}"` : '';
     const ariaSuffix = subtitle ? ` (${subtitle})` : '';
     return `
-      <article class="stream-card"${trailerAttrs} data-id="${escapeHtml(item.id)}" data-file-id="${escapeHtml(fileId)}" tabindex="0" role="button" aria-label="${escapeHtml(displayTitle)}${escapeHtml(ariaSuffix)}">
+      <article class="stream-card"${trailerAttrs}${backdropAttr} data-id="${escapeHtml(item.id)}" data-file-id="${escapeHtml(fileId)}" tabindex="0" role="button" aria-label="${escapeHtml(displayTitle)}${escapeHtml(ariaSuffix)}">
         <div class="stream-card-poster">
           ${posterHtml}
-          ${preview ? '<div class="trailer-slot" aria-hidden="true"></div>' : ''}
+          <div class="trailer-slot" aria-hidden="true"></div>
           ${ratingBadgeHtml}
           <div class="stream-card-hover">
             <div class="card-hover-meta">
@@ -5135,7 +5156,7 @@
         showUndoDeleteToast(reversibleTombstoneIds, toastMsg);
       }
       if (movieDetailModal && !movieDetailModal.classList.contains('hidden')) {
-        movieDetailModal.classList.add('hidden');
+        closeMovieDetailModal();
       }
     }
   }
@@ -6118,13 +6139,190 @@
     }
   });
 
+  const detailKenBurnsLayer = document.getElementById('detailKenBurnsLayer');
+  const detailTrailerMount = document.getElementById('detailTrailerMount');
+  const detailTrailerSoundBtn = document.getElementById('detailTrailerSoundBtn');
+  let detailTrailerTimer = null;
+  let detailTrailerFailTimer = null;
+  let detailYtPlayer = null;
+  let detailTrailerToken = 0;
+
+  function destroyDetailModalTrailer() {
+    detailTrailerToken += 1;
+    clearTimeout(detailTrailerTimer);
+    clearTimeout(detailTrailerFailTimer);
+    detailTrailerTimer = null;
+    detailTrailerFailTimer = null;
+    try {
+      detailYtPlayer?.mute?.();
+      detailYtPlayer?.stopVideo?.();
+      detailYtPlayer?.destroy?.();
+    } catch (_) {}
+    detailYtPlayer = null;
+    if (detailTrailerMount) {
+      detailTrailerMount.classList.remove('is-playing');
+      detailTrailerMount.replaceChildren();
+    }
+    if (detailTrailerSoundBtn) {
+      detailTrailerSoundBtn.classList.add('hidden');
+      detailTrailerSoundBtn.setAttribute('aria-pressed', 'false');
+      detailTrailerSoundBtn.textContent = '🔇 Ativar som';
+    }
+  }
+
+  function closeMovieDetailModal() {
+    destroyDetailModalTrailer();
+    if (movieDetailModal) movieDetailModal.classList.add('hidden');
+  }
+
+  function mountDetailModalTrailer(movie) {
+    destroyDetailModalTrailer();
+    const primaryKey = resolveMovieTrailerKey(movie);
+    if (!primaryKey) return;
+    const reduceMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const saveData = Boolean(navigator.connection && navigator.connection.saveData);
+    if (reduceMotion || saveData || !detailTrailerMount) return;
+
+    const queueKeys = [
+      primaryKey,
+      ...((movie.trailer_alternatives || []).filter((k) => /^[A-Za-z0-9_-]{11}$/.test(k) && k !== primaryKey).slice(0, 2))
+    ];
+    const token = ++detailTrailerToken;
+
+    const tryKeyAt = (idx) => {
+      if (detailTrailerToken !== token || idx >= queueKeys.length) {
+        destroyDetailModalTrailer();
+        return;
+      }
+      const key = queueKeys[idx];
+      detailTrailerMount.classList.remove('is-playing');
+      detailTrailerMount.replaceChildren();
+
+      const iframe = document.createElement('iframe');
+      const embedUrl = new URL(`https://www.youtube-nocookie.com/embed/${key}`);
+      embedUrl.search = new URLSearchParams({
+        autoplay: '1',
+        mute: '1',
+        controls: '0',
+        loop: '1',
+        playlist: key,
+        playsinline: '1',
+        modestbranding: '1',
+        rel: '0',
+        iv_load_policy: '3',
+        disablekb: '1',
+        fs: '0',
+        enablejsapi: '1',
+        origin: window.location.origin
+      }).toString();
+      iframe.src = embedUrl.href;
+      iframe.title = `Prévia de ${sanitizeDisplayTitle(movie.title)}`;
+      iframe.allow = 'autoplay; encrypted-media; picture-in-picture';
+      iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+      iframe.tabIndex = -1;
+      detailTrailerMount.appendChild(iframe);
+
+      clearTimeout(detailTrailerFailTimer);
+      detailTrailerFailTimer = setTimeout(() => tryKeyAt(idx + 1), 4200);
+
+      const revealPlaying = () => {
+        if (detailTrailerToken !== token) return;
+        clearTimeout(detailTrailerFailTimer);
+        detailTrailerMount.classList.add('is-playing');
+        if (detailTrailerSoundBtn && detailYtPlayer?.isMuted) {
+          detailTrailerSoundBtn.classList.remove('hidden');
+        }
+      };
+
+      const attachYt = () => {
+        if (detailTrailerToken !== token || !window.YT?.Player) return false;
+        try {
+          detailYtPlayer?.destroy?.();
+        } catch (_) {}
+        detailYtPlayer = new window.YT.Player(iframe, {
+          events: {
+            onReady: (ev) => {
+              try {
+                ev.target.mute();
+                ev.target.playVideo?.();
+              } catch (_) {}
+            },
+            onError: () => tryKeyAt(idx + 1),
+            onStateChange: (ev) => {
+              if (ev.data === 1) revealPlaying();
+            }
+          }
+        });
+        return true;
+      };
+
+      if (!attachYt()) {
+        const scriptUrl = 'https://www.youtube.com/iframe_api';
+        if (![...document.scripts].some((s) => s.src === scriptUrl)) {
+          const sc = document.createElement('script');
+          sc.async = true;
+          sc.src = scriptUrl;
+          document.head.appendChild(sc);
+        }
+        let checks = 0;
+        const poll = setInterval(() => {
+          checks += 1;
+          if (detailTrailerToken !== token) {
+            clearInterval(poll);
+            return;
+          }
+          if (attachYt()) {
+            clearInterval(poll);
+          } else if (checks > 50) {
+            clearInterval(poll);
+            revealPlaying();
+          }
+        }, 45);
+      }
+    };
+
+    detailTrailerTimer = setTimeout(() => {
+      if (movieDetailModal && !movieDetailModal.classList.contains('hidden')) {
+        tryKeyAt(0);
+      }
+    }, 220);
+  }
+
+  if (detailTrailerSoundBtn) {
+    detailTrailerSoundBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!detailYtPlayer || typeof detailYtPlayer.isMuted !== 'function') return;
+      const muted = detailYtPlayer.isMuted();
+      if (muted) detailYtPlayer.unMute();
+      else detailYtPlayer.mute();
+      detailTrailerSoundBtn.setAttribute('aria-pressed', String(muted));
+      detailTrailerSoundBtn.textContent = muted ? '🔊 Silenciar' : '🔇 Ativar som';
+    });
+  }
+
   function openMovieDetailModal(movie) {
+    if (typeof window.__cpStopCardTrailer === 'function') {
+      window.__cpStopCardTrailer();
+    }
     selectedDetailMovie = movie;
-    const bg =
+    const rawBg =
       typeof window.resolveBackdropUrl === 'function'
         ? window.resolveBackdropUrl(movie)
         : movie.backdrop || movie.poster || '/assets/poster-placeholder.svg';
-    detailBackdrop.style.backgroundImage = `url('${bg}')`;
+    const bg = /^https:\/\/image\.tmdb\.org\/t\/p\/original\//.test(rawBg)
+      ? rawBg.replace('/t/p/original/', '/t/p/w1280/')
+      : rawBg;
+    if (detailKenBurnsLayer) {
+      detailKenBurnsLayer.style.backgroundImage = `url('${bg}')`;
+      detailKenBurnsLayer.style.animation = 'none';
+      void detailKenBurnsLayer.offsetWidth;
+      detailKenBurnsLayer.style.animation = '';
+      detailBackdrop.style.backgroundImage = 'none';
+    } else {
+      detailBackdrop.style.backgroundImage = `url('${bg}')`;
+    }
     const detailGenre = getPrimaryGenre(movie);
     if (detailCategoryBadge) {
       detailCategoryBadge.textContent = detailGenre;
@@ -6142,8 +6340,9 @@
     const detailRichMeta = document.getElementById('detailRichMeta');
     if (detailRichMeta) {
       const pills = [];
-      if (Array.isArray(movie.genres) && movie.genres.length > 0) {
-        pills.push(`🎭 ${movie.genres.slice(0, 3).join(', ')}`);
+      const cleanGenres = getMovieGenresList(movie);
+      if (cleanGenres.length > 0) {
+        pills.push(`🎭 ${cleanGenres.slice(0, 3).join(', ')}`);
       }
       const mins = Number(movie.runtimeMinutes || 0) || (Number(movie.duration || 0) > 60 ? Math.round(Number(movie.duration) / 60) : 0);
       if (mins > 0) {
@@ -6177,9 +6376,20 @@
     }
     updateAdminUiVisibility();
     movieDetailModal.classList.remove('hidden');
+    mountDetailModalTrailer(movie);
   }
 
-  closeDetailModal.addEventListener('click', () => movieDetailModal.classList.add('hidden'));
+  closeDetailModal.addEventListener('click', closeMovieDetailModal);
+  if (movieDetailModal) {
+    movieDetailModal.addEventListener('click', (e) => {
+      if (e.target === movieDetailModal) closeMovieDetailModal();
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && movieDetailModal && !movieDetailModal.classList.contains('hidden')) {
+      closeMovieDetailModal();
+    }
+  });
 
   function projectDriveMovieToRoom(movie) {
     if (roomState && !iCanControl()) {
@@ -6226,7 +6436,7 @@
 
     sendRoomAction('change_media', mediaPayload);
 
-    movieDetailModal.classList.add('hidden');
+    closeMovieDetailModal();
     switchMainView('cinema');
     updatePlayerMedia(mediaPayload, initialPlayback);
   }
@@ -6239,7 +6449,7 @@
   if (editDriveMovieBtn) {
     editDriveMovieBtn.addEventListener('click', () => {
       if (!selectedDetailMovie || !isAdminUser()) return;
-      movieDetailModal.classList.add('hidden');
+      closeMovieDetailModal();
       populateSingleMovieFormForEdit(selectedDetailMovie);
     });
   }

@@ -586,9 +586,12 @@
 
   
   <div id="movieDetailModal" class="modal-backdrop hidden">
-    <div class="detail-modal-card" style="max-width: 720px;">
+    <div class="detail-modal-card" style="max-width: 740px;">
       <div id="detailBackdrop" class="detail-backdrop">
-        <button id="closeDetailModal" class="btn-close-floating">✕</button>
+        <div id="detailKenBurnsLayer" class="detail-kenburns-layer" aria-hidden="true"></div>
+        <div id="detailTrailerMount" class="detail-trailer-mount" aria-hidden="true"></div>
+        <button type="button" id="detailTrailerSoundBtn" class="detail-trailer-sound-btn hidden" aria-pressed="false" aria-label="Alternar som do trailer">🔇 Ativar som</button>
+        <button id="closeDetailModal" class="btn-close-floating" aria-label="Fechar detalhes">✕</button>
         <div class="detail-backdrop-gradient">
           <div class="detail-badges">
             <span id="detailCategoryBadge" class="badge-tag hidden"></span>
