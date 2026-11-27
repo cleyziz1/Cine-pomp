@@ -1,17 +1,142 @@
-.trailer-slot{position:absolute;inset:0;pointer-events:none;overflow:hidden;border-radius:inherit}
-.trailer-slot img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s}
-.trailer-slot .trailer-still-active{opacity:1}
-[data-trailer-id] .card-scene-preview{display:none}
-[data-trailer-id] .poster-box,[data-trailer-id] .stream-card-poster{position:relative}
-.trailer-actions{position:absolute;z-index:9;top:.4rem;right:.4rem;display:flex;gap:.25rem}
-.trailer-actions button,.trailer-dialog>button,.trailer-surface [data-trailer-sound]{background:#17131f;color:#fff;border:1px solid #e8dcca;border-radius:6px;padding:.3rem .55rem;cursor:pointer}
-.trailer-actions button:focus-visible,.trailer-dialog>button:focus-visible{outline:2px solid #f0ca73;outline-offset:2px}
-.trailer-surface [data-trailer-sound]{position:absolute;z-index:1;right:.5rem;bottom:.5rem;display:none}
-.trailer-surface.trailer-on [data-trailer-sound]{display:block;pointer-events:auto}
-.trailer-surface{position:fixed;z-index:22;opacity:0;pointer-events:none;transition:opacity .22s}
-.trailer-surface.trailer-on{opacity:1}
-.trailer-surface iframe{width:100%;height:100%;border:0;display:block}
-.trailer-dialog{box-sizing:border-box;width:min(94vw,720px);max-width:none;border:1px solid #83726c;border-radius:12px;background:#16131b;color:#fff;padding:12px}
-.trailer-dialog::backdrop{background:#000b}
-.trailer-dialog .trailer-surface{position:static;pointer-events:auto;opacity:1;aspect-ratio:16/9;min-height:200px;margin-top:8px}
-@media(prefers-reduced-motion:reduce){.trailer-surface,.trailer-slot img{transition:none}}
+.trailer-slot {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  border-radius: inherit;
+  z-index: 2;
+}
+
+.trailer-slot img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity var(--duration-base, 220ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.trailer-slot .trailer-still-active {
+  opacity: 1;
+}
+
+[data-trailer-id] .card-scene-preview {
+  display: none;
+}
+
+[data-trailer-id] .poster-box,
+[data-trailer-id] .stream-card-poster {
+  position: relative;
+}
+
+.trailer-actions {
+  position: absolute;
+  z-index: 9;
+  top: 0.5rem;
+  left: 0.5rem;
+  display: flex;
+  gap: 0.28rem;
+}
+
+.trailer-actions button,
+.trailer-dialog > button,
+.trailer-surface [data-trailer-sound] {
+  background: var(--surface-glass-strong, rgba(11, 13, 20, 0.94));
+  color: var(--text-primary, #f8fafc);
+  border: 1px solid var(--border-default, rgba(255, 255, 255, 0.14));
+  border-radius: var(--radius-pill, 9999px);
+  padding: 0.28rem 0.65rem;
+  font-family: var(--font-display, sans-serif);
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    transform var(--duration-press, 130ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    background-color var(--duration-fast, 160ms) ease,
+    color var(--duration-fast, 160ms) ease,
+    border-color var(--duration-fast, 160ms) ease;
+}
+
+.trailer-actions button:focus-visible,
+.trailer-dialog > button:focus-visible,
+.trailer-surface [data-trailer-sound]:focus-visible {
+  outline: 2px solid var(--accent, #f5c518);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .trailer-actions button:hover,
+  .trailer-dialog > button:hover,
+  .trailer-surface [data-trailer-sound]:hover {
+    background: var(--accent, #f5c518);
+    color: var(--accent-ink, #08090d);
+    border-color: var(--accent, #f5c518);
+  }
+}
+
+.trailer-surface [data-trailer-sound] {
+  position: absolute;
+  z-index: 3;
+  right: 0.5rem;
+  bottom: 0.5rem;
+  display: none;
+}
+
+.trailer-surface.trailer-on [data-trailer-sound] {
+  display: block;
+  pointer-events: auto;
+}
+
+.trailer-surface {
+  position: fixed;
+  z-index: 22;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-base, 220ms) var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.trailer-surface.trailer-on {
+  opacity: 1;
+}
+
+.trailer-surface iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+
+.trailer-dialog {
+  box-sizing: border-box;
+  width: min(94vw, 720px);
+  max-width: none;
+  border: 1px solid var(--accent-border, rgba(245, 197, 24, 0.42));
+  border-radius: var(--radius-xl, 24px);
+  background: var(--surface-1, #0e1017);
+  color: var(--text-primary, #f8fafc);
+  padding: 1rem;
+  box-shadow: var(--shadow-lg, 0 28px 72px rgba(0, 0, 0, 0.84));
+}
+
+.trailer-dialog::backdrop {
+  background: var(--surface-scrim, rgba(4, 5, 9, 0.86));
+}
+
+.trailer-dialog .trailer-surface {
+  position: static;
+  pointer-events: auto;
+  opacity: 1;
+  aspect-ratio: 16 / 9;
+  min-height: 200px;
+  margin-top: 0.65rem;
+  border-radius: var(--radius-md, 14px);
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trailer-surface,
+  .trailer-slot img {
+    transition: none;
+  }
+}

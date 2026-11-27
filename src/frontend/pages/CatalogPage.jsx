@@ -49,7 +49,7 @@ export default function CatalogPage({ onSelectMovie, onOpenUpload }) {
     >
       <div className="catalog-toolbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flex: 1 }}>
-          <Search size={18} color="#a1a1aa" />
+          <Search size={18} style={{ color: 'var(--muted)' }} />
           <input
             type="search"
             className="search-input"

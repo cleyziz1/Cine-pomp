@@ -6,14 +6,14 @@
   const verifiedLoadedMovieIds = new Set();
 
   const DETERMINISTIC_PALETTES = [
-    { start: '#172554', end: '#090d1a', accent: '#60a5fa' },
-    { start: '#3b0764', end: '#0f071c', accent: '#c084fc' },
-    { start: '#064e3b', end: '#061412', accent: '#34d399' },
-    { start: '#451a03', end: '#120905', accent: '#fbbf24' },
-    { start: '#4c0519', end: '#14060b', accent: '#fb7185' },
-    { start: '#164e63', end: '#07131a', accent: '#38bdf8' },
-    { start: '#312e81', end: '#0b0a1f', accent: '#818cf8' },
-    { start: '#3f2021', end: '#11090b', accent: '#f59e0b' }
+    { start: '#1d202d', end: '#0a0c12', accent: '#f5c518' },
+    { start: '#231d16', end: '#0c0a08', accent: '#ffd43b' },
+    { start: '#181c26', end: '#090b10', accent: '#eab308' },
+    { start: '#241f18', end: '#0d0b08', accent: '#fde047' },
+    { start: '#1a1e29', end: '#080a0f', accent: '#f5c518' },
+    { start: '#211c17', end: '#0b0908', accent: '#d9a70e' },
+    { start: '#161a24', end: '#08090e', accent: '#ffd43b' },
+    { start: '#201e19', end: '#0a0908', accent: '#f5c518' }
   ];
 
   function escapeAttr(str) {

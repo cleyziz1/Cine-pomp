@@ -1,7 +1,6 @@
-
 body.portal-active .cinema-topbar {
-  background: rgba(9, 9, 13, 0.72);
-  border-bottom-color: rgba(255, 255, 255, 0.05);
+  background: var(--surface-glass);
+  border-bottom-color: var(--border-subtle);
 }
 
 body.portal-active .main-nav-tabs,
@@ -40,7 +39,7 @@ body.experience-watch-together #adminAuthBtn {
   display: block;
   flex-shrink: 0;
   border-radius: 7px;
-  box-shadow: 0 2px 10px rgba(229, 169, 60, 0.22);
+  box-shadow: var(--shadow-sm);
 }
 
 .brand-logo-wordmark {
@@ -58,25 +57,35 @@ body.experience-watch-together #adminAuthBtn {
 
 .wt-back-portal-btn {
   appearance: none;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: rgba(255, 255, 255, 0.78);
+  background: var(--surface-2);
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
   font-size: 0.78rem;
   font-weight: 600;
-  padding: 0.36rem 0.75rem;
-  border-radius: 999px;
+  padding: 0.38rem 0.85rem;
+  border-radius: var(--radius-pill);
   cursor: pointer;
-  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+  transition:
+    transform var(--duration-press) var(--ease-out),
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease;
 }
 
-.wt-back-portal-btn:hover {
-  background: rgba(229, 169, 60, 0.14);
-  border-color: rgba(229, 169, 60, 0.42);
-  color: #fff;
+.wt-back-portal-btn:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wt-back-portal-btn:hover {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--text-primary);
+  }
 }
 
 .portal-view {
-  min-height: calc(100vh - 64px);
+  min-height: calc(100svh - var(--topbar-height));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -85,9 +94,8 @@ body.experience-watch-together #adminAuthBtn {
   position: relative;
   overflow-x: clip;
   background:
-    radial-gradient(760px 440px at 22% 18%, rgba(229, 169, 60, 0.09), transparent 64%),
-    radial-gradient(760px 440px at 78% 18%, rgba(99, 102, 241, 0.11), transparent 64%),
-    var(--surface-0, #09090b);
+    radial-gradient(780px 440px at 50% 8%, var(--accent-soft), transparent 68%),
+    var(--surface-0);
 }
 
 .portal-view.hidden {
@@ -102,7 +110,7 @@ body.experience-watch-together #adminAuthBtn {
   flex-direction: column;
   align-items: center;
   gap: clamp(1.35rem, 2.6vh, 2rem);
-  animation: portalFadeIn 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: portalFadeIn 320ms var(--ease-out) both;
 }
 
 .portal-header {
@@ -118,21 +126,21 @@ body.experience-watch-together #adminAuthBtn {
   font-weight: 700;
   letter-spacing: 0.16em;
   text-transform: uppercase;
-  color: rgba(229, 169, 60, 0.88);
+  color: var(--accent-text);
 }
 
 .portal-title {
-  font-family: var(--font-display, 'Plus Jakarta Sans', sans-serif);
+  font-family: var(--font-display);
   font-size: clamp(1.75rem, 3.6vw, 2.65rem);
   font-weight: 800;
   line-height: 1.12;
   letter-spacing: -0.03em;
-  color: var(--text-primary, #f5f5f7);
+  color: var(--text-primary);
 }
 
 .portal-subtitle {
   font-size: clamp(0.92rem, 1.3vw, 1.04rem);
-  color: var(--text-secondary, #a1a1aa);
+  color: var(--text-secondary);
   font-weight: 500;
 }
 
@@ -149,46 +157,41 @@ body.experience-watch-together #adminAuthBtn {
   flex-direction: column;
   text-decoration: none;
   color: inherit;
-  border-radius: 22px;
+  border-radius: var(--radius-xl);
   overflow: hidden;
-  background: rgba(17, 17, 24, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  transition:
-    transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 0.28s ease,
-    box-shadow 0.32s ease;
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  border-top-color: var(--specular-top);
+  box-shadow: var(--shadow-md);
+  transition: transform var(--duration-hover) var(--ease-out);
   will-change: transform;
   cursor: pointer;
 }
 
-.portal-card:hover,
+.portal-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid var(--accent-border);
+  box-shadow: var(--shadow-lg), var(--shadow-accent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-hover) var(--ease-out);
+}
+
 .portal-card:focus-visible {
-  transform: translateY(-6px);
-  outline: none;
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
 }
 
-.portal-card-movies:hover,
-.portal-card-movies:focus-visible {
-  border-color: rgba(229, 169, 60, 0.58);
-  box-shadow:
-    0 30px 68px rgba(0, 0, 0, 0.72),
-    0 0 0 1px rgba(229, 169, 60, 0.28),
-    0 0 42px rgba(229, 169, 60, 0.14);
-}
-
-.portal-card-watch-together:hover,
-.portal-card-watch-together:focus-visible {
-  border-color: rgba(129, 140, 248, 0.62);
-  box-shadow:
-    0 30px 68px rgba(0, 0, 0, 0.72),
-    0 0 0 1px rgba(129, 140, 248, 0.3),
-    0 0 42px rgba(99, 102, 241, 0.18);
+.portal-card:focus-visible::after {
+  opacity: 1;
 }
 
 .portal-card:active,
 .portal-card.is-activating {
-  transform: translateY(-2px) scale(0.988);
+  transform: scale(0.985);
 }
 
 .portal-card-media {
@@ -197,7 +200,7 @@ body.experience-watch-together #adminAuthBtn {
   aspect-ratio: 5 / 4.4;
   max-height: 410px;
   overflow: hidden;
-  background: #0b0b12;
+  background: var(--surface-0);
 }
 
 .portal-card-media picture,
@@ -207,13 +210,7 @@ body.experience-watch-together #adminAuthBtn {
   object-fit: cover;
   object-position: center;
   display: block;
-  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), filter 0.35s ease;
-}
-
-.portal-card:hover .portal-card-media img,
-.portal-card:focus-visible .portal-card-media img {
-  transform: scale(1.05);
-  filter: brightness(1.08) contrast(1.03);
+  transition: transform 360ms var(--ease-out);
 }
 
 .portal-card-scrim {
@@ -222,9 +219,9 @@ body.experience-watch-together #adminAuthBtn {
   pointer-events: none;
   background: linear-gradient(
     180deg,
-    rgba(9, 9, 13, 0.08) 0%,
-    rgba(9, 9, 13, 0.18) 52%,
-    rgba(17, 17, 24, 0.96) 100%
+    rgba(7, 8, 12, 0.08) 0%,
+    rgba(7, 8, 12, 0.22) 52%,
+    var(--surface-1) 100%
   );
 }
 
@@ -234,51 +231,36 @@ body.experience-watch-together #adminAuthBtn {
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
-  background: rgba(17, 17, 24, 0.96);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: var(--surface-1);
   flex: 1;
 }
 
 .portal-card-icon {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-sm);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   margin-bottom: 0.15rem;
-  transition: transform 0.24s ease, background 0.24s ease;
-}
-
-.portal-card-movies .portal-card-icon {
-  background: rgba(229, 169, 60, 0.13);
-  color: var(--accent, #e5a93c);
-  border: 1px solid rgba(229, 169, 60, 0.28);
-}
-
-.portal-card-watch-together .portal-card-icon {
-  background: rgba(129, 140, 248, 0.14);
-  color: #a5b4fc;
-  border: 1px solid rgba(129, 140, 248, 0.3);
-}
-
-.portal-card:hover .portal-card-icon {
-  transform: scale(1.06);
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+  transition: transform var(--duration-hover) var(--ease-out);
 }
 
 .portal-card-title {
-  font-family: var(--font-display, 'Plus Jakarta Sans', sans-serif);
+  font-family: var(--font-display);
   font-size: clamp(1.22rem, 1.8vw, 1.45rem);
   font-weight: 800;
   letter-spacing: -0.02em;
-  color: #fff;
+  color: var(--text-primary);
 }
 
 .portal-card-desc {
   font-size: 0.88rem;
   line-height: 1.5;
-  color: var(--text-secondary, #a1a1aa);
+  color: var(--text-secondary);
   margin-bottom: 0.55rem;
 }
 
@@ -288,21 +270,11 @@ body.experience-watch-together #adminAuthBtn {
   align-items: center;
   justify-content: space-between;
   padding-top: 0.72rem;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  border-top: 1px solid var(--border-subtle);
   font-size: 0.88rem;
   font-weight: 700;
-  color: #f4f4f5;
-  transition: color 0.2s ease;
-}
-
-.portal-card-movies:hover .portal-card-cta,
-.portal-card-movies:focus-visible .portal-card-cta {
-  color: var(--accent, #e5a93c);
-}
-
-.portal-card-watch-together:hover .portal-card-cta,
-.portal-card-watch-together:focus-visible .portal-card-cta {
-  color: #a5b4fc;
+  color: var(--text-primary);
+  transition: color var(--duration-fast) ease;
 }
 
 .portal-card-arrow {
@@ -311,38 +283,50 @@ body.experience-watch-together #adminAuthBtn {
   justify-content: center;
   width: 30px;
   height: 30px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--border-default);
+  color: var(--text-primary);
   font-size: 0.95rem;
-  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease, border-color 0.2s ease;
+  transition:
+    transform var(--duration-hover) var(--ease-out),
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease;
 }
 
-.portal-card:hover .portal-card-arrow,
-.portal-card:focus-visible .portal-card-arrow {
-  transform: translate(3px, -3px);
-}
-
-.portal-card-movies:hover .portal-card-arrow {
-  background: var(--accent, #e5a93c);
-  color: #09090b;
-  border-color: transparent;
-}
-
-.portal-card-watch-together:hover .portal-card-arrow {
-  background: #818cf8;
-  color: #09090b;
-  border-color: transparent;
+@media (hover: hover) and (pointer: fine) {
+  .portal-card:hover {
+    transform: translateY(-5px) scale(1.012);
+  }
+  .portal-card:hover::after {
+    opacity: 1;
+  }
+  .portal-card:hover .portal-card-media img {
+    transform: scale(1.04);
+  }
+  .portal-card:hover .portal-card-icon {
+    transform: scale(1.06);
+  }
+  .portal-card:hover .portal-card-cta {
+    color: var(--accent-text);
+  }
+  .portal-card:hover .portal-card-arrow {
+    transform: translate(3px, -3px);
+    background: var(--accent);
+    color: var(--accent-ink);
+    border-color: var(--accent);
+  }
 }
 
 @keyframes portalFadeIn {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: translateY(10px) scale(0.985);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
   }
 }
 
@@ -377,7 +361,7 @@ body.experience-watch-together #adminAuthBtn {
   .portal-card-icon,
   .portal-card-arrow {
     animation: none !important;
-    transition: none !important;
+    transition: opacity 160ms ease !important;
     transform: none !important;
   }
 }

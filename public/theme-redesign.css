@@ -26,8 +26,8 @@ html {
 body {
   font-family: var(--font-sans);
   background:
-    radial-gradient(1200px 620px at 85% -12%, rgba(255, 59, 92, 0.11), transparent 58%),
-    radial-gradient(960px 560px at 10% 14%, rgba(79, 70, 229, 0.09), transparent 62%),
+    radial-gradient(1200px 620px at 82% -10%, rgba(245, 197, 24, 0.08), transparent 60%),
+    radial-gradient(960px 560px at 12% 12%, rgba(245, 197, 24, 0.045), transparent 62%),
     var(--surface-0);
   color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
@@ -374,12 +374,12 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 .btn-hero-play {
   background: var(--cta-primary-bg);
   color: var(--cta-primary-ink);
-  border: 1px solid rgba(255, 255, 255, 0.9);
+  border: 1px solid var(--accent-hover);
   border-radius: var(--radius-pill);
   font-family: var(--font-display);
   font-weight: 800;
   letter-spacing: -0.015em;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--shadow-accent);
   transition:
     transform var(--duration-press) var(--ease-out),
     background-color var(--duration-fast) ease,
@@ -391,10 +391,10 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 .btn-blue-pill {
   background: var(--accent);
   color: var(--accent-ink);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid var(--accent-hover);
   border-radius: var(--radius-pill);
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 800;
   letter-spacing: -0.01em;
   box-shadow: var(--shadow-accent);
   transition:
@@ -555,9 +555,9 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
   inset: 0;
   z-index: 1;
   background:
-    radial-gradient(760px 460px at 14% 78%, rgba(255, 59, 92, 0.14), transparent 70%),
-    linear-gradient(90deg, rgba(6, 7, 13, 0.96) 0%, rgba(6, 7, 13, 0.78) 40%, rgba(6, 7, 13, 0.14) 100%),
-    linear-gradient(180deg, rgba(6, 7, 13, 0.56) 0%, rgba(6, 7, 13, 0.12) 32%, rgba(6, 7, 13, 0.55) 76%, var(--surface-0) 100%);
+    radial-gradient(760px 460px at 14% 78%, rgba(245, 197, 24, 0.10), transparent 70%),
+    linear-gradient(90deg, rgba(7, 8, 12, 0.96) 0%, rgba(7, 8, 12, 0.78) 40%, rgba(7, 8, 12, 0.14) 100%),
+    linear-gradient(180deg, rgba(7, 8, 12, 0.56) 0%, rgba(7, 8, 12, 0.12) 32%, rgba(7, 8, 12, 0.58) 76%, var(--surface-0) 100%);
 }
 
 .hero-content {
@@ -578,8 +578,8 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 
 .hero-top-badge {
   background: var(--accent);
-  color: #ffffff;
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: var(--accent-ink);
+  border: 1px solid var(--accent-hover);
   border-radius: var(--radius-pill);
   padding: 0.28rem 0.85rem;
   font-family: var(--font-display);
@@ -705,14 +705,15 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 
 .platform-pill.active {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--accent-ink);
   border-color: transparent;
+  font-weight: 700;
   box-shadow: var(--shadow-accent);
 }
 
 .platform-pill.active .category-chip-count {
-  background: rgba(0, 0, 0, 0.24);
-  color: #ffffff;
+  background: rgba(8, 9, 13, 0.18);
+  color: var(--accent-ink);
 }
 
 /* Rows & Cards Base */
@@ -755,7 +756,7 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
   width: 4px;
   height: 1.05em;
   border-radius: var(--radius-pill);
-  background: linear-gradient(180deg, var(--accent) 0%, #ff8599 100%);
+  background: linear-gradient(180deg, var(--accent-hover) 0%, var(--accent-press) 100%);
   flex-shrink: 0;
 }
 
@@ -1150,8 +1151,8 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 
 #cinemaRoomView.cinema-layout {
   background:
-    radial-gradient(960px 460px at 36% 0%, rgba(255, 59, 92, 0.075), transparent 68%),
-    #04050a;
+    radial-gradient(960px 460px at 36% 0%, rgba(245, 197, 24, 0.065), transparent 68%),
+    #040509;
   min-height: calc(100dvh - var(--topbar-height));
 }
 
@@ -1199,7 +1200,7 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
   border-top-color: var(--specular-top);
   box-shadow:
     0 28px 72px rgba(0, 0, 0, 0.88),
-    0 0 90px rgba(255, 59, 92, 0.08);
+    0 0 90px rgba(245, 197, 24, 0.065);
   background: #020307;
 }
 
@@ -1228,12 +1229,12 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 .native-center-play {
   width: 78px;
   height: 78px;
-  background: rgba(13, 15, 26, 0.78);
+  background: rgba(11, 13, 20, 0.82);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border: 2px solid var(--accent);
-  color: #fff;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.78), 0 0 32px rgba(255, 59, 92, 0.34);
+  color: var(--accent-text);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.78), 0 0 32px rgba(245, 197, 24, 0.26);
   transition: transform 180ms var(--ease-out), opacity 200ms var(--ease-out), background-color var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
@@ -1266,7 +1267,7 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 }
 .cine-seek-wrapper:focus-within .cine-seek-track { transform: translateY(-50%) scaleY(1.4); }
 .cine-buffer-bar { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: rgba(255, 255, 255, 0.34); border-radius: var(--radius-pill); }
-.cine-progress-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: linear-gradient(90deg, var(--accent) 0%, #ff7a90 100%); border-radius: var(--radius-pill); }
+.cine-progress-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: linear-gradient(90deg, var(--accent) 0%, var(--accent-hover) 100%); border-radius: var(--radius-pill); }
 .cine-seek-bar-blue { position: relative; z-index: 2; width: 100%; height: 22px; margin: 0; background: transparent; -webkit-appearance: none; appearance: none; cursor: pointer; }
 .cine-seek-bar-blue::-webkit-slider-runnable-track { height: 6px; background: transparent; border-radius: var(--radius-pill); }
 .cine-seek-bar-blue::-webkit-slider-thumb {
@@ -1319,8 +1320,8 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 }
 .seating-auditorium::before {
   width: min(72%, 520px); height: 3px; margin: 0 auto 0.75rem;
-  background: linear-gradient(90deg, transparent 0%, rgba(255, 59, 92, 0.8) 50%, transparent 100%);
-  box-shadow: 0 0 22px rgba(255, 59, 92, 0.35);
+  background: linear-gradient(90deg, transparent 0%, rgba(245, 197, 24, 0.85) 50%, transparent 100%);
+  box-shadow: 0 0 22px rgba(245, 197, 24, 0.35);
 }
 .seating-header h3 { font-family: var(--font-display); font-size: 1.04rem; color: var(--text-primary); letter-spacing: -0.02em; }
 
@@ -1330,9 +1331,9 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 }
 
 .cinema-seat {
-  background: linear-gradient(180deg, rgba(28, 32, 52, 0.96) 0%, rgba(16, 19, 34, 0.98) 100%);
-  border: 1px solid var(--border-subtle);
-  border-top-color: rgba(255, 255, 255, 0.16);
+  background: linear-gradient(180deg, var(--surface-3) 0%, var(--surface-1) 100%);
+  border: 1px solid var(--seat-free-border);
+  border-top-color: var(--specular-top);
   border-bottom: 3px solid rgba(255, 255, 255, 0.12);
   border-radius: 16px 16px 10px 10px;
   min-height: 78px;
@@ -1340,16 +1341,22 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 }
 .cinema-seat:active { transform: scale(0.95); }
 .cinema-seat.occupied {
-  background: linear-gradient(180deg, #e11d48 0%, #881337 100%);
-  border-color: rgba(255, 59, 92, 0.55);
-  border-bottom-color: rgba(255, 255, 255, 0.2);
+  background: linear-gradient(180deg, #2d344a 0%, #1c2130 100%);
+  border-color: var(--seat-occupied-border);
+  border-bottom-color: rgba(255, 255, 255, 0.22);
 }
 .cinema-seat.mine {
-  background: linear-gradient(180deg, #f59e0b 0%, #b45309 100%);
-  border-color: #fde68a;
-  border-bottom-color: #fef3c7;
-  box-shadow: 0 0 24px rgba(245, 158, 11, 0.34);
+  background: linear-gradient(180deg, var(--accent-hover) 0%, var(--accent-press) 100%);
+  border-color: var(--accent-text);
+  border-bottom-color: #fef08a;
+  color: var(--accent-ink);
+  box-shadow: 0 0 24px rgba(245, 197, 24, 0.32);
   animation: cineSeatSettle 220ms var(--ease-out) both;
+}
+.cinema-seat.mine .seat-user-name,
+.cinema-seat.mine .seat-number-tag {
+  color: var(--accent-ink);
+  font-weight: 800;
 }
 
 /* YouTube Trailer Hover Preview Theme Harmonization */
@@ -1393,7 +1400,7 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
   animation: cineChatMsgIn 200ms var(--ease-out) both;
 }
 .chat-msg-body { color: var(--text-primary); overflow-wrap: anywhere; }
-.room-notice-item { background: var(--accent-soft); border: 1px solid var(--accent-border); color: #fecdd3; border-radius: var(--radius-sm); transition: opacity 220ms var(--ease-out), transform 220ms var(--ease-out); }
+.room-notice-item { background: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent-text); border-radius: var(--radius-sm); transition: opacity 220ms var(--ease-out), transform 220ms var(--ease-out); }
 .chat-input-bar { background: var(--surface-2); border-top: 1px solid var(--border-subtle); padding: 0.7rem 0.75rem; }
 .chat-input-bar input { background: var(--surface-0); border: 1px solid var(--border-default); border-radius: var(--radius-pill); padding: 0.55rem 0.95rem; color: var(--text-primary); transition: border-color var(--duration-fast) ease, background-color var(--duration-fast) ease; }
 .chat-input-bar input:focus { border-color: var(--accent); outline: none; }
@@ -1405,9 +1412,9 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
   .nav-tab:hover:not(.active) { color: var(--text-primary); background: rgba(255, 255, 255, 0.08); }
 
   .btn-hero-play:hover:not(:disabled) {
-    background: var(--accent);
-    color: #ffffff;
-    border-color: var(--accent);
+    background: var(--accent-hover);
+    color: var(--accent-ink);
+    border-color: var(--accent-hover);
     transform: translateY(-2px);
   }
 
@@ -1415,13 +1422,14 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
   .btn-gold:hover:not(:disabled),
   .btn-blue-pill:hover:not(:disabled) {
     background: var(--accent-hover);
+    color: var(--accent-ink);
     transform: translateY(-1px);
   }
 
   .btn-secondary:hover:not(:disabled),
   .btn-hero-info:hover:not(:disabled),
   .btn-clapper:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.14);
     border-color: var(--border-strong);
     transform: translateY(-1px);
   }
@@ -1434,33 +1442,33 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 
   .stream-card:hover,
   .stream-card:focus-within {
-    transform: translateY(-8px) scale(1.045);
-    border-color: rgba(255, 59, 92, 0.65);
+    transform: translateY(-7px) scale(1.038);
+    border-color: var(--accent-border);
     z-index: 6;
   }
 
   .stream-card:hover .stream-card-poster img.poster-loaded,
   .stream-card:hover .stream-card-poster img.is-loaded {
-    transform: scale(1.05);
+    transform: scale(1.04);
   }
 
   .stream-card:hover .stream-card-hover { opacity: 1; }
   .row-scroll-wrapper:hover .row-arrow,
   .row-scroll-wrapper:focus-within .row-arrow { opacity: 1; }
 
-  .card-quick-play-btn:hover { background: var(--accent); color: #fff; transform: translateY(-1px); }
-  .card-quick-info-btn:hover { background: rgba(255, 255, 255, 0.24); border-color: rgba(255, 255, 255, 0.45); }
+  .card-quick-play-btn:hover { background: var(--accent-hover); color: var(--accent-ink); transform: translateY(-1px); }
+  .card-quick-info-btn:hover { background: rgba(255, 255, 255, 0.22); border-color: rgba(255, 255, 255, 0.45); }
 
   .row-arrow:hover {
     background: var(--accent) !important;
-    color: #fff !important;
+    color: var(--accent-ink) !important;
     border-color: var(--accent) !important;
     transform: translateY(-50%) scale(1.06);
   }
 
   .player-floating-back-btn:hover,
-  .floating-open-chat-btn:hover { background: rgba(24, 28, 46, 0.94); border-color: var(--accent-border); }
-  .native-center-play:hover { transform: translate(-50%, -50%) scale(1.07); background: var(--accent); color: #fff; }
+  .floating-open-chat-btn:hover { background: var(--surface-3); border-color: var(--accent-border); }
+  .native-center-play:hover { transform: translate(-50%, -50%) scale(1.07); background: var(--accent); color: var(--accent-ink); }
   .cine-seek-wrapper:hover .cine-seek-track { transform: translateY(-50%) scaleY(1.4); }
   .cine-seek-wrapper:hover .cine-seek-bar-blue::-webkit-slider-thumb { transform: scale(1.18); }
   .sony-ctrl-btn:hover { background: rgba(255, 255, 255, 0.14); color: var(--accent-hover); transform: scale(1.06); }

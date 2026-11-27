@@ -3256,29 +3256,29 @@
         const lastTime = as.lastAuditAt ? new Date(as.lastAuditAt).toLocaleTimeString('pt-BR') : '-';
         const nextTime = as.nextScheduledAuditAt ? new Date(as.nextScheduledAuditAt).toLocaleTimeString('pt-BR') : '-';
         kpiContainer.innerHTML = `
-          <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
-            <div style="color:var(--text-muted);">Cadastrados / Auditados</div>
-            <strong style="color:#fff;">${as.totalRegistered || 0} / ${as.totalAudited || 0}</strong>
+          <div style="background:var(--surface-2); padding:6px 10px; border-radius:var(--radius-sm); border:1px solid var(--border-subtle);">
+            <div style="color:var(--text-secondary);">Cadastrados / Auditados</div>
+            <strong style="color:var(--text-primary);">${as.totalRegistered || 0} / ${as.totalAudited || 0}</strong>
           </div>
-          <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
-            <div style="color:var(--text-muted);">Aprovados / Atenção</div>
-            <strong style="color:#4ade80;">${as.approved || 0}</strong> / <strong style="color:#fbbf24;">${as.attention || 0}</strong>
+          <div style="background:var(--surface-2); padding:6px 10px; border-radius:var(--radius-sm); border:1px solid var(--border-subtle);">
+            <div style="color:var(--text-secondary);">Aprovados / Atenção</div>
+            <strong style="color:var(--status-success-text);">${as.approved || 0}</strong> / <strong style="color:var(--status-warning-text);">${as.attention || 0}</strong>
           </div>
-          <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
-            <div style="color:var(--text-muted);">Correção / Críticos</div>
-            <strong style="color:#60a5fa;">${as.fixAvailable || 0}</strong> / <strong style="color:#f87171;">${as.criticalError || 0}</strong>
+          <div style="background:var(--surface-2); padding:6px 10px; border-radius:var(--radius-sm); border:1px solid var(--border-subtle);">
+            <div style="color:var(--text-secondary);">Correção / Críticos</div>
+            <strong style="color:var(--accent-text);">${as.fixAvailable || 0}</strong> / <strong style="color:var(--status-danger-text);">${as.criticalError || 0}</strong>
           </div>
-          <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
-            <div style="color:var(--text-muted);">Falha de áudio após seek</div>
-            <strong style="color:${(as.seekAudioFailures || 0) > 0 ? '#fb923c' : '#4ade80'};">${as.seekAudioFailures || 0}</strong>
+          <div style="background:var(--surface-2); padding:6px 10px; border-radius:var(--radius-sm); border:1px solid var(--border-subtle);">
+            <div style="color:var(--text-secondary);">Falha de áudio após seek</div>
+            <strong style="color:${(as.seekAudioFailures || 0) > 0 ? 'var(--status-warning-text)' : 'var(--status-success-text)'};">${as.seekAudioFailures || 0}</strong>
           </div>
-          <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
-            <div style="color:var(--text-muted);">Fila Idempotente / DLQ</div>
-            <strong style="color:#fff;">${q ? q.completedVersionsCount : 0} ok • ${q ? q.dlqCount : 0} dlq</strong>
+          <div style="background:var(--surface-2); padding:6px 10px; border-radius:var(--radius-sm); border:1px solid var(--border-subtle);">
+            <div style="color:var(--text-secondary);">Fila Idempotente / DLQ</div>
+            <strong style="color:var(--text-primary);">${q ? q.completedVersionsCount : 0} ok • ${q ? q.dlqCount : 0} dlq</strong>
           </div>
-          <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
-            <div style="color:var(--text-muted);">Última / Próxima (Cron 15m)</div>
-            <strong style="color:#fff;">${escapeHtml(lastTime)} → ${escapeHtml(nextTime)}</strong>
+          <div style="background:var(--surface-2); padding:6px 10px; border-radius:var(--radius-sm); border:1px solid var(--border-subtle);">
+            <div style="color:var(--text-secondary);">Última / Próxima (Cron 15m)</div>
+            <strong style="color:var(--text-primary);">${escapeHtml(lastTime)} → ${escapeHtml(nextTime)}</strong>
           </div>
         `;
       }
@@ -3365,16 +3365,16 @@
             metaBadge.cls === 'warn' || coverStageBadge.cls === 'warn' || audioStageBadge.cls === 'warn';
 
           let overallHonestLabel = 'Verificação parcial / Desconhecido';
-          let badgeColor = '#94a3b8';
+          let badgeColor = 'var(--text-secondary)';
           if (hasAnyDanger) {
             overallHonestLabel = 'Requer correção';
-            badgeColor = '#f87171';
+            badgeColor = 'var(--status-danger-text)';
           } else if (hasAnyWarn) {
             overallHonestLabel = 'Atenção / Revisar';
-            badgeColor = '#fbbf24';
+            badgeColor = 'var(--status-warning-text)';
           } else if (allStagesVerified) {
             overallHonestLabel = '✔ Verificado';
-            badgeColor = '#4ade80';
+            badgeColor = 'var(--status-success-text)';
           }
 
           const seekAudioRaw = aItem && aItem.seekAudioStatus ? String(aItem.seekAudioStatus) : 'Desconhecido';
@@ -3573,21 +3573,21 @@
     }
     if (movieIdentKpis) {
       movieIdentKpis.innerHTML = `
-        <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
-          <div style="color:var(--text-muted);">✔ Capas OK</div>
-          <strong id="kpiCoversVerified" style="color:#4ade80;">${counts.verified}</strong>
+        <div style="background:var(--surface-2); padding:6px 10px; border-radius:var(--radius-sm); border:1px solid var(--border-subtle);">
+          <div style="color:var(--text-secondary);">✔ Capas OK</div>
+          <strong id="kpiCoversVerified" style="color:var(--status-success-text);">${counts.verified}</strong>
         </div>
-        <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
-          <div style="color:var(--text-muted);">⏳ Pendentes</div>
-          <strong id="kpiCoversPending" style="color:#93c5fd;">${counts.pending}</strong>
+        <div style="background:var(--surface-2); padding:6px 10px; border-radius:var(--radius-sm); border:1px solid var(--border-subtle);">
+          <div style="color:var(--text-secondary);">⏳ Pendentes</div>
+          <strong id="kpiCoversPending" style="color:var(--accent-text);">${counts.pending}</strong>
         </div>
-        <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
-          <div style="color:var(--text-muted);">⚠ Para revisar</div>
-          <strong id="kpiCoversReview" style="color:#fbbf24;">${counts.review}</strong>
+        <div style="background:var(--surface-2); padding:6px 10px; border-radius:var(--radius-sm); border:1px solid var(--border-subtle);">
+          <div style="color:var(--text-secondary);">⚠ Para revisar</div>
+          <strong id="kpiCoversReview" style="color:var(--status-warning-text);">${counts.review}</strong>
         </div>
-        <div style="background:var(--surface-2, #18181f); padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.07);">
-          <div style="color:var(--text-muted);">✖ Sem capa</div>
-          <strong id="kpiCoversMissing" style="color:${counts.missing > 0 ? '#f87171' : '#94a3b8'};">${counts.missing}</strong>
+        <div style="background:var(--surface-2); padding:6px 10px; border-radius:var(--radius-sm); border:1px solid var(--border-subtle);">
+          <div style="color:var(--text-secondary);">✖ Sem capa</div>
+          <strong id="kpiCoversMissing" style="color:${counts.missing > 0 ? 'var(--status-danger-text)' : 'var(--text-secondary)'};">${counts.missing}</strong>
         </div>
       `;
     }
@@ -5454,8 +5454,8 @@
 
       if (uploadStatusMessage) {
         uploadStatusMessage.classList.remove('hidden');
-        uploadStatusMessage.style.background = 'rgba(59,130,246,0.15)';
-        uploadStatusMessage.style.color = '#bfdbfe';
+        uploadStatusMessage.style.background = 'var(--accent-soft)';
+        uploadStatusMessage.style.color = 'var(--accent-text)';
         uploadStatusMessage.textContent = '⏳ Iniciando sessão retomável no Google Drive...';
       }
 
@@ -5819,8 +5819,8 @@
     if (!folderUrl) return;
 
     syncFolderStatus.classList.remove('hidden');
-    syncFolderStatus.style.background = 'rgba(82, 123, 255, 0.16)';
-    syncFolderStatus.style.color = '#93b4ff';
+    syncFolderStatus.style.background = 'var(--accent-soft)';
+    syncFolderStatus.style.color = 'var(--accent-text)';
     syncFolderStatus.textContent = '⏳ Escaneando pasta do Google Drive (respeitando lápides de exclusão)...';
     syncFolderSubmitBtn.disabled = true;
 
@@ -5871,8 +5871,8 @@
     reconcileDriveBtn.addEventListener('click', async () => {
       if (!isAdminUser()) return;
       syncFolderStatus.classList.remove('hidden');
-      syncFolderStatus.style.background = 'rgba(82, 123, 255, 0.16)';
-      syncFolderStatus.style.color = '#93b4ff';
+      syncFolderStatus.style.background = 'var(--accent-soft)';
+      syncFolderStatus.style.color = 'var(--accent-text)';
       syncFolderStatus.textContent = '🧹 Verificando integridade dos arquivos no Google Drive...';
       reconcileDriveBtn.disabled = true;
 
@@ -7923,7 +7923,7 @@
       banner.type = 'button';
       banner.textContent = '🔇 Clique aqui para ativar o som (Sincronizado)';
       banner.style.cssText =
-        'position:absolute;top:16px;left:50%;transform:translateX(-50%);z-index:40;background:rgba(229,9,20,0.94);color:#fff;border:1px solid rgba(255,255,255,0.3);padding:10px 18px;border-radius:999px;font-weight:700;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,0.6);';
+        'position:absolute;top:16px;left:50%;transform:translateX(-50%);z-index:40;background:var(--accent);color:var(--accent-ink);border:1px solid var(--accent-hover);padding:10px 18px;border-radius:999px;font-weight:800;cursor:pointer;box-shadow:var(--shadow-md);';
       banner.addEventListener('click', () => {
         userAudioMuted = false;
         applyAudioMuteAndVolumeUi();

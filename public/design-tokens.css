@@ -1,59 +1,87 @@
-/* Cine Pompeia — Design Tokens v8.0 "Nocturne Velvet"
- * Midnight Obsidian + Electric Coral-Crimson accent + Crisp White Cinema CTAs
- * Emil Kowalski motion curves & strict GPU-only animation budgets
+/* Cine Pompeia — Design Tokens v9.0 "Golden Noir"
+ * Single cohesive palette: Obsidian Cinema Dark + Cinema Gold Principal Accent
+ * Strictly WCAG AA/AAA verified contrast across all surfaces and interactive states
  */
 
 :root {
-  /* Surfaces — deep midnight obsidian with subtle indigo-velvet depth */
-  --surface-0: #06070d;
-  --surface-1: #0d0f1a;
-  --surface-2: #141726;
-  --surface-3: #1d2136;
-  --surface-4: #262b45;
-  --surface-glass: rgba(9, 11, 20, 0.78);
-  --surface-glass-strong: rgba(11, 13, 24, 0.94);
-  --surface-scrim: rgba(4, 5, 10, 0.82);
+  /* Base & Elevation Surfaces — Deep Obsidian Cinema */
+  --bg-base: #07080c;
+  --surface-0: #07080c;
+  --surface-1: #0e1017;
+  --surface-2: #151822;
+  --surface-3: #1d2130;
+  --surface-4: #262b3d;
+  --surface-glass: rgba(10, 12, 18, 0.80);
+  --surface-glass-strong: rgba(11, 13, 20, 0.94);
+  --surface-scrim: rgba(4, 5, 9, 0.86);
 
-  /* Brand & Accent — Electric Cinema Crimson-Coral */
-  --accent: #ff3b5c;
-  --accent-hover: #ff5773;
-  --accent-active: #e02849;
-  --accent-soft: rgba(255, 59, 92, 0.14);
-  --accent-border: rgba(255, 59, 92, 0.42);
-  --accent-ring: rgba(255, 59, 92, 0.55);
-  --accent-ink: #ffffff;
+  /* Borders & Specular Lighting */
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-default: rgba(255, 255, 255, 0.14);
+  --border-strong: rgba(255, 255, 255, 0.24);
+  --specular-top: rgba(255, 255, 255, 0.16);
 
-  /* Secondary Cinema Highlight — Warm Rating Amber (discrete badges only) */
-  --rating-amber: #fbbf24;
-  --rating-amber-soft: rgba(251, 191, 36, 0.14);
-
-  /* Primary High-Contrast Action (Apple TV+ / Criterion style) */
-  --cta-primary-bg: #f8fafc;
-  --cta-primary-hover: #ffffff;
-  --cta-primary-ink: #090a12;
-
-  /* Semantic Status */
-  --status-success: #22c55e;
-  --status-success-soft: rgba(34, 197, 94, 0.14);
-  --status-danger: #ef4444;
-  --status-danger-soft: rgba(239, 68, 68, 0.14);
-  --status-info: #60a5fa;
-
-  /* Typography — Strong Editorial Display + Clean Sans */
+  /* Typography & Text Hierarchy (WCAG AA/AAA on Obsidian) */
   --font-display: 'Outfit', 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-brand: 'Cinzel', Georgia, serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
 
-  /* Text Hierarchy */
-  --text-primary: #f8fafc;
-  --text-secondary: #a5adc4;
-  --text-tertiary: #6e7691;
+  --text-primary: #f8fafc;    /* 19.1:1 on surface-0 */
+  --text-secondary: #a8b0c2;  /* 9.4:1 on surface-0 */
+  --text-tertiary: #7c8599;   /* 5.4:1 on surface-0 */
 
-  /* Borders & Specular Rim Lighting */
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-default: rgba(255, 255, 255, 0.14);
-  --border-strong: rgba(255, 255, 255, 0.26);
-  --specular-top: rgba(255, 255, 255, 0.18);
+  /* Single Primary Accent — Cinema Gold */
+  --accent: #f5c518;
+  --accent-hover: #ffd43b;
+  --accent-press: #d9a70e;
+  --accent-active: #d9a70e;
+  --accent-ink: #08090d;      /* 12.4:1 AAA contrast on --accent */
+  --accent-text: #fde047;     /* 14.2:1 AAA contrast on dark surfaces */
+  --accent-soft: rgba(245, 197, 24, 0.14);
+  --accent-soft-strong: rgba(245, 197, 24, 0.22);
+  --accent-border: rgba(245, 197, 24, 0.42);
+  --accent-ring: rgba(245, 197, 24, 0.62);
+  --focus-ring: rgba(245, 197, 24, 0.62);
+
+  /* Primary High-Contrast Hero CTA */
+  --cta-primary-bg: var(--accent);
+  --cta-primary-hover: var(--accent-hover);
+  --cta-primary-ink: var(--accent-ink);
+
+  /* Rating Badge (unified with single Gold accent) */
+  --rating-amber: var(--accent-text);
+  --rating-amber-soft: var(--accent-soft);
+
+  /* Semantic Status States (Hover / Press / Focus / Success / Error) */
+  --status-success: #22c55e;
+  --status-success-text: #86efac;
+  --status-success-soft: rgba(34, 197, 94, 0.14);
+  --status-success-border: rgba(34, 197, 94, 0.40);
+
+  --status-danger: #ef4444;
+  --status-error: #ef4444;
+  --status-danger-text: #fca5a5;
+  --status-danger-soft: rgba(239, 68, 68, 0.15);
+  --status-danger-border: rgba(239, 68, 68, 0.42);
+
+  --status-warning: #f59e0b;
+  --status-warning-text: #fde68a;
+  --status-warning-soft: rgba(245, 158, 11, 0.15);
+  --status-warning-border: rgba(245, 158, 11, 0.42);
+
+  --status-info: var(--accent-text);
+  --status-info-soft: var(--accent-soft);
+  --status-info-border: var(--accent-border);
+
+  /* Auditorium Seat States — Cohesive Golden Noir */
+  --seat-free: #181c29;
+  --seat-free-border: rgba(255, 255, 255, 0.12);
+  --seat-occupied: #272d40;
+  --seat-occupied-border: rgba(255, 255, 255, 0.24);
+  --seat-mine: var(--accent);
+  --seat-mine-press: var(--accent-press);
+  --seat-disconnected: #1e2230;
 
   /* Radii */
   --radius-xs: 6px;
@@ -73,11 +101,11 @@
   --space-8: 3rem;
   --gutter: clamp(1rem, 3.6vw, 3rem);
 
-  /* Elevation Shadows (static — never animate box-shadow) */
-  --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.42);
-  --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.58);
-  --shadow-lg: 0 28px 72px rgba(0, 0, 0, 0.8);
-  --shadow-accent: 0 10px 28px rgba(255, 59, 92, 0.34);
+  /* Static Elevation Shadows (never animate box-shadow directly) */
+  --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.46);
+  --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.62);
+  --shadow-lg: 0 28px 72px rgba(0, 0, 0, 0.84);
+  --shadow-accent: 0 10px 28px rgba(245, 197, 24, 0.24);
 
   /* Motion — Emil Kowalski curves & budgets */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -86,11 +114,12 @@
 
   --duration-press: 130ms;
   --duration-fast: 160ms;
+  --duration-hover: 180ms;
   --duration-base: 220ms;
-  --duration-modal: 280ms;
-  --duration-toast: 400ms;
+  --duration-modal: 260ms;
+  --duration-toast: 380ms;
 
-  /* Legacy Variable Bridges */
+  /* Legacy Bridges (all mapped to Golden Noir tokens so zero loose colors leak) */
   --bg-dark: var(--surface-0);
   --bg-panel: var(--surface-1);
   --bg-card: var(--surface-2);
@@ -98,8 +127,8 @@
   --crimson: var(--accent);
   --blue-accent: var(--accent);
   --blue-bright: var(--accent-hover);
-  --gold: var(--rating-amber);
-  --gold-soft: var(--rating-amber-soft);
+  --gold: var(--accent);
+  --gold-soft: var(--accent-soft);
   --text-main: var(--text-primary);
   --text-muted: var(--text-secondary);
   --border-color: var(--border-subtle);
@@ -120,4 +149,29 @@
   :root {
     --card-width: 148px;
   }
+}
+
+/* Global Custom Scrollbars — Cohesive Golden Noir */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-4) var(--surface-1);
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--surface-1);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--surface-4);
+  border-radius: var(--radius-pill);
+  border: 2px solid var(--surface-1);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--accent-border);
 }
