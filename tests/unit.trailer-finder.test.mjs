@@ -137,3 +137,16 @@ test('scheduled maintenance seeds legacy movies once and respects locks and exha
   assert.deepEqual(unchanged, [exhausted, locked, hidden]);
   assert.strictEqual(queueStaleTrailers([queued], now + 60_000)[0], queued);
 });
+
+test('TMDB ranks trailers, official status, language and region, with two distinct alternates', async () => {
+  const { selectMovieTrailer } = await import('../src/shared/tmdb-trailers.mjs');
+  const video = { type:'Trailer', official:true, site:'YouTube', iso_639_1:'pt', iso_3166_1:'BR', key:id };
+  const result = selectMovieTrailer([
+    {...video, site:'Vimeo'}, {...video, type:'Clip'}, {...video, key:'broken'},
+    {...video, type:'Teaser', key:'aaaaaaaaaaa'}, {...video, official:false, key:'bbbbbbbbbbb'},
+    {...video, iso_639_1:'en', key:'ccccccccccc'}, {...video, iso_3166_1:'PT', key:'ddddddddddd'}, video, video
+  ]);
+  assert.deepEqual(result, {trailer_key:id, trailer_alternatives:['ddddddddddd','ccccccccccc'], language:'pt'});
+  assert.equal(selectMovieTrailer([{...video,type:'Teaser'}]).trailer_key,id);
+  assert.equal(selectMovieTrailer([]).trailer_key,null);
+});

@@ -105,6 +105,7 @@ export default function CatalogPage({ onSelectMovie, onOpenUpload }) {
                   whileTap={{ scale: 0.98 }}
                   className="movie-card"
                   data-trailer-id={trailer?.youtubeId}
+                  data-trailer-alternatives={movie.trailer_alternatives?.join(',')}
                   data-trailer-title={trailer ? title : undefined}
                   data-trailer-movie-id={trailer ? id : undefined}
                   data-start={trailer?.start}

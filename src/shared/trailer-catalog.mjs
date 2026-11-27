@@ -1,3 +1,6 @@
+import { applyMovieTrailer } from './catalog-tmdb.mjs';
+import { lookupMovieTrailer } from './tmdb-trailers.mjs';
+import { resolveTmdbAuth } from './tmdb-catalog-engine.mjs';
 import { createTrailerFinder, pacificDay, youtubeVideoId } from './trailer-finder.mjs';
 
 const minute = 60_000;
@@ -9,14 +12,23 @@ const available = movie => movie && !movie.unavailable && !movie.trashed;
 const ok = movie => movie?.trailer?.status === 'ok' && youtubeVideoId(movie.trailer.youtubeId) === movie.trailer.youtubeId;
 
 export function publicTrailerMovie(movie) {
-  const { trailer, trailerJob, trailerCandidates, trailerLocked, trailerStatus, ...rest } = movie;
+  const { trailer, trailerJob, trailerCandidates, trailerLocked, trailerStatus, trailerTmdbCheckedAt, trailerTmdbId, ...rest } = movie;
+  rest.tmdb_id = movie.tmdbId ?? null;
+  rest.trailer_key = ok(movie) ? trailer.youtubeId : null;
+  rest.trailer_alternatives = ok(movie) ? (movie.trailer_alternatives || []).filter(id =>
+    typeof id === 'string' && youtubeVideoId(id) === id && id !== trailer.youtubeId).slice(0, 2) : [];
   if (!ok(movie)) return rest;
   const { youtubeId,durationSec,language,start,end } = trailer;
   return {...rest,trailer:{youtubeId,durationSec,language,start,end}};
 }
 
 export function queueTrailer(movie, now = Date.now(), mode = 'find') {
-  if (!available(movie) || movie.trailerLocked || (mode === 'find' && (ok(movie) || movie.trailerJob))) return movie;
+  if (!available(movie) || movie.trailerLocked) return movie;
+  if (movie.trailerTmdbCheckedAt && movie.trailerTmdbId !== (movie.tmdbId ?? null)) {
+    movie = { ...movie, trailer: null, trailer_key: null, trailer_alternatives: [], trailerCandidates: [],
+      trailerTmdbCheckedAt: null, trailerJob: null };
+  }
+  if (mode === 'find' && (ok(movie) || movie.trailerJob || movie.trailerTmdbCheckedAt)) return movie;
   if (movie.trailerJob?.nextAt != null && mode === 'verify') return movie;
   return {...movie,trailerJob:{id:crypto.randomUUID(),kind:mode==='verify'?'verify':'find',attempts:0,nextAt:now}};
 }
@@ -55,10 +67,9 @@ export function isTrailerRoute(path,method) {
 }
 
 export function makeTrailers(config, updateQuota, options = {}) {
-  return createTrailerFinder(config,{...options,
-    charge: async(kind,when)=>Boolean(await updateQuota(record=>quotaRecord(record,when,kind))),
-    exhaust: async when=>{ await updateQuota(record=>quotaRecord(record,when,'pause')); }
-  });
+  const { verify } = createTrailerFinder(config, options);
+  return { verify, sources: resolveTmdbAuth(config).hasAuth ? ['tmdb_videos'] : [],
+    find: async movie => ({ record: await lookupMovieTrailer(movie, config, options.fetchImpl) }) };
 }
 
 export function trailerHealth(sources, quota) {
@@ -80,9 +91,11 @@ export async function runTrailerJobs(context, when = Date.now()) {
     try { result ||= await context.finder.find(movie); }
     catch { result={status:'not_found',errors:{job:'temporary_failure'}}; }
     const attempts = movie.trailerJob.attempts+1;
-    const nextAt = result.trailer || attempts>=8 ? null : when+delays[Math.min(attempts-1,delays.length-1)];
+    const nextAt = result.record || result.trailer || attempts>=8 ? null : when+delays[Math.min(attempts-1,delays.length-1)];
     await context.change(current=>current.map(item=>{
       if (item.id!==movie.id || !available(item) || item.trailerLocked || item.trailerJob?.id!==movie.trailerJob.id) return item;
+      if (result.record) return { ...applyMovieTrailer(item, result.record, new Date(when).toISOString()),
+        trailerJob: { ...item.trailerJob, attempts, nextAt, checkedAt: new Date(when).toISOString() } };
       return {...item,trailer:result.trailer || item.trailer,
         trailerCandidates:result.trailer ? result.candidates || [] : item.trailerCandidates,
         trailerStatus:result.trailer ? 'ok' : nextAt==null ? result.status : 'pending',
@@ -96,6 +109,8 @@ export async function runTrailerJobs(context, when = Date.now()) {
 
 export function queueStaleTrailers(movies, when = Date.now()) {
   return movies.map(movie => {
+    if (movie.trailerTmdbCheckedAt && !ok(movie) && Date.parse(movie.trailerTmdbCheckedAt) <= when - week &&
+        movie.trailerJob?.nextAt == null) return queueTrailer(movie, when, 'refresh');
     if (!ok(movie)) return queueTrailer(movie, when);
     const lastChecked = Math.max(Date.parse(movie.trailer.checkedAt) || 0,
       Date.parse(movie.trailerJob?.checkedAt) || 0);
@@ -159,7 +174,7 @@ export async function handleTrailers(request, context, ip) {
   const verified = await context.finder.verify(youtubeId);
   if (verified.status==='temporary') return error('youtube_unavailable',503);
   if (verified.status!=='ok') return error(verified.status,422);
-  const next = {...movie,trailerLocked:true,trailerStatus:'ok',trailerJob:null,
+  const next = {...movie,trailer_key:youtubeId,trailer_alternatives:[],trailerCandidates:[],trailerLocked:true,trailerStatus:'ok',trailerJob:null,
     trailer:{youtubeId,title:verified.title,channel:verified.channel,durationSec:null,
       language:body.language==='pt-BR'?'pt-BR':'original',source:'manual',status:'ok',start:5,end:35,checkedAt:new Date().toISOString()}};
   if (!await context.replace(movie,next)) return error('catalog_conflict',409);
