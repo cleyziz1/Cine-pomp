@@ -190,45 +190,49 @@ html[data-intro="active"] #catalogCategoryBar {
   animation: cineHeroSupportIn 300ms var(--ease-out) 380ms both;
 }
 
-/* Scroll-Reveal Rows & Per-Card Stagger (IntersectionObserver) */
-.catalog-row.row-reveal-pending .row-header,
-.catalog-row.row-reveal-pending .stream-card {
+/* Scroll-Reveal Rows & Per-Card Stagger (IntersectionObserver)
+ * Uses backwards fill-mode + instant release on hover so CSS :hover transform
+ * NEVER waits for entrance animations to finish (0ms delay on hover).
+ */
+.catalog-row.row-reveal-pending {
   opacity: 0;
-  transform: translateY(22px) scale(0.96);
+  transform: translateY(18px);
 }
 
 .catalog-row.row-revealed .row-header {
-  animation: cineHeroSupportIn 280ms var(--ease-out) 0ms both;
+  animation: cineHeroSupportIn 260ms var(--ease-out) 0ms backwards;
 }
 
 .catalog-row.row-revealed .stream-card {
-  animation: cineCardStaggerIn 320ms var(--ease-out) both;
+  animation: cineCardStaggerIn 280ms var(--ease-out) backwards;
 }
 
-/* Non-uniform shrinking stagger (40-65ms gaps), capped at 8 visible cards */
-.catalog-row.row-revealed .stream-card:nth-child(1) { animation-delay: 40ms; }
-.catalog-row.row-revealed .stream-card:nth-child(2) { animation-delay: 100ms; }
-.catalog-row.row-revealed .stream-card:nth-child(3) { animation-delay: 155ms; }
-.catalog-row.row-revealed .stream-card:nth-child(4) { animation-delay: 205ms; }
-.catalog-row.row-revealed .stream-card:nth-child(5) { animation-delay: 250ms; }
-.catalog-row.row-revealed .stream-card:nth-child(6) { animation-delay: 290ms; }
-.catalog-row.row-revealed .stream-card:nth-child(7) { animation-delay: 325ms; }
-.catalog-row.row-revealed .stream-card:nth-child(n + 8) { animation-delay: 355ms; }
+/* Non-uniform shrinking stagger (35-60ms gaps), capped at 8 visible cards */
+.catalog-row.row-revealed .stream-card:nth-child(1) { animation-delay: 30ms; }
+.catalog-row.row-revealed .stream-card:nth-child(2) { animation-delay: 85ms; }
+.catalog-row.row-revealed .stream-card:nth-child(3) { animation-delay: 135ms; }
+.catalog-row.row-revealed .stream-card:nth-child(4) { animation-delay: 180ms; }
+.catalog-row.row-revealed .stream-card:nth-child(5) { animation-delay: 220ms; }
+.catalog-row.row-revealed .stream-card:nth-child(6) { animation-delay: 255ms; }
+.catalog-row.row-revealed .stream-card:nth-child(7) { animation-delay: 285ms; }
+.catalog-row.row-revealed .stream-card:nth-child(n + 8) { animation-delay: 310ms; }
 
 /* Extra initial beat for row 1 during opening sequence so total stays <= 1.15s */
 html[data-intro="active"] .catalog-row:first-child.row-revealed .row-header {
-  animation-delay: 410ms;
+  animation-delay: 380ms;
 }
-html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth-child(1) { animation-delay: 440ms; }
-html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth-child(2) { animation-delay: 500ms; }
-html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth-child(3) { animation-delay: 555ms; }
-html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth-child(4) { animation-delay: 605ms; }
-html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth-child(5) { animation-delay: 650ms; }
-html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth-child(6) { animation-delay: 690ms; }
-html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth-child(7) { animation-delay: 725ms; }
-html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth-child(n + 8) { animation-delay: 755ms; }
+html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth-child(1) { animation-delay: 410ms; }
+html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth-child(2) { animation-delay: 465ms; }
+html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth-child(3) { animation-delay: 515ms; }
+html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth-child(4) { animation-delay: 560ms; }
+html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth-child(5) { animation-delay: 600ms; }
+html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth-child(6) { animation-delay: 635ms; }
+html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth-child(7) { animation-delay: 665ms; }
+html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth-child(n + 8) { animation-delay: 690ms; }
 
-/* Once animation settles, drop animation fill so hover transforms work freely */
+/* Immediate interruption: hovering or focusing a card cancels entrance animation instantly */
+.catalog-row.row-revealed .stream-card:hover,
+.catalog-row.row-revealed .stream-card:focus-within,
 .catalog-row.row-reveal-done .row-header,
 .catalog-row.row-reveal-done .stream-card {
   animation: none;
@@ -769,13 +773,13 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
   align-items: stretch;
   gap: 1.15rem;
   overflow-x: auto;
-  overflow-y: visible;
+  overflow-y: hidden;
   scroll-behavior: smooth;
   scroll-snap-type: x proximity;
   scroll-padding-inline: 0.35rem;
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
-  padding: 0.85rem 0.35rem 1.35rem;
+  padding: 1rem 0.45rem 1.5rem;
   scrollbar-width: none;
   outline: none;
 }
@@ -788,51 +792,68 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
   display: none !important;
 }
 
-/* Skeletons */
-@keyframes cineShimmer {
-  0% { background-position: -200% 0; }
-  100% { background-position: 200% 0; }
-}
-
+/* GPU-only Skeletons (transform shimmer, zero background-position repaint) */
 .skeleton-row {
   display: flex;
   gap: 1.15rem;
   overflow: hidden;
-  padding: 0.85rem 0.35rem 1.35rem;
+  padding: 1rem 0.45rem 1.5rem;
 }
 
 .skeleton-card {
+  position: relative;
+  overflow: hidden;
   flex: 0 0 var(--card-width);
   aspect-ratio: 2 / 3;
   border-radius: var(--radius-lg);
-  background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface-3) 50%, var(--surface-2) 75%);
-  background-size: 200% 100%;
-  animation: cineShimmer 1.35s ease-in-out infinite;
+  background: var(--surface-2);
   border: 1px solid var(--border-subtle);
 }
 
-/* Redesigned Poster Cards */
+.skeleton-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.06) 50%, transparent 100%);
+  transform: translateX(-100%);
+  animation: cineShimmerGpu 1.35s var(--ease-in-out) infinite;
+}
+
+/* Redesigned Poster Cards — Strictly Compositor-Only Hover (175ms --ease-out) */
 .stream-card {
   flex: 0 0 var(--card-width);
   width: var(--card-width);
   scroll-snap-align: start;
   background: var(--surface-2);
   border: 1px solid var(--border-subtle);
-  border-top-color: rgba(255, 255, 255, 0.13);
+  border-top-color: var(--specular-top);
   border-radius: var(--radius-lg);
   overflow: hidden;
   position: relative;
   display: flex;
   flex-direction: column;
   box-shadow: var(--shadow-sm);
-  will-change: auto;
-  transition:
-    transform 200ms var(--ease-out),
-    border-color 180ms ease;
+  will-change: transform;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition: transform 175ms var(--ease-out);
+}
+
+/* Pre-painted static hover shadow & golden rim via opacity-only pseudo-element */
+.stream-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid var(--accent-border);
+  box-shadow: 0 18px 38px rgba(0, 0, 0, 0.78), 0 0 22px rgba(245, 197, 24, 0.16);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 5;
+  transition: opacity 175ms var(--ease-out);
 }
 
 .stream-card:active {
-  transform: scale(0.965);
+  transform: translate3d(0, -2px, 0) scale(0.975);
 }
 
 .stream-card-poster {
@@ -850,10 +871,7 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 }
 
 .stream-card-poster .poster-frame .poster-skeleton {
-  background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface-3) 50%, var(--surface-2) 75%);
-  background-size: 200% 100%;
-  animation: cineShimmer 1.35s ease-in-out infinite;
-  transition: opacity 220ms var(--ease-out);
+  background: var(--surface-2);
 }
 
 .stream-card-poster img {
@@ -862,32 +880,29 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
   object-fit: cover;
   display: block;
   opacity: 0;
-  transform: scale(1.02);
-  transition: opacity 240ms var(--ease-out), transform 240ms var(--ease-out);
+  transform: translate3d(0, 0, 0) scale(1);
+  transition: opacity 200ms var(--ease-out), transform 180ms var(--ease-out);
 }
 
 .stream-card-poster img.poster-loaded,
 .stream-card-poster img.is-loaded {
   opacity: 1;
-  transform: scale(1);
 }
 
-/* Discrete TMDB Rating Badge */
+/* Discrete TMDB Rating Badge (no backdrop-filter inside cards -> zero hover repaint) */
 .stream-card-rating {
   position: absolute;
   top: 10px;
   right: 10px;
   z-index: 3;
-  background: rgba(6, 7, 13, 0.72);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: rgba(8, 10, 15, 0.88);
   color: var(--rating-amber);
   font-family: var(--font-display);
   font-size: 0.7rem;
   font-weight: 700;
   padding: 0.2rem 0.52rem;
   border-radius: var(--radius-pill);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--accent-border);
 }
 
 .stream-card-info {
@@ -1047,11 +1062,9 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 
 .card-quick-info-btn {
   flex: 1;
-  background: rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(18, 21, 31, 0.92);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-pill);
   padding: 0.42rem 0.48rem;
   font-family: var(--font-display);
@@ -1442,17 +1455,19 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 
   .stream-card:hover,
   .stream-card:focus-within {
-    transform: translateY(-7px) scale(1.038);
-    border-color: var(--accent-border);
-    z-index: 6;
+    transform: translate3d(0, -6px, 0) scale(1.035);
   }
 
-  .stream-card:hover .stream-card-poster img.poster-loaded,
-  .stream-card:hover .stream-card-poster img.is-loaded {
-    transform: scale(1.04);
+  .stream-card:hover::after,
+  .stream-card:focus-within::after {
+    opacity: 1;
   }
 
-  .stream-card:hover .stream-card-hover { opacity: 1; }
+  .stream-card:hover .stream-card-hover,
+  .stream-card:focus-within .stream-card-hover {
+    opacity: 1;
+    pointer-events: auto;
+  }
   .row-scroll-wrapper:hover .row-arrow,
   .row-scroll-wrapper:focus-within .row-arrow { opacity: 1; }
 

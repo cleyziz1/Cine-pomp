@@ -95,6 +95,13 @@
     return true;
   }
 
+  function rewriteTmdbImageSize(url, targetSize = 'w342') {
+    if (!url || typeof url !== 'string') return url;
+    const m = url.match(/^(https:\/\/image\.tmdb\.org\/t\/p\/)([^/]+)(\/.+)$/);
+    if (!m) return url;
+    return `${m[1]}${targetSize}${m[3]}`;
+  }
+
   function buildPosterSteps(movie = {}) {
     const rawEntries = [
       { url: movie.posterLocal, kind: 'posterLocal' },
@@ -105,13 +112,18 @@
     const steps = [];
     for (const entry of rawEntries) {
       if (!isUsableCoverCandidate(entry.url)) continue;
-      const cleanUrl = entry.url.trim();
-      if (seen.has(cleanUrl)) continue;
-      seen.add(cleanUrl);
+      const sizedUrl =
+        entry.kind === 'backdrop'
+          ? rewriteTmdbImageSize(entry.url.trim(), 'w780')
+          : entry.kind === 'poster'
+            ? rewriteTmdbImageSize(entry.url.trim(), 'w342')
+            : entry.url.trim();
+      if (seen.has(sizedUrl)) continue;
+      seen.add(sizedUrl);
       steps.push({
-        url: cleanUrl,
+        url: sizedUrl,
         kind: entry.kind,
-        srcset: buildServerOrTmdbSrcSet(cleanUrl, movie, entry.kind)
+        srcset: buildServerOrTmdbSrcSet(sizedUrl, movie, entry.kind)
       });
     }
     return steps;
@@ -291,7 +303,7 @@
     const stepsAttr = escapeAttr(JSON.stringify(steps));
     const chainAttr = escapeAttr(JSON.stringify(steps.map((s) => s.url)));
     const initAttemptedAttr = escapeAttr(JSON.stringify([first.url]));
-    const loadingAttrs = isPriority ? 'fetchpriority="high"' : 'loading="lazy"';
+    const loadingAttrs = isPriority ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"';
     const backdropCls = first.kind === 'backdrop' ? ' is-backdrop-crop' : '';
 
     return `<div class="poster-frame${isCompact ? ' compact' : ''}${className}" data-poster-movie-id="${escapeAttr(movieId)}">

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useState } from 'react';
 import { MotionConfig, AnimatePresence } from 'framer-motion';
 import { Film, Tv, Home, Upload } from 'lucide-react';
 
@@ -21,10 +21,10 @@ export default function App() {
   const [selectedMovie, setSelectedMovie] = useState(null);
   const [uploadOpen, setUploadOpen] = useState(false);
 
-  const handleSelectMovie = (movie) => {
+  const handleSelectMovie = useCallback((movie) => {
     setSelectedMovie(movie);
     setRoute('watch');
-  };
+  }, []);
 
   return (
     <MotionConfig reducedMotion="user">

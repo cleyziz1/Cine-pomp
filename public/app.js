@@ -2813,47 +2813,48 @@
   }
 
   function bindPosterCardClicks(container) {
-    container.querySelectorAll('.stream-card').forEach((card) => {
-      const posterImg = card.querySelector('img.poster-img');
-      if (posterImg && posterImg.complete) {
+    if (!container) return;
+    container.querySelectorAll('img.poster-img').forEach((posterImg) => {
+      if (posterImg.complete) {
         if (posterImg.naturalWidth > 0) {
           if (typeof window.handlePosterLoad === 'function') window.handlePosterLoad(posterImg);
         } else {
           if (typeof window.handlePosterFallback === 'function') window.handlePosterFallback(posterImg);
         }
       }
+    });
 
-      const playBtn = card.querySelector('.card-quick-play-btn');
-      if (playBtn) {
-        playBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const found = allDriveMovies.find((m) => m.id === card.dataset.id);
-          if (found) projectDriveMovieToRoom(found);
-        });
-      }
+    if (container.dataset.cardDelegated === '1') return;
+    container.dataset.cardDelegated = '1';
 
-      const infoBtn = card.querySelector('.card-quick-info-btn');
-      if (infoBtn) {
-        infoBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const found = allDriveMovies.find((m) => m.id === card.dataset.id);
-          if (found) openMovieDetailModal(found);
-        });
-      }
-
-      const activateCard = (e) => {
+    container.addEventListener('click', (e) => {
+      const target = e.target;
+      if (!target || typeof target.closest !== 'function') return;
+      if (target.closest('[data-trailer-watch],[data-trailer-sound],[data-trailer-preview-btn]')) return;
+      const card = target.closest('.stream-card');
+      if (!card || !container.contains(card)) return;
+      const found = allDriveMovies.find((m) => m.id === card.dataset.id);
+      if (!found) return;
+      if (target.closest('.card-quick-play-btn')) {
         e.stopPropagation();
-        const found = allDriveMovies.find((m) => m.id === card.dataset.id);
-        if (found) openMovieDetailModal(found);
-      };
-      card.addEventListener('click', activateCard);
-      card.addEventListener('keydown', (e) => {
-        if (e.target !== card) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          activateCard(e);
-        }
-      });
+        projectDriveMovieToRoom(found);
+        return;
+      }
+      if (target.closest('.card-quick-info-btn')) {
+        e.stopPropagation();
+        openMovieDetailModal(found);
+        return;
+      }
+      openMovieDetailModal(found);
+    });
+
+    container.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const target = e.target;
+      if (!target || !target.classList || !target.classList.contains('stream-card')) return;
+      e.preventDefault();
+      const found = allDriveMovies.find((m) => m.id === target.dataset.id);
+      if (found) openMovieDetailModal(found);
     });
   }
 
@@ -2874,7 +2875,7 @@
     streamingRowsContainer.innerHTML = rows
       .filter((r) => Array.isArray(r.items) && r.items.length > 0)
       .map((row, rowIdx) => {
-        const cardsHtml = row.items.map((item, itemIdx) => createPosterCardHtml(item, rowIdx === 0 && itemIdx < 6)).join('');
+        const cardsHtml = row.items.map((item, itemIdx) => createPosterCardHtml(item, rowIdx === 0 && itemIdx < 4)).join('');
 
         return `
           <div class="catalog-row" data-row-id="${escapeHtml(row.id || '')}" data-row-kind="${escapeHtml(row.kind || 'genre')}">

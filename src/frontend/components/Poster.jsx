@@ -1,5 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { memo, useMemo, useState } from 'react';
 import { Film } from 'lucide-react';
+
+function rewriteTmdbPosterUrl(src) {
+  if (!src || !src.includes('image.tmdb.org/t/p/')) return src;
+  const match = src.match(/^(https:\/\/image\.tmdb\.org\/t\/p\/)([^/]+)(\/.+)$/);
+  if (!match) return src;
+  return `${match[1]}w342${match[3]}`;
+}
 
 function buildTmdbSrcSet(src) {
   if (!src || !src.includes('image.tmdb.org/t/p/')) return undefined;
@@ -9,15 +16,14 @@ function buildTmdbSrcSet(src) {
   return [
     `${prefix}w185${suffix} 185w`,
     `${prefix}w342${suffix} 342w`,
-    `${prefix}w500${suffix} 500w`,
-    `${prefix}w780${suffix} 780w`
+    `${prefix}w500${suffix} 500w`
   ].join(', ');
 }
 
-export default function Poster({
+const Poster = memo(function Poster({
   src,
   title = 'Filme',
-  sizes = '(max-width: 640px) 45vw, (max-width: 1024px) 25vw, 200px',
+  sizes = '(max-width: 640px) 45vw, (max-width: 1024px) 25vw, 204px',
   priority = false
 }) {
   const [loaded, setLoaded] = useState(false);
@@ -26,9 +32,10 @@ export default function Poster({
 
   const effectiveSrc = useMemo(() => {
     if (!src) return '';
-    if (!retried) return src;
-    const sep = src.includes('?') ? '&' : '?';
-    return `${src}${sep}retry=1`;
+    const base = rewriteTmdbPosterUrl(src);
+    if (!retried) return base;
+    const sep = base.includes('?') ? '&' : '?';
+    return `${base}${sep}retry=1`;
   }, [src, retried]);
 
   const srcSet = useMemo(() => (retried ? undefined : buildTmdbSrcSet(src)), [src, retried]);
@@ -51,6 +58,8 @@ export default function Poster({
           srcSet={srcSet}
           sizes={srcSet ? sizes : undefined}
           alt={title}
+          width="342"
+          height="513"
           loading={priority ? 'eager' : 'lazy'}
           decoding="async"
           onLoad={() => setLoaded(true)}
@@ -65,4 +74,6 @@ export default function Poster({
       )}
     </div>
   );
-}
+});
+
+export default Poster;
