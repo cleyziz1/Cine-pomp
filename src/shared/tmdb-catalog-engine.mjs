@@ -732,7 +732,10 @@ export function applyIdentificationResultToMovie(movie, result) {
 export function applyManualSelectionToMovie(movie, selection) {
   const nowIso = new Date().toISOString();
   const next = { ...movie };
-  if (selection.tmdbId) next.tmdbId = Number(selection.tmdbId);
+  if (selection.tmdbId) {
+    next.tmdbId = Number(selection.tmdbId);
+    next.trailerManualIdentity = true;
+  }
   if (selection.mediaType) next.mediaType = selection.mediaType;
   if (selection.title) {
     next.title = selection.title;

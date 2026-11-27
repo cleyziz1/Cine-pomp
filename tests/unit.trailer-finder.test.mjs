@@ -150,3 +150,17 @@ test('TMDB ranks trailers, official status, language and region, with two distin
   assert.equal(selectMovieTrailer([{...video,type:'Teaser'}]).trailer_key,id);
   assert.equal(selectMovieTrailer([]).trailer_key,null);
 });
+
+test('manual TMDB correction survives queue persistence and reads only the selected movie videos', async () => {
+  const { applyCatalogTmdbBackfill } = await import('../src/shared/catalog-tmdb.mjs');
+  const { lookupMovieTrailer } = await import('../src/shared/tmdb-trailers.mjs');
+  const seeded = applyCatalogTmdbBackfill({ driveFileId:'1wdhY9Qa7GqyCo0EoqBDpZ8ULdkANw5vn' });
+  const pending = queueTrailer({ ...seeded, tmdbId:123, metadataSource:'tmdb_manual' });
+  assert.strictEqual(applyCatalogTmdbBackfill(pending),pending);
+  assert.equal(pending.trailer_key,null);
+  const record = await lookupMovieTrailer(pending,{apiKey:'fixture'},async input=>{
+    assert.equal(new URL(input).pathname,'/3/movie/123/videos');
+    return Response.json({results:[]});
+  });
+  assert.equal(record.tmdbId,123);
+});

@@ -12,7 +12,7 @@ const available = movie => movie && !movie.unavailable && !movie.trashed;
 const ok = movie => movie?.trailer?.status === 'ok' && youtubeVideoId(movie.trailer.youtubeId) === movie.trailer.youtubeId;
 
 export function publicTrailerMovie(movie) {
-  const { trailer, trailerJob, trailerCandidates, trailerLocked, trailerStatus, trailerTmdbCheckedAt, trailerTmdbId, ...rest } = movie;
+  const { trailer, trailerJob, trailerCandidates, trailerLocked, trailerStatus, trailerTmdbCheckedAt, trailerTmdbId, trailerManualIdentity, ...rest } = movie;
   rest.tmdb_id = movie.tmdbId ?? null;
   rest.trailer_key = ok(movie) ? trailer.youtubeId : null;
   rest.trailer_alternatives = ok(movie) ? (movie.trailer_alternatives || []).filter(id =>
@@ -24,13 +24,14 @@ export function publicTrailerMovie(movie) {
 
 export function queueTrailer(movie, now = Date.now(), mode = 'find') {
   if (!available(movie) || movie.trailerLocked) return movie;
-  if (movie.trailerTmdbCheckedAt && movie.trailerTmdbId !== (movie.tmdbId ?? null)) {
+  if ((movie.trailerTmdbCheckedAt && movie.trailerTmdbId !== (movie.tmdbId ?? null)) ||
+      (movie.trailerJob && Object.hasOwn(movie.trailerJob, 'tmdbId') && movie.trailerJob.tmdbId !== (movie.tmdbId ?? null))) {
     movie = { ...movie, trailer: null, trailer_key: null, trailer_alternatives: [], trailerCandidates: [],
       trailerTmdbCheckedAt: null, trailerJob: null };
   }
   if (mode === 'find' && (ok(movie) || movie.trailerJob || movie.trailerTmdbCheckedAt)) return movie;
   if (movie.trailerJob?.nextAt != null && mode === 'verify') return movie;
-  return {...movie,trailerJob:{id:crypto.randomUUID(),kind:mode==='verify'?'verify':'find',attempts:0,nextAt:now}};
+  return {...movie,trailerJob:{id:crypto.randomUUID(),tmdbId:movie.tmdbId ?? null,kind:mode==='verify'?'verify':'find',attempts:0,nextAt:now}};
 }
 
 function statusOf(movie) {

@@ -93,7 +93,8 @@ export function applyCatalogTmdbBackfill(movie) {
   const record = backfill.records[movie?.driveFileId];
   const next = record && !movie.tmdbRatingCheckedAt ? applyCatalogTmdb(movie, record, backfill.checkedAt) : movie;
   const trailer = trailerBackfill.records[next.driveFileId];
-  if (!trailer || next.trailerLocked || next.trailerTmdbCheckedAt) return next;
+  if (!trailer || next.trailerLocked || next.trailerTmdbCheckedAt || Object.hasOwn(next, 'trailerTmdbId') ||
+      ((next.trailerManualIdentity || next.metadataSource === 'tmdb_manual') && next.tmdbId !== trailer.tmdbId)) return next;
   return applyMovieTrailer(next, trailer, trailerBackfill.checkedAt);
 }
 

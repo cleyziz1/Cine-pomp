@@ -11,7 +11,10 @@ export async function lookupMovieTrailer(movie, auth, fetchImpl = fetch) {
   };
   const input = movie.metadataSource === 'pending_review' && !movie.releaseDate
     ? { ...movie, year: '' } : movie;
-  const match = await lookupCatalogTmdb(input, auth, pacedFetch, { requireUnambiguous: true });
+  const manual = movie.trailerManualIdentity || movie.metadataSource === 'tmdb_manual';
+  const match = manual && Number.isSafeInteger(movie.tmdbId) && movie.tmdbId > 0
+    ? { tmdbId: movie.tmdbId, mediaType: movie.mediaType || 'movie' }
+    : await lookupCatalogTmdb(input, auth, pacedFetch, { requireUnambiguous: true });
   let videos = [];
   if (match.tmdbId && match.mediaType === 'movie') {
     const data = await tmdbFetchJson('/movie/' + match.tmdbId + '/videos', {
