@@ -1141,14 +1141,14 @@ body {
 }
 
 .screen-reactions-layer {
-  position: fixed;
+  position: absolute;
   inset: 0;
   pointer-events: none;
   overflow: hidden;
-  z-index: 94;
+  z-index: 12;
 }
 .floating-reaction {
-  position: fixed;
+  position: absolute;
   left: 0;
   top: 0;
   font-size: 2rem;
