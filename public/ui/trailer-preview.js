@@ -642,7 +642,7 @@ new MutationObserver((records) => {
 if (!document.querySelector('link[href*="/ui/trailer-preview.css"]')) {
   const stylesheet = document.createElement('link');
   stylesheet.rel = 'stylesheet';
-  stylesheet.href = '/ui/trailer-preview.css?v=9.0.0';
+  stylesheet.href = '/ui/trailer-preview.css?v=9.1.0';
   document.head.append(stylesheet);
 }
 
