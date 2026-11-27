@@ -1497,9 +1497,6 @@
 
   function switchMainView(view, options = {}) {
     const pushUrl = options.pushUrl !== false;
-    if (typeof stopActiveCardHoverPreview === 'function') {
-      stopActiveCardHoverPreview();
-    }
 
     if (view === 'portal') {
       stopMoviePlaybackQuietly();
@@ -2572,7 +2569,7 @@
         prevGenresKey !== nextGenresKey;
       const activeQuery = globalSearchInput ? globalSearchInput.value.trim() : '';
       allDriveMovies[idx] = nextMerged;
-      const trailerChanged = prev.trailer?.youtubeId !== nextMerged.trailer?.youtubeId ||
+      const trailerChanged = String(prev.trailer_alternatives) !== String(nextMerged.trailer_alternatives) || prev.trailer?.youtubeId !== nextMerged.trailer?.youtubeId ||
         prev.trailer?.start !== nextMerged.trailer?.start || prev.trailer?.end !== nextMerged.trailer?.end;
       const searchAffected = Boolean(
         activeQuery &&
@@ -2613,7 +2610,7 @@
         const prev = allDriveMovies[idx];
         return prev && prev.id === m.id && String(prev.category || '') === String(m.category || '') &&
           String(prev.year || '') === String(m.year || '') && getMovieGenresList(prev).join('|') === getMovieGenresList(m).join('|') &&
-          prev.trailer?.youtubeId === m.trailer?.youtubeId && prev.trailer?.start === m.trailer?.start && prev.trailer?.end === m.trailer?.end;
+          String(prev.trailer_alternatives) === String(m.trailer_alternatives) && prev.trailer?.youtubeId === m.trailer?.youtubeId && prev.trailer?.start === m.trailer?.start && prev.trailer?.end === m.trailer?.end;
       });
 
     if (!sameOrderAndCategories) serverHomeRows = null;
@@ -2764,133 +2761,6 @@
     renderCatalogFromMoviesList(allDriveMovies, category, query);
   }
 
-  const CARD_HOVER_DELAY_MS = 380;
-  const CARD_SCENE_STEP_MS = 1450;
-  const cardSpriteCache = new Map(); 
-  let cardHoverIntentTimer = null;
-  let cardSceneCycleTimer = null;
-  let activePreviewCardEl = null;
-  let hoveredCardEl = null;
-
-  function isReducedMotionPreferred() {
-    try {
-      return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function isSaveDataEnabled() {
-    try {
-      return Boolean(navigator.connection && navigator.connection.saveData);
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function stopActiveCardHoverPreview(specificCard = null) {
-    if (cardHoverIntentTimer) {
-      clearTimeout(cardHoverIntentTimer);
-      cardHoverIntentTimer = null;
-    }
-    if (specificCard && activePreviewCardEl && activePreviewCardEl !== specificCard) {
-      return;
-    }
-    if (cardSceneCycleTimer) {
-      clearInterval(cardSceneCycleTimer);
-      cardSceneCycleTimer = null;
-    }
-    if (activePreviewCardEl) {
-      activePreviewCardEl.classList.remove('preview-active');
-      const layer = activePreviewCardEl.querySelector('.card-scene-preview');
-      if (layer) {
-        layer.classList.remove('visible');
-        layer.dataset.sceneFrame = '0';
-      }
-      activePreviewCardEl = null;
-    }
-  }
-
-  const cardPreviewIntersectionObserver =
-    typeof IntersectionObserver !== 'undefined'
-      ? new IntersectionObserver(
-          (entries) => {
-            for (const entry of entries) {
-              if (!entry.isIntersecting && entry.target === activePreviewCardEl) {
-                stopActiveCardHoverPreview(entry.target);
-              }
-            }
-          },
-          { threshold: 0.15 }
-        )
-      : null;
-
-  function activateCardScenePreview(card) {
-    if (!card || !card.isConnected || card.dataset.trailerId) return;
-    if (cinemaRoomView && !cinemaRoomView.classList.contains('hidden')) return;
-    stopActiveCardHoverPreview();
-    if (isSaveDataEnabled()) return;
-
-    const fileId = card.dataset.fileId || '';
-    const layer = card.querySelector('.card-scene-preview');
-    if (!fileId || !layer) return;
-
-    const spriteUrl = `/media_cache/${encodeURIComponent(fileId)}/sprite.jpg`;
-    const cached = cardSpriteCache.get(fileId);
-    if (cached === 'error') return;
-
-    const startSceneCycle = (resolvedUrl) => {
-      const stillFocusedOrHovered =
-        card === hoveredCardEl || card.matches(':hover') || card.matches(':focus-within');
-      if (!stillFocusedOrHovered) return;
-      if (cinemaRoomView && !cinemaRoomView.classList.contains('hidden')) return;
-      activePreviewCardEl = card;
-      const positions = ['0% 0%', '100% 0%', '0% 100%', '100% 100%'];
-      let frameIdx = 0;
-
-      layer.style.backgroundImage = `url('${resolvedUrl}')`;
-      layer.style.backgroundPosition = positions[0];
-      layer.dataset.sceneFrame = '0';
-      layer.classList.add('visible');
-      card.classList.add('preview-active');
-
-      if (isReducedMotionPreferred()) {
-        return;
-      }
-
-      cardSceneCycleTimer = setInterval(() => {
-        if (!card.isConnected || activePreviewCardEl !== card) {
-          stopActiveCardHoverPreview(card);
-          return;
-        }
-        frameIdx = (frameIdx + 1) % positions.length;
-        layer.style.backgroundPosition = positions[frameIdx];
-        layer.dataset.sceneFrame = String(frameIdx);
-      }, CARD_SCENE_STEP_MS);
-    };
-
-    if (cached && cached !== 'loading') {
-      startSceneCycle(cached);
-      return;
-    }
-
-    cardSpriteCache.set(fileId, 'loading');
-    const probeImg = new Image();
-    probeImg.decoding = 'async';
-    probeImg.onload = () => {
-      if (probeImg.naturalWidth > 0 && probeImg.naturalHeight > 0) {
-        cardSpriteCache.set(fileId, spriteUrl);
-        startSceneCycle(spriteUrl);
-      } else {
-        cardSpriteCache.set(fileId, 'error');
-      }
-    };
-    probeImg.onerror = () => {
-      cardSpriteCache.set(fileId, 'error');
-    };
-    probeImg.src = spriteUrl;
-  }
-
   function buildDefaultPompeiaPosterSvg(title) {
     const safeTitle = String(title || 'Pompeia')
       .replace(/&/g, '&amp;')
@@ -2914,16 +2784,14 @@
       ? `<span class="stream-card-rating">⭐ ${escapeHtml(honestRating)}</span>`
       : '';
     const preview = /^[A-Za-z0-9_-]{11}$/.test(item.trailer?.youtubeId || '') ? item.trailer : null;
-    const trailerAttrs = preview ? ` data-trailer-id="${preview.youtubeId}" data-trailer-title="${escapeHtml(item.title)}" data-start="${Number(preview.start)||5}" data-end="${Number(preview.end)||35}"` : '';
+    const alternatives = (item.trailer_alternatives || []).filter(id => /^[A-Za-z0-9_-]{11}$/.test(id)).slice(0, 2);
+    const trailerAttrs = preview ? ` data-trailer-id="${preview.youtubeId}" data-trailer-alternatives="${alternatives.join(',')}" data-trailer-title="${escapeHtml(item.title)}" data-start="${Number(preview.start)||5}" data-end="${Number(preview.end)||35}"` : '';
     const ariaSuffix = subtitle ? ` (${subtitle})` : '';
     return `
       <article class="stream-card"${trailerAttrs} data-id="${escapeHtml(item.id)}" data-file-id="${escapeHtml(fileId)}" tabindex="0" role="button" aria-label="${escapeHtml(displayTitle)}${escapeHtml(ariaSuffix)}">
         <div class="stream-card-poster">
           ${posterHtml}
           ${preview ? '<div class="trailer-slot" aria-hidden="true"></div>' : ''}
-          <div class="card-scene-preview" role="presentation" data-scene-frame="0">
-            <span class="card-preview-badge">CENA REAL</span>
-          </div>
           ${ratingBadgeHtml}
           <div class="stream-card-hover">
             <div class="card-hover-meta">
@@ -2946,9 +2814,6 @@
 
   function bindPosterCardClicks(container) {
     container.querySelectorAll('.stream-card').forEach((card) => {
-      if (cardPreviewIntersectionObserver) {
-        cardPreviewIntersectionObserver.observe(card);
-      }
       const posterImg = card.querySelector('img.poster-img');
       if (posterImg && posterImg.complete) {
         if (posterImg.naturalWidth > 0) {
@@ -2958,39 +2823,10 @@
         }
       }
 
-      const scheduleHoverPreview = () => {
-        hoveredCardEl = card;
-        if (cardHoverIntentTimer) clearTimeout(cardHoverIntentTimer);
-        cardHoverIntentTimer = setTimeout(() => {
-          activateCardScenePreview(card);
-        }, CARD_HOVER_DELAY_MS);
-      };
-
-      const cancelHoverPreview = () => {
-        if (hoveredCardEl === card) hoveredCardEl = null;
-        if (cardHoverIntentTimer) {
-          clearTimeout(cardHoverIntentTimer);
-          cardHoverIntentTimer = null;
-        }
-        stopActiveCardHoverPreview(card);
-      };
-
-      card.addEventListener('mouseenter', scheduleHoverPreview);
-      card.addEventListener('pointerenter', scheduleHoverPreview);
-      card.addEventListener('mouseleave', cancelHoverPreview);
-      card.addEventListener('pointerleave', cancelHoverPreview);
-      card.addEventListener('focusin', scheduleHoverPreview);
-      card.addEventListener('focusout', (e) => {
-        if (!card.contains(e.relatedTarget)) {
-          cancelHoverPreview();
-        }
-      });
-
       const playBtn = card.querySelector('.card-quick-play-btn');
       if (playBtn) {
         playBtn.addEventListener('click', (e) => {
           e.stopPropagation();
-          stopActiveCardHoverPreview();
           const found = allDriveMovies.find((m) => m.id === card.dataset.id);
           if (found) projectDriveMovieToRoom(found);
         });
@@ -3000,7 +2836,6 @@
       if (infoBtn) {
         infoBtn.addEventListener('click', (e) => {
           e.stopPropagation();
-          stopActiveCardHoverPreview();
           const found = allDriveMovies.find((m) => m.id === card.dataset.id);
           if (found) openMovieDetailModal(found);
         });
@@ -3008,7 +2843,6 @@
 
       const activateCard = (e) => {
         e.stopPropagation();
-        stopActiveCardHoverPreview();
         const found = allDriveMovies.find((m) => m.id === card.dataset.id);
         if (found) openMovieDetailModal(found);
       };
@@ -3024,7 +2858,6 @@
   }
 
   function renderStreamingRows(rows) {
-    stopActiveCardHoverPreview();
     if (!rows || rows.length === 0) {
       streamingRowsContainer.innerHTML = `
         <div style="text-align:center; padding: 3rem 1rem; background: var(--bg-panel); border-radius: 16px; border: 1px solid var(--border-color);">
@@ -3138,7 +2971,6 @@
   }
 
   function renderFilteredCategoryGrid(category, filteredMovies) {
-    stopActiveCardHoverPreview();
     const label = category === '__novidades__' ? 'Novidades' : category;
     const count = Array.isArray(filteredMovies) ? filteredMovies.length : 0;
     streamingRowsContainer.innerHTML = `

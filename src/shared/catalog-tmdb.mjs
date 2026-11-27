@@ -1,3 +1,4 @@
+import trailerBackfill from './trailer-backfill.mjs';
 import backfill from './catalog-tmdb-backfill.mjs';
 import { buildSearchQueries, isFallbackOrMissingPoster, normalizeTitleForMatch, scoreTmdbCandidate,
   searchTmdbCandidates, tmdbFetchJson, tmdbVote } from './tmdb-catalog-engine.mjs';
@@ -6,7 +7,7 @@ import { parseMovieFilename } from './media-utils.mjs';
 
 export { tmdbVote } from './tmdb-catalog-engine.mjs';
 
-export async function lookupCatalogTmdb(movie, tmdbKey, fetchImpl = fetch) {
+export async function lookupCatalogTmdb(movie, tmdbKey, fetchImpl = fetch, { requireUnambiguous = false } = {}) {
   const filename = movie.fileName || movie.driveFileName || '';
   const file = parseMovieFilename(filename);
   file.year ||= filename.match(/\[((?:19|20)\d{2})\]/)?.[1] || '';
@@ -43,6 +44,7 @@ export async function lookupCatalogTmdb(movie, tmdbKey, fetchImpl = fetch) {
     if (ranked[0]?.hit.vote_count > 100 && ranked[0].hit.vote_count > 5 * (ranked[1]?.hit.vote_count || 0)) return ranked[0];
     return null;
   };
+  if (requireUnambiguous && !year && exact.length > 1) return { rating: null, genres: [] };
   const best = compatible[0];
   const selected = best && (!compatible[1] || best.confidence - compatible[1].confidence >= 0.035)
     ? best : dominantExact(compatible) || (!file.year && !movie.releaseDate ? dominantExact(exact) : null);
@@ -89,5 +91,18 @@ export async function verifyCatalogSelection(selection, tmdbKey) {
 
 export function applyCatalogTmdbBackfill(movie) {
   const record = backfill.records[movie?.driveFileId];
-  return record && !movie.tmdbRatingCheckedAt ? applyCatalogTmdb(movie, record, backfill.checkedAt) : movie;
+  const next = record && !movie.tmdbRatingCheckedAt ? applyCatalogTmdb(movie, record, backfill.checkedAt) : movie;
+  const trailer = trailerBackfill.records[next.driveFileId];
+  if (!trailer || next.trailerLocked || next.trailerTmdbCheckedAt || Object.hasOwn(next, 'trailerTmdbId') ||
+      ((next.trailerManualIdentity || next.metadataSource === 'tmdb_manual') && next.tmdbId !== trailer.tmdbId)) return next;
+  return applyMovieTrailer(next, trailer, trailerBackfill.checkedAt);
+}
+
+export function applyMovieTrailer(movie, record, checkedAt) {
+  const { tmdbId, trailer_key, trailer_alternatives, language } = record;
+  return { ...movie, tmdbId, trailer_key, trailer_alternatives, trailerTmdbCheckedAt: checkedAt, trailerTmdbId: tmdbId, trailerJob: null,
+    trailerStatus: trailer_key ? 'ok' : 'not_found',
+    trailer: trailer_key ? { youtubeId: trailer_key, source: 'tmdb_videos', status: 'ok',
+      language, start: 5, end: 35, checkedAt } : null,
+    trailerCandidates: trailer_alternatives.map(youtubeId => ({ youtubeId })) };
 }

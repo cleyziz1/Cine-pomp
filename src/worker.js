@@ -2238,7 +2238,7 @@ export default {
       }
 
       const compactRows = url.searchParams.get('layout') === 'ids';
-      const etagSeed = `genres-v4:${compactRows}:${catalogRevision(cat)}:${visibleMovies.length}:${cat.lastReconciledAt || 'seed'}:${visibleMovies
+      const etagSeed = `trailers-v1:${compactRows}:${catalogRevision(cat)}:${visibleMovies.length}:${cat.lastReconciledAt || 'seed'}:${visibleMovies
         .slice(0, 8)
         .map((m) => m.driveFileId || m.id)
         .join(',')}`;

@@ -19,12 +19,9 @@ test('Streaming 3.0 Catalog removes all visual 1..10 ranking overlays while keep
   assert.equal(workerJs.includes("style: 'top10'"), false, 'src/worker.js must not emit style: top10');
 });
 
-test('Streaming 3.0 Catalog hover preview uses real sprite scenes with debounce, IntersectionObserver, and reduced-motion guard', () => {
-  assert.ok(appJs.includes('CARD_HOVER_DELAY_MS'), 'Hover intent debounce must be configured');
-  assert.ok(appJs.includes('card-scene-preview'), 'Card real scene preview container must be rendered');
-  assert.ok(appJs.includes('cardPreviewIntersectionObserver'), 'Offscreen preview auto-stop must use IntersectionObserver');
-  assert.ok(appJs.includes('prefers-reduced-motion: reduce'), 'Reduced motion preference must be respected');
-  assert.ok(appJs.includes('navigator.connection.saveData'), 'Save-Data preference must be respected');
+test('Catalog hover uses the YouTube preview and never loads a Drive sprite', () => {
+  assert.ok(appJs.includes('data-trailer-id='));
+  assert.ok(!appJs.includes('card-scene-preview'));
   assert.ok(appJs.includes('card-quick-play-btn'), 'Quick play button must be present on hover');
 });
 

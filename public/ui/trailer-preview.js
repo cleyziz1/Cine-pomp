@@ -176,8 +176,16 @@ function report(card) {
 
 function fallback(card, token) {
   if (active?.token!==token) return;
+  if (active.fallback) return;
   const mode=active.mode;
   clearTimeout(failure);
+  if (player?.loadVideoById && active.alternatives.length) {
+    active.videoId=active.alternatives.shift();
+    failure=setTimeout(()=>fallback(card,token),4000);
+    player.loadVideoById({videoId:active.videoId,startSeconds:mode==='auto'?Number(card.dataset.start)||5:0,
+      ...(mode==='auto'?{endSeconds:Number(card.dataset.end)||35}:{})});
+    return;
+  }
   player?.mute?.();
   player?.stopVideo?.();
   surface?.classList.remove('trailer-on');
@@ -210,7 +218,8 @@ async function start(card,mode) {
   clearTimeout(idle);
   if(playerMode!==mode)destroy();
   const token=++generation;
-  active={card,mode,token};
+  active={card,mode,token, videoId:card.dataset.trailerId,
+    alternatives:(card.dataset.trailerAlternatives || '').split(',').filter(id=>idPattern.test(id)).slice(0,2)};
   visible.observe(card);
   const startSeconds=Math.max(0,Number(card.dataset.start)||5);
   const endSeconds=Math.min(240,Math.max(startSeconds+1,Number(card.dataset.end)||35));
@@ -241,7 +250,7 @@ async function start(card,mode) {
           onStateChange:event=>{
             if(!active || active.fallback)return;
             if(event.data===1){
-              if(player?.getVideoData?.()?.video_id && player.getVideoData().video_id!==active.card.dataset.trailerId)return;
+              if(player?.getVideoData?.()?.video_id && player.getVideoData().video_id!==active.videoId)return;
               clearTimeout(failure);
               active.card.classList.add('trailer-playing');
               surface?.classList.add('trailer-on');
