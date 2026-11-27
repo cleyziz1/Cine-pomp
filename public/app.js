@@ -147,6 +147,7 @@
   let isLoadSequenceActive = false;
   let isGuestBuffering = false;
   let isHostBuffering = false;
+  const ROOM_DRIFT_TOLERANCE_SEC = 1.5;
   let isCorrectionSeeking = false;
   let roomState = null;
   let selectedAvatar = getSavedUserIdentity().avatar || '🍿';
@@ -1884,7 +1885,7 @@
         stateVersion: data.stateVersion
       };
       if (!amIHost(roomState) || data.forceApplyOnHost) {
-        applyAuthoritativePlaybackToGuest(roomState.playback, { forceCheck: data.action === 'seek' });
+        applyAuthoritativePlaybackToGuest(roomState.playback);
       }
     } else if (event === 'playback_heartbeat') {
       if (!roomState) return;
@@ -6620,6 +6621,11 @@
     );
   }
 
+  function videoReadyForSidecar() {
+    return !nativeVideo.paused && !nativeVideo.ended && !nativeVideo.seeking &&
+      nativeVideo.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA;
+  }
+
   function reloadLiveSidecarAtPosition(seekSec) {
     if (!compatSidecarAudio || !compatSidecarFileId) return;
     const clampedSec = Math.max(0, Math.floor(seekSec));
@@ -6633,7 +6639,7 @@
     cineAudioTelemetry.log('sidecar_live', 'reloadAtSeek', { seekSec: clampedSec });
     compatSidecarAudio.src = dynUrl;
     compatSidecarAudio.load();
-    if (!nativeVideo.paused && !nativeVideo.ended) {
+    if (videoReadyForSidecar()) {
       compatSidecarAudio.play().catch(() => {});
     }
   }
@@ -6646,7 +6652,7 @@
     const gen = ++compatSidecarSeekGen;
     compatSidecarPostSeekTimer = setTimeout(() => {
       if (gen !== compatSidecarSeekGen) return;
-      if (!nativeVideo || nativeVideo.paused || nativeVideo.ended) return;
+      if (!videoReadyForSidecar()) return;
 
       const vTime = Number(nativeVideo.currentTime || 0);
       const aTime = Number((compatSidecarAudio && compatSidecarAudio.currentTime) || 0);
@@ -6786,7 +6792,7 @@
 
     applyAudioMuteAndVolumeUi();
 
-    if (nativeVideo.paused || nativeVideo.ended || nativeVideo.readyState < 2) {
+    if (!videoReadyForSidecar()) {
       compatSidecarAudio.playbackRate = baseRate;
       if (!compatSidecarAudio.paused) {
         try {
@@ -6932,7 +6938,7 @@
     const resumeSidecarIfVideoPlaying = () => {
       compatSidecarWaiting = false;
       compatSidecarWaitingSince = 0;
-      if (compatSidecarAudioActive && !compatSidecarFallbackToNative && !nativeVideo.paused && !nativeVideo.ended && compatSidecarAudio.paused) {
+      if (compatSidecarAudioActive && !compatSidecarFallbackToNative && videoReadyForSidecar() && compatSidecarAudio.paused) {
         compatSidecarAudio.play().catch(() => {});
       }
     };
@@ -7445,7 +7451,7 @@
     const dur = getEffectiveDuration();
     const clampedTarget =
       dur > 1 ? Math.min(Math.max(0, targetSec), Math.max(0, dur - 0.25)) : Math.max(0, targetSec);
-    if (Math.abs((nativeVideo.currentTime || 0) - clampedTarget) <= 0.12) {
+    if (Math.abs((nativeVideo.currentTime || 0) - clampedTarget) <= ROOM_DRIFT_TOLERANCE_SEC) {
       if (nativeVideo.readyState < 3) {
         await waitMediaEventOnce(nativeVideo, 'canplay', abortToken, 10000);
       }
@@ -7518,7 +7524,7 @@
       const pb = roomState && roomState.playback;
       if (pb && nativeVideo.readyState >= 1) {
         const expected = computeExpectedMediaTime(pb);
-        if (Math.abs((nativeVideo.currentTime || 0) - expected) > 0.4) {
+        if (Math.abs((nativeVideo.currentTime || 0) - expected) > ROOM_DRIFT_TOLERANCE_SEC) {
           isApplyingRemoteSync = true;
           try {
             nativeVideo.currentTime = expected;
@@ -7530,9 +7536,7 @@
       }
       try {
         await nativeVideo.play();
-        if (compatSidecarAudioActive && compatSidecarAudio) {
-          compatSidecarAudio.play().catch(() => {});
-        }
+        syncCompatSidecarAudio(false);
       } catch (_) {}
     });
   }
@@ -7618,7 +7622,7 @@
 
       const pb2 = getActiveTargetPlayback();
       const expected2 = computeExpectedMediaTime(pb2);
-      if (Math.abs((nativeVideo.currentTime || 0) - expected2) > 0.5) {
+      if (Math.abs((nativeVideo.currentTime || 0) - expected2) > ROOM_DRIFT_TOLERANCE_SEC) {
         await seekAndWaitReady(expected2, loadToken);
       }
       if (loadToken !== activeLoadSeq) return;
@@ -8230,9 +8234,7 @@
         userAudioMuted = false;
         applyAudioMuteAndVolumeUi();
         nativeVideo.play().catch(() => {});
-        if (compatSidecarAudioActive && compatSidecarAudio) {
-          compatSidecarAudio.play().catch(() => {});
-        }
+        syncCompatSidecarAudio(false);
         banner.remove();
       });
       screenWrapper.appendChild(banner);
@@ -8252,7 +8254,7 @@
     syncDelaySecondsBadge.classList.toggle('warn', absVal >= 1.0);
   }
 
-  async function applyAuthoritativePlaybackToGuest(playback, { forceCheck = false } = {}) {
+  async function applyAuthoritativePlaybackToGuest(playback) {
     if (!playback) return;
     if (nativeVideo.readyState < 1 || isLoadSequenceActive) return;
 
@@ -8269,7 +8271,7 @@
       if (!nativeVideo.paused) {
         try { nativeVideo.pause(); } catch (_) {}
       }
-      if (absDrift > 0.35 || forceCheck) {
+      if (absDrift > ROOM_DRIFT_TOLERANCE_SEC && !nativeVideo.seeking) {
         try { nativeVideo.currentTime = expected; } catch (_) {}
       }
       hideJoinSessionAutoplayOverlay();
@@ -8278,25 +8280,16 @@
       return;
     }
 
-    if (forceCheck || absDrift > 1.5) {
-      nativeVideo.playbackRate = baseRate;
+    if (nativeVideo.playbackRate !== baseRate) nativeVideo.playbackRate = baseRate;
+    if (absDrift > ROOM_DRIFT_TOLERANCE_SEC && !isGuestBuffering && !nativeVideo.seeking && !isCorrectionSeeking) {
+      const token = activeLoadSeq;
       isCorrectionSeeking = true;
-      await seekAndWaitReady(expected, activeLoadSeq);
-      const recheckExpected = computeExpectedMediaTime((roomState && roomState.playback) || playback);
-      if (Math.abs((nativeVideo.currentTime || 0) - recheckExpected) > 0.5) {
-        await seekAndWaitReady(recheckExpected, activeLoadSeq);
+      try {
+        await seekAndWaitReady(expected, token);
+      } finally {
+        isCorrectionSeeking = false;
       }
-      isCorrectionSeeking = false;
-    } else if (absDrift >= 0.25) {
-      const ratio = Math.min(1, (absDrift - 0.25) / 1.25);
-      const delta = 0.015 + 0.035 * ratio;
-      const nudgedRate = drift < 0 ? baseRate + delta : Math.max(0.5, baseRate - delta);
-      const clampedRate = Math.min(baseRate + 0.05, Math.max(baseRate - 0.05, Number(nudgedRate.toFixed(3))));
-      if (Math.abs(nativeVideo.playbackRate - clampedRate) > 0.002) {
-        nativeVideo.playbackRate = clampedRate;
-      }
-    } else if (Math.abs(nativeVideo.playbackRate - baseRate) > 0.001) {
-      nativeVideo.playbackRate = baseRate;
+      if (token !== activeLoadSeq || (roomState?.playback && roomState.playback.status !== 'playing')) return;
     }
 
     if (nativeVideo.paused && (!joinSessionAutoplayOverlay || joinSessionAutoplayOverlay.classList.contains('hidden'))) {
@@ -8306,10 +8299,6 @@
     setTimeout(() => {
       isApplyingRemoteSync = false;
     }, 160);
-  }
-
-  function applyPlaybackToNativeVideo(playback) {
-    return applyAuthoritativePlaybackToGuest(playback, { forceCheck: true });
   }
 
   function toggleNativePlayPause() {
@@ -8829,6 +8818,7 @@
   }
 
   nativeVideo.addEventListener('waiting', () => {
+    if (compatSidecarAudioActive) compatSidecarAudio.pause();
     isGuestBuffering = true;
     isHostBuffering = true;
     if (!nativeVideo.paused && nativeVideo.readyState < 3) {
@@ -8837,12 +8827,12 @@
     }
   });
   nativeVideo.addEventListener('stalled', () => {
+    if (nativeVideo.paused || nativeVideo.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return;
     isGuestBuffering = true;
     isHostBuffering = true;
-    if (!nativeVideo.paused && nativeVideo.readyState < 2) {
-      setPlayerState('buffering', '⏳ Sincronizando buffer...');
-      recordStallOrWaitingEvent();
-    }
+    if (compatSidecarAudioActive) compatSidecarAudio.pause();
+    setPlayerState('buffering', '⏳ Sincronizando buffer...');
+    recordStallOrWaitingEvent();
   });
   nativeVideo.addEventListener('loadedmetadata', () => {
     updateCustomPlayerUi();
@@ -9311,7 +9301,7 @@
     if (nativeVideo.readyState < 1) return;
     if (roomState.playback.isBuffering) return;
     applyAuthoritativePlaybackToGuest(roomState.playback);
-  }, 1000);
+  }, 3000);
 
   setInterval(() => {
     if (!roomState || !amIHost(roomState) || isSessionReplaced) return;
@@ -9437,7 +9427,7 @@
             playbackRate: 1,
             serverTimestamp: nowServer()
           };
-          applyAuthoritativePlaybackToGuest(roomState.playback, { forceCheck: true });
+          applyAuthoritativePlaybackToGuest(roomState.playback);
         }
       } else {
         clearInterval(timer);
@@ -9526,10 +9516,6 @@
         nativeVideo.playbackRate = baseRate;
         const exp1 = computeExpectedMediaTime(activePb);
         await seekAndWaitReady(exp1, token);
-        const exp2 = computeExpectedMediaTime(roomState.playback || activePb);
-        if (Math.abs((nativeVideo.currentTime || 0) - exp2) > 0.5) {
-          await seekAndWaitReady(exp2, token);
-        }
         if (activePb.status === 'playing') {
           attemptSynchronizedVideoPlay();
         } else {
