@@ -93,14 +93,14 @@ export function applyCatalogTmdbBackfill(movie) {
   const record = backfill.records[movie?.driveFileId];
   const next = record && !movie.tmdbRatingCheckedAt ? applyCatalogTmdb(movie, record, backfill.checkedAt) : movie;
   const trailer = trailerBackfill.records[next.driveFileId];
-  if (!trailer || next.trailerLocked || next.trailerTmdbCheckedAt || Object.hasOwn(next, 'trailerTmdbId') ||
+  if (!trailer || next.trailerCheckedAt || next.trailerYoutubeId || next.trailerLocked || next.trailerTmdbCheckedAt || Object.hasOwn(next, 'trailerTmdbId') ||
       ((next.trailerManualIdentity || next.metadataSource === 'tmdb_manual') && next.tmdbId !== trailer.tmdbId)) return next;
   return applyMovieTrailer(next, trailer, trailerBackfill.checkedAt);
 }
 
 export function applyMovieTrailer(movie, record, checkedAt) {
   const { tmdbId, trailer_key, trailer_alternatives, language } = record;
-  return { ...movie, tmdbId, trailer_key, trailer_alternatives, trailerTmdbCheckedAt: checkedAt, trailerTmdbId: tmdbId, trailerJob: null,
+  return { ...movie, trailerYoutubeId:trailer_key, trailerCheckedAt:trailer_key ? checkedAt : null, tmdbId, trailer_key, trailer_alternatives, trailerTmdbCheckedAt: checkedAt, trailerTmdbId: tmdbId, trailerJob: null,
     trailerStatus: trailer_key ? 'ok' : 'not_found',
     trailer: trailer_key ? { youtubeId: trailer_key, source: 'tmdb_videos', status: 'ok',
       language, start: 5, end: 35, checkedAt } : null,

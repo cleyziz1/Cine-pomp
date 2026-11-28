@@ -95,3 +95,15 @@ Resposta esperada em produção saudável:
 - **Nunca publique o Worker de produção (`cine-pomp`) a partir de uma branch ou worktree fora da `main`.**
 - Deploys de produção ocorrem automaticamente via **Cloudflare Workers Builds** e **Vercel Git** após merge revisado na `main` (ou via workflow `.github/workflows/deploy.yml`, que bloqueia branches diferentes de `refs/heads/main` e executa `scripts/preflight-secrets.mjs`).
 - Para testes isolados em Workers remotos, utilize sempre um nome dedicado (`--name cine-pomp-t-<agente>`) com credenciais próprias de teste e remova o Worker temporário ao encerrar.
+
+## Trailers do catálogo
+
+As rotas abaixo exigem a sessão administrativa. A Vercel encaminha as chamadas ao Worker. Configure `YOUTUBE_API_KEY` no ambiente do servidor Node e como secret do Worker que processa o catálogo.
+
+| POST | Corpo JSON | Resultado |
+| --- | --- | --- |
+| `/api/admin/trailers/lookup` | `{"title":"Avatar","year":2009}` | Retorna `trailerYoutubeId` e `trailerCheckedAt` do filme. HTTP 202 indica busca pendente. |
+| `/api/admin/trailers/find/:id` | `{"refresh":true}` | Busca novamente, inclusive após seleção manual. |
+| `/api/admin/movies/:id/trailer` | `{"youtubeId":"<ID do vídeo>"}` | Verifica o vídeo e fixa a seleção. |
+
+A lista pública inclui `poster`, `backdrop` e `trailerYoutubeId`. Quando o ID é nulo, o card e o modal exibem a imagem. A data ISO `trailerCheckedAt` registra a última consulta concluída.

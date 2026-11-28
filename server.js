@@ -2,7 +2,7 @@ const { applyCatalogTmdbBackfill, lookupCatalogTmdb, tmdbVote, verifyCatalogSele
 const { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } = require('./src/shared/catalog-artwork.mjs');
 const { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
   queueTrailer, runTrailerJobs, trailerHealth } = require('./src/shared/trailer-catalog.mjs');
-require('dotenv').config();
+require('dotenv').config({path:[require('path').join(__dirname,'.env.local'),require('path').join(__dirname,'.env')]});
 const express = require('express');
 const http = require('http');
 const path = require('path');
@@ -571,13 +571,17 @@ function scheduleGenreClassification() {
 }
 
 
-let localTrailerQuota = null;
+const trailerQuotaFile = DRIVE_CATALOG_FILE + '.trailer-quota.json';
+let localTrailerQuota = fs.existsSync(trailerQuotaFile) ? JSON.parse(fs.readFileSync(trailerQuotaFile,'utf8')) : null;
 let trailerTimer = null;
 let trailerRunning = false;
 let trailerDue = Infinity;
 const localTrailerFinder = makeTrailers(process.env, async update => {
   const value = update(localTrailerQuota);
-  if (value) localTrailerQuota = value;
+  if (value) {
+    atomicCatalogWrite(trailerQuotaFile,JSON.stringify(value));
+    localTrailerQuota = value;
+  }
   return value;
 });
 async function scheduleTrailers(when = Date.now()) {
@@ -621,7 +625,7 @@ const localTrailerContext = {
 };
 function maintainLocalTrailerQueue() {
   if (!localTrailerFinder.sources.length) return;
-  const movies = queueStaleTrailers(driveCatalog.movies);
+  const movies = queueStaleTrailers(driveCatalog.movies,Date.now(),localTrailerFinder.sources.includes('youtube_api'));
   if (movies.some((movie,index)=>movie!==driveCatalog.movies[index])) {
     try { writeTrailerMovies(movies); } catch { return; }
   }
@@ -873,6 +877,7 @@ function enrichMovieWithPlaybackInfo(movie) {
     return {
       ...movie,
       poster: cleanPoster,
+      backdrop: movie.backdrop && !movie.backdrop.includes('placehold.co') ? movie.backdrop : cleanPoster,
       posterFallbackUrl,
       duration: Number(movie.duration) || 0,
       container: /\.mkv$/i.test(movie.driveFileName || movie.fileName || '') ? 'mkv' : 'mp4',
@@ -916,6 +921,7 @@ function enrichMovieWithPlaybackInfo(movie) {
   return {
     ...movie,
     poster: cleanPoster,
+      backdrop: movie.backdrop && !movie.backdrop.includes('placehold.co') ? movie.backdrop : cleanPoster,
     posterFallbackUrl,
     duration: duration > 0 ? duration : movie.duration || 0,
     container: cachedDiag.container || movie.container || 'mp4',

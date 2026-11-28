@@ -182,8 +182,8 @@ export function createTrailerFinder(config = {}, options = {}) {
 
   async function dataApi(kind, params) {
     if (!await charge(kind, now())) throw new Error('quota_exhausted');
-    const url = endpoint('https://www.googleapis.com/youtube/v3/'+kind,{...params,key:config.YOUTUBE_API_KEY});
-    const response = await request(url);
+    const url = endpoint('https://www.googleapis.com/youtube/v3/'+kind,params);
+    const response = await request(url,{headers:{'X-Goog-Api-Key':config.YOUTUBE_API_KEY}});
     const body = await response.json().catch(()=>({}));
     if (response.status === 403 && body.error?.errors?.some(item => ['quotaExceeded','dailyLimitExceeded'].includes(item.reason))) {
       await exhaust(now());
@@ -282,5 +282,21 @@ export function createTrailerFinder(config = {}, options = {}) {
     }
     return { status:blocked?'embed_blocked':'not_found',candidates:[],errors };
   }
-  return { sources,find,verify };
+  async function searchCatalog(movie) {
+    const prefix = [movie.title, movie.year].filter(Boolean).join(' ');
+    for (const suffix of ['trailer oficial dublado', 'official trailer']) {
+      const data = await dataApi('search', {part:'snippet', type:'video', videoEmbeddable:'true',
+        regionCode:'BR', relevanceLanguage:'pt', maxResults:'5', q:prefix+' '+suffix});
+      const matches = (data.items || []).map(item => ({
+        id:item.id?.videoId, title:normalizeTrailerText(item.snippet?.title)
+      })).filter(item => YOUTUBE_ID.test(item.id || '') && /\btrailer\b/.test(item.title) &&
+        !OFF_TOPIC.test(item.title) && !/\b(?:reviews?|reacts?|reactions?|cenas?|scenes?)\b/.test(item.title));
+      const names = [movie.title,movie.originalTitle].filter(Boolean).map(normalizeTrailerText);
+      const relevant = matches.filter(item=>names.some(name=>name.split(' ').every(word=>item.title.split(' ').includes(word))));
+      const best = relevant.find(item => /\b(?:oficial|official)\b/.test(item.title)) || relevant[0];
+      if (best) return {youtubeId:best.id};
+    }
+    return {youtubeId:null};
+  }
+  return { sources,find,verify,searchCatalog };
 }

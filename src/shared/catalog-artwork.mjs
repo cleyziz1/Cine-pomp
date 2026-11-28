@@ -14,7 +14,8 @@ export function compactCatalogArtwork(movie) {
 
 export function catalogArtwork(movies, fileId, field) {
   const movie = movies.find(item => item.driveFileId === fileId && !item.trashed && !item.unavailable);
-  const value = fields.includes(field) && movie?.[field];
+  const value = fields.includes(field) && (movie?.[field] || (field==='backdrop' && movie?.backdropUrl) ||
+    (['poster','backdrop'].includes(field) && (movie?.poster || movie?.posterLocal)));
   if (typeof value !== 'string' || !value.startsWith(jpegPrefix) || value.length > 2_100_000) return null;
   try {
     const bytes = Uint8Array.from(atob(value.slice(jpegPrefix.length)), char => char.charCodeAt(0));
