@@ -102,15 +102,20 @@ test('locked trailers are unchanged and failed revalidation retains the active t
   assert.equal(queueTrailer(locked,0,'refresh'),locked);
   let movies=[queueTrailer(saved,0,'verify'),locked];
   const context={read:async()=>({movies}),change:async transform=>{movies=transform(movies);},
-    finder:{verify:async()=>({status:'embed_blocked'}),find:async()=>({status:'not_found'})}};
+    finder:{verify:async()=>({status:'temporary'}),find:async()=>{throw Error('unexpected search');}}};
   assert.equal(await runTrailerJobs(context,1),60_001);
   assert.equal(movies[0].trailer.youtubeId,id);
   assert.equal(movies[1],locked);
+  context.finder.verify=async()=>({status:'embed_blocked'});
+  assert.equal(await runTrailerJobs(context,60_001),null);
+  assert.equal(publicTrailerMovie(movies[0]).trailerYoutubeId,null);
+  assert.ok(movies[0].trailerCheckedAt);
 });
 
 test('administrator fill backs up first, and a manual selection is locked', async()=>{
   const outcomes=[];
-  let movies=[movie];
+  let movies=[movie,{...movie,id:'miss',trailerCheckedAt:new Date().toISOString()},
+    ...Array.from({length:100},(_,i)=>({...movie,id:'batch-'+i}))];
   const context={ read:async()=>({ movies }),backup:async()=>{outcomes.push('backup');},
     change:async transform=>{outcomes.push('write');movies=transform(movies);},schedule:async()=>{},
     replace:async(before,next)=>{movies=[next];return true;},
@@ -119,6 +124,8 @@ test('administrator fill backs up first, and a manual selection is locked', asyn
   const base='https://fixture.example';
   const fill=await handleTrailers(new Request(base+'/api/admin/trailers/fill',{method:'POST'}),context);
   assert.equal(fill.status,202);
+  assert.equal((await fill.json()).queued,50);
+  assert.equal(movies[1].trailerJob,undefined);
   assert.deepEqual(outcomes,['backup','write']);
   const manual=await handleTrailers(new Request(base+'/api/admin/movies/fixture/trailer',{
     method:'POST',body:JSON.stringify({youtubeId:id})}),context);

@@ -114,7 +114,8 @@ async function processTrailer(context, when, movieId) {
     if (movie.trailerJob.kind==='verify' && ok(movie)) {
       const check = await context.finder.verify(movie.trailer.youtubeId);
       if (check.status==='ok') result={trailer:{...movie.trailer,checkedAt:new Date(when).toISOString()},candidates:movie.trailerCandidates||[]};
-      else result={status:'not_found',errors:{oembed:'temporarily_unavailable'}};
+      else if (check.status==='temporary') result={status:'not_found',errors:{oembed:'temporarily_unavailable'}};
+      else result={youtubeId:null};
     }
     try {
       if (!result && movie.trailerJob.kind==='find' && cachedId(movie)) result={youtubeId:cachedId(movie)};
@@ -179,11 +180,11 @@ export async function handleTrailers(request, context, ip) {
   if (path.endsWith('/fill')) {
     await context.backup(previous);
     let queued=0;
-    await context.change(movies=>movies.map(movie=>{
-      const next = !cachedId(movie) && movie.trailerJob?.nextAt==null ? queueTrailer(movie,Date.now(),'refresh') : movie;
-      if (next!==movie) queued++;
+    await context.change(movies=>{
+      const next = queueStaleTrailers(movies,Date.now(),context.finder?.sources?.includes('youtube_api'));
+      queued = next.filter((item,index)=>item.trailerJob?.nextAt!=null && movies[index].trailerJob?.nextAt==null).length;
       return next;
-    }));
+    });
     if (queued) await context.schedule(Date.now());
     return json({ok:true,queued},202);
   }
