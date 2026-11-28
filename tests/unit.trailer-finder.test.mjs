@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createTrailerFinder, parseApiVideos, parseSearchIds, parseYouTubeInitialData, trailerScore, youtubeVideoId } from '../src/shared/trailer-finder.mjs';
-import { handleTrailers, publicTrailerMovie, queueTrailer, queueStaleTrailers, quotaRecord, runTrailerJobs } from '../src/shared/trailer-catalog.mjs';
+import { makeTrailers, handleTrailers, publicTrailerMovie, queueTrailer, queueStaleTrailers, quotaRecord, runTrailerJobs } from '../src/shared/trailer-catalog.mjs';
 
 const id='ZiDphkXCZsQ';
 const movie={id:'fixture',title:'F1 O Filme',originalTitle:'F1',year:'2025'};
@@ -163,4 +163,43 @@ test('manual TMDB correction survives queue persistence and reads only the selec
     return Response.json({results:[]});
   });
   assert.equal(record.tmdbId,123);
+});
+
+
+test('catalog lookup serializes requests, saves matches and misses, and pauses globally on quota', async()=>{
+  let movies=[movie,{...movie,id:'empty',title:'Empty',poster:'/cover.jpg'},{...movie,id:'other',title:'Other'}];
+  const queries=[];
+  let quota;
+  const finder=makeTrailers({YOUTUBE_API_KEY:'test'},async update=>{
+    const value=update(quota);
+    if (value) quota=value;
+    return value;
+  },{fetchImpl:async (url,init)=>{
+    assert.equal(init.headers['X-Goog-Api-Key'],'test');
+    assert.equal(url.searchParams.has('key'),false);
+    assert.deepEqual(['type','videoEmbeddable','maxResults','regionCode','relevanceLanguage'].map(k=>url.searchParams.get(k)),
+      ['video','true','5','BR','pt']);
+    const query=url.searchParams.get('q');
+    queries.push(query);
+    if (query.startsWith('Other')) return Response.json({error:{errors:[{reason:'quotaExceeded'}]}},{status:403});
+    const titles=['F1 O Filme Trailer Oficial Cenas','F1 O Filme Trailer','F1 O Filme Trailer Oficial'];
+    return Response.json({items:query.startsWith('Empty')?[]:titles.map((title,i)=>({
+      snippet:{title},id:{videoId:['aaaaaaaaaaa','bbbbbbbbbbb',id][i]}}))});
+  }});
+  const context={finder,quota:async()=>quota,read:async()=>({movies}),change:async fn=>{movies=fn(movies);},schedule:async()=>{}};
+  const lookup=title=>handleTrailers(new Request('https://fixture.test/api/admin/trailers/lookup',{
+    method:'POST',body:JSON.stringify({title,year:movie.year})}),context);
+  const responses=await Promise.all([lookup(movie.title),lookup(movie.title)]);
+  for (const response of responses) assert.equal((await response.json()).trailerYoutubeId,id);
+  assert.equal(queries.length,1);
+  await lookup('Empty');
+  await lookup('Empty');
+  assert.deepEqual(queries.slice(1),['Empty 2025 trailer oficial dublado','Empty 2025 official trailer']);
+  assert.equal(movies[1].trailerYoutubeId,null);
+  assert.ok(movies[1].trailerCheckedAt);
+  assert.equal(publicTrailerMovie(movies[1]).backdrop,'/cover.jpg');
+  assert.equal((await lookup('Other')).status,202);
+  assert.equal((await lookup('Other')).status,202);
+  assert.equal(queries.length,4);
+  assert.ok(quota.paused);
 });

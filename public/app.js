@@ -2792,6 +2792,7 @@
 
   function resolveMovieTrailerKey(item) {
     if (!item) return null;
+    if (/^[A-Za-z0-9_-]{11}$/.test(item.trailerYoutubeId || '')) return item.trailerYoutubeId;
     const direct = typeof item.trailer_key === 'string' ? item.trailer_key.trim() : '';
     if (/^[A-Za-z0-9_-]{11}$/.test(direct)) return direct;
     const nested = typeof item.trailer?.youtubeId === 'string' ? item.trailer.youtubeId.trim() : '';
