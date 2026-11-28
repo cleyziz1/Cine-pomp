@@ -1834,6 +1834,12 @@ export default {
         }
       }
 
+      if (!persisted && env.YOUTUBE_API_KEY) {
+        const seed = await getCatalog(env,baseUrl);
+        if (seed.movies.length && !catalogRevision(seed)) await persistCatalogToDO(env,seed).catch(error=>{
+          if (error.code!=='catalog_conflict') throw error;
+        });
+      }
       await runWorkerGenres(env, baseUrl);
       await getCatalogStateStub(env)?.fetch('https://do.internal/internal/trailers/maintain',{method:'POST'}).catch(()=>{});
       await executeWorkerAudiovisualAudit(env, baseUrl, `cron:${cronExpr}`).catch(
@@ -2238,7 +2244,7 @@ export default {
       }
 
       const compactRows = url.searchParams.get('layout') === 'ids';
-      const etagSeed = `trailers-v1:${compactRows}:${catalogRevision(cat)}:${visibleMovies.length}:${cat.lastReconciledAt || 'seed'}:${visibleMovies
+      const etagSeed = `trailers-v2:${compactRows}:${catalogRevision(cat)}:${visibleMovies.length}:${cat.lastReconciledAt || 'seed'}:${visibleMovies
         .slice(0, 8)
         .map((m) => m.driveFileId || m.id)
         .join(',')}`;
@@ -3487,7 +3493,7 @@ export class WatchTogetherRoomDO {
     if (path === '/internal/trailers/maintain' && request.method==='POST') {
       const context = catalogTrailerContext(this);
       if (!context.finder.sources.length) return new Response(null, { status: 204 });
-      await context.change(queueStaleTrailers);
+      await context.change(movies=>queueStaleTrailers(movies,Date.now(),context.finder.sources.includes('youtube_api')));
       if ((await context.read()).movies.some(movie=>movie.trailerJob?.nextAt!=null)) await context.schedule(Date.now());
       return new Response(null,{status:204});
     }
