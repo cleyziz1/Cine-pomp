@@ -149,6 +149,7 @@
   let activeLoadSeq = 0;
   let loadWatchdogTimer = null;
   let isLoadSequenceActive = false;
+  let alignAfterPlaybackStarts = false;
   let isGuestBuffering = false;
   let isHostBuffering = false;
   const ROOM_DRIFT_TOLERANCE_SEC = 0.3;
@@ -7485,12 +7486,12 @@
     });
   }
 
-  async function seekAndWaitReady(targetSec, abortToken) {
+  async function seekAndWaitReady(targetSec, abortToken, tolerance = ROOM_DRIFT_TOLERANCE_SEC) {
     if (abortToken !== activeLoadSeq || nativeVideo.readyState < 1) return false;
     const dur = getEffectiveDuration();
     const clampedTarget =
       dur > 1 ? Math.min(Math.max(0, targetSec), Math.max(0, dur - 0.25)) : Math.max(0, targetSec);
-    if (Math.abs((nativeVideo.currentTime || 0) - clampedTarget) <= ROOM_DRIFT_TOLERANCE_SEC) {
+    if (Math.abs((nativeVideo.currentTime || 0) - clampedTarget) <= tolerance) {
       if (nativeVideo.readyState < 3) {
         await waitMediaEventOnce(nativeVideo, 'canplay', abortToken, 10000);
       }
@@ -7535,6 +7536,7 @@
 
   function attemptSynchronizedVideoPlay() {
     if (waitingForUserAutoplayGesture) return;
+    if (nativeVideo.paused && roomState && !amIHost(roomState)) alignAfterPlaybackStarts = true;
     hideJoinSessionAutoplayOverlay();
     const p = nativeVideo.play();
     if (p && typeof p.catch === 'function') {
@@ -7653,7 +7655,7 @@
 
       const expected1 = computeExpectedMediaTime(pb1);
       if (expected1 > 0.05) {
-        await seekAndWaitReady(expected1, loadToken);
+        await seekAndWaitReady(expected1, loadToken, 0.04);
       } else if (nativeVideo.readyState < 3) {
         await waitMediaEventOnce(nativeVideo, 'canplay', loadToken, 12000);
       }
@@ -7661,8 +7663,8 @@
 
       const pb2 = getActiveTargetPlayback();
       const expected2 = computeExpectedMediaTime(pb2);
-      if (Math.abs((nativeVideo.currentTime || 0) - expected2) > ROOM_DRIFT_TOLERANCE_SEC) {
-        await seekAndWaitReady(expected2, loadToken);
+      if (Math.abs((nativeVideo.currentTime || 0) - expected2) > 0.04) {
+        await seekAndWaitReady(expected2, loadToken, 0.04);
       }
       if (loadToken !== activeLoadSeq) return;
 
@@ -8280,9 +8282,15 @@
     }
   }
 
+  function hasFreshFilmClock(playback) {
+    const connected = socket?.connected || roomWs?.readyState === WebSocket.OPEN;
+    return Boolean(connected && !isSessionReplaced && playback &&
+      nowServer() - (playback.sampledAt ?? playback.serverTimestamp) < 6000);
+  }
+
   function updateSyncDelayBadgeUi(driftSec) {
     if (!syncDelaySecondsBadge) return;
-    if (!Number.isFinite(driftSec)) {
+    if (!Number.isFinite(driftSec) || !hasFreshFilmClock(roomState?.playback) || nativeVideo.readyState < 2) {
       syncDelaySecondsBadge.textContent = '—';
       if (syncModeIndicator) syncModeIndicator.textContent = 'Aguardando medição';
       syncDelaySecondsBadge.classList.remove('warn');
@@ -8292,7 +8300,7 @@
     const prefix = absVal < 0.05 ? '' : driftSec > 0 ? '+' : '-';
     syncDelaySecondsBadge.textContent = `${prefix}${absVal.toFixed(1).replace('.', ',')} s`;
     syncDelaySecondsBadge.classList.toggle('warn', absVal >= ROOM_DRIFT_TOLERANCE_SEC);
-    if (syncModeIndicator) syncModeIndicator.textContent = absVal < ROOM_DRIFT_TOLERANCE_SEC && roomState?.playback && nowServer() - (roomState.playback.sampledAt ?? roomState.playback.serverTimestamp) < 6000 && !nativeVideo.seeking && !isGuestBuffering ? '✅ Sincronizado' : '⏳ Sincronizando…';
+    if (syncModeIndicator) syncModeIndicator.textContent = absVal < ROOM_DRIFT_TOLERANCE_SEC && !nativeVideo.seeking && !isGuestBuffering ? '✅ Sincronizado' : '⏳ Sincronizando…';
   }
 
   async function applyAuthoritativePlaybackToGuest(playback, forceSeek = false) {
@@ -8312,7 +8320,7 @@
       if (!nativeVideo.paused) {
         try { nativeVideo.pause(); } catch (_) {}
       }
-      if (absDrift > ROOM_DRIFT_TOLERANCE_SEC && !nativeVideo.seeking) {
+      if (absDrift >= (forceSeek ? 0.04 : ROOM_DRIFT_TOLERANCE_SEC) && !nativeVideo.seeking) {
         try { nativeVideo.currentTime = expected; } catch (_) {}
       }
       hideJoinSessionAutoplayOverlay();
@@ -8323,13 +8331,18 @@
 
     const policy = roomState?.syncPolicy;
     const hardSeek = forceSeek || absDrift > (policy?.seekThreshold ?? 2);
-    const rate = !hardSeek && absDrift >= (policy?.tolerance ?? ROOM_DRIFT_TOLERANCE_SEC) ? baseRate * (drift < 0 ? (policy?.catchUpRate ?? 1.05) : (policy?.slowDownRate ?? 0.95)) : baseRate;
+    const correcting = nativeVideo.playbackRate !== baseRate;
+    const threshold = correcting ? 0.04 : (policy?.tolerance ?? ROOM_DRIFT_TOLERANCE_SEC);
+    let rate = baseRate;
+    if (!hardSeek && absDrift >= threshold) {
+      rate *= drift < 0 ? (policy?.catchUpRate ?? 1.05) : (policy?.slowDownRate ?? 0.95);
+    }
     if (nativeVideo.playbackRate !== rate) nativeVideo.playbackRate = rate;
-    if (hardSeek && absDrift >= ROOM_DRIFT_TOLERANCE_SEC && !isGuestBuffering && !nativeVideo.seeking && !isCorrectionSeeking) {
+    if (hardSeek && absDrift >= (forceSeek ? 0.04 : ROOM_DRIFT_TOLERANCE_SEC) && !isGuestBuffering && !nativeVideo.seeking && !isCorrectionSeeking) {
       const token = activeLoadSeq;
       isCorrectionSeeking = true;
       try {
-        await seekAndWaitReady(expected, token);
+        await seekAndWaitReady(expected, token, forceSeek ? 0.04 : ROOM_DRIFT_TOLERANCE_SEC);
       } finally {
         isCorrectionSeeking = false;
       }
@@ -8917,6 +8930,13 @@
     syncCompatSidecarAudio(true);
   });
   nativeVideo.addEventListener('playing', () => {
+    if (alignAfterPlaybackStarts) {
+      alignAfterPlaybackStarts = false;
+      if (roomState && !amIHost(roomState) && hasFreshFilmClock(roomState.playback) && roomState.playback.status === 'playing') {
+        const target = computeExpectedMediaTime(roomState.playback);
+        if (Math.abs(nativeVideo.currentTime - target) > 0.04) nativeVideo.currentTime = target;
+      }
+    }
     isGuestBuffering = false;
     isHostBuffering = false;
     stalledRecoveryCount = 0;
@@ -9336,9 +9356,7 @@
     syncTimerDisplay.textContent = `⏱️ Tempo do Filme: ${formatSeconds(current)}`;
     if (roomState) {
       const pb = roomState.playback;
-      const connected = socket?.connected || roomWs?.readyState === WebSocket.OPEN;
-      const fresh = connected && pb && nowServer() - (pb.sampledAt ?? pb.serverTimestamp) < 6000 && nativeVideo.readyState >= 2 && !isSessionReplaced;
-      updateSyncDelayBadgeUi(fresh ? nativeVideo.currentTime - computeExpectedMediaTime(pb) : NaN);
+      updateSyncDelayBadgeUi(pb ? nativeVideo.currentTime - computeExpectedMediaTime(pb) : NaN);
     }
   }, 500);
 
@@ -9346,7 +9364,7 @@
     if (!roomState || !roomState.playback || amIHost(roomState)) return;
     if (isSessionReplaced || isLoadSequenceActive || isGuestBuffering || isCorrectionSeeking || nativeVideo.seeking) return;
     if (nativeVideo.readyState < 1) return;
-    if (nowServer() - (roomState.playback.sampledAt ?? roomState.playback.serverTimestamp) > 6000) return;
+    if (!hasFreshFilmClock(roomState.playback)) return;
     applyAuthoritativePlaybackToGuest(roomState.playback);
   }, 250);
 
