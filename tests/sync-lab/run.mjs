@@ -1,0 +1,311 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { parseArgs } from 'node:util';
+import { chromium } from 'playwright';
+import { installFixture } from './media.mjs';
+import { summarize, writeReport } from './report.mjs';
+
+const { values: args } = parseArgs({ options: {
+  url: { type: 'string', default: 'http://127.0.0.1:3000' },
+  bots: { type: 'string', default: '4' },
+  minutes: { type: 'string', default: '5' },
+  movie: { type: 'string' },
+  backend: { type: 'string' },
+  fixture: { type: 'boolean' },
+  continuous: { type: 'boolean' },
+  'normal-network': { type: 'boolean' },
+  'max-drift': { type: 'string' }
+} });
+const url = new URL(args.url);
+const count = Number(args.bots);
+const durationMs = Number(args.minutes) * 60_000;
+const limit = Number(args['max-drift'] ?? (args.continuous ? '0.3' : '0.5'));
+assert.ok(['http:', 'https:'].includes(url.protocol) && !url.username && !url.password);
+assert.ok(Number.isInteger(count) && count >= 4 && count <= 20, 'Use entre 4 e 20 bots');
+assert.ok(Number.isFinite(durationMs) && durationMs >= 60_000, 'Use pelo menos um minuto');
+assert.ok(Number.isFinite(limit) && limit > 0 && limit <= 0.5, 'Limite de drift inválido');
+assert.ok(!args.movie || /^drive_[\w-]+$/.test(args.movie), 'Use o ID drive_ do catálogo');
+const room = 'SYNC-LAB-' + randomUUID().slice(0, 8).toUpperCase();
+const report = { startedAt: new Date().toISOString(), url: url.origin, room, fixture: Boolean(args.fixture),
+  durationMs, limit, continuous: Boolean(args.continuous), bots: [], events: [], samples: [], failures: [] };
+const record = (message, failure = false) => {
+  const entry = { at: new Date().toISOString(), message };
+  report[failure ? 'failures' : 'events'].push(entry);
+  if (!failure || report.failures.length <= 10) console.log(entry.at, message);
+};
+const fail = message => record(message, true);
+const bots = new Map();
+const expected = new Set();
+const pending = new Set();
+let start = 0;
+let phase = 'setup';
+let countGraceUntil = 0;
+const profiles = {
+  normal: { latency: 0, downloadThroughput: -1, uploadThroughput: -1, connectionType: 'other' },
+  'Fast 3G': { latency: 150, downloadThroughput: 1_600_000 / 8, uploadThroughput: 750_000 / 8, connectionType: 'cellular3g' },
+  'Slow 3G': { latency: 400, downloadThroughput: 500_000 / 8, uploadThroughput: 500_000 / 8, connectionType: 'cellular3g' }
+};
+const transition = () => { countGraceUntil = Date.now() + 1500; };
+const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required',
+  '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'] });
+const target = new URL('/filmes', url);
+target.searchParams.set('room', room);
+if (args.backend) target.searchParams.set('api', new URL(args.backend).origin);
+const native = page => page.locator('#nativeVideo');
+
+async function network(bot, offline = false) {
+  await bot.cdp.send('Network.emulateNetworkConditions', { offline, ...profiles[bot.profile === 'offline 10s' ? 'normal' : bot.profile] });
+}
+
+function watchTransport(bot, page) {
+  page.on('websocket', ws => {
+    if (!/\/(api\/rooms\/[^/]+\/ws|socket\.io\/)/.test(ws.url())) return;
+    bot.roomSocket = ws;
+    ws.on('close', () => {
+      if (bot.roomSocket === ws && phase === 'offline' && bot.offline) {
+        bot.transportDropped = true;
+        expected.delete(bot.id);
+        transition();
+      }
+    });
+  });
+}
+
+async function loadPage(bot, page) {
+  watchTransport(bot, page);
+  await page.goto(target.href, { waitUntil: 'domcontentloaded' });
+  const userName = page.locator('#userNameInput');
+  if (await userName.isVisible()) {
+    await userName.fill(bot.name);
+    await page.locator('#roomIdInput').fill(room);
+    transition();
+    await page.locator('#joinForm button[type=submit]').click();
+  }
+  await page.locator('#seatRowsContainer .mine').waitFor({ state: 'attached', timeout: 30_000 });
+  assert.equal((await page.locator('#roomNameDisplay').textContent()).trim(), room);
+}
+
+async function open(id) {
+  const profile = args.continuous || args['normal-network'] || id === 1 ? 'normal' : ['Fast 3G', 'Slow 3G', 'offline 10s', 'normal'][(id - 2) % 4];
+  const bot = { id, name: 'Bot ' + id, profile, context: await browser.newContext({ reducedMotion: 'reduce' }) };
+  if (!report.bots.some(entry => entry.id === id)) report.bots.push({ id, name: bot.name, profile });
+  if (args.fixture) await installFixture(bot.context, Math.ceil(durationMs / 1000) + 120);
+  bot.page = await bot.context.newPage();
+  bot.cdp = await bot.context.newCDPSession(bot.page);
+  await network(bot);
+  pending.add(id);
+  try {
+    await loadPage(bot, bot.page);
+  } finally {
+    pending.delete(id);
+  }
+  bots.set(id, bot);
+  expected.add(id);
+  transition();
+  record(bot.name + ' entrou · ' + profile);
+  return bot;
+}
+
+async function read(bot) {
+  const sentAt = Date.now();
+  try {
+    const result = await bot.page.evaluate(() => {
+      const video = document.getElementById('nativeVideo');
+      if (!video) return null;
+      const state = video.seeking ? 'seeking' : video.paused ? 'pause' : video.readyState < 3 ? 'buffering' : 'play';
+      return { at: performance.timeOrigin + performance.now(), time: video.currentTime, state,
+        rate: video.playbackRate, ready: video.readyState, frames: video.getVideoPlaybackQuality().totalVideoFrames,
+        width: video.videoWidth, indicator: document.getElementById('syncModeIndicator')?.textContent?.trim(),
+        count: parseInt(document.getElementById('onlineFriendsCount')?.textContent, 10) };
+    });
+    return result && { ...result, id: bot.id, rttMs: Date.now() - sentAt };
+  } catch { return null; }
+}
+
+const isPlaying = row => row?.state === 'play';
+const atEpoch = (row, epoch) => row.time + (isPlaying(row) ? (epoch - row.at) / 1000 * row.rate : 0);
+
+async function snapshot(second) {
+  const sampledPhase = phase;
+  const expectedCount = expected.size;
+  const pendingCount = pending.size;
+  const observed = (await Promise.all([...bots.values()].map(read))).filter(Boolean);
+  const host = observed.find(row => row.id === 1);
+  const epoch = observed.length ? Math.max(...observed.map(row => row.at)) : Date.now();
+  const validHost = host && host.ready >= 2 && host.width > 0;
+  const players = observed.map(row => ({
+    ...row, phase: sampledPhase,
+    drift: validHost && row.ready >= 2 && row.width > 0 ? atEpoch(row, epoch) - atEpoch(host, epoch) : null
+  }));
+  const validTimes = players.filter(row => row.drift !== null).map(row => row.drift);
+  const pairwise = validTimes.length > 1 ? Math.max(...validTimes) - Math.min(...validTimes) : null;
+  const sample = { pairwise, at: new Date(epoch).toISOString(), second, phase: sampledPhase, expectedCount, players };
+  report.samples.push(sample);
+  const inTransition = Date.now() <= countGraceUntil || expected.size !== expectedCount;
+  for (const row of players) {
+    if (expected.has(row.id) && row.count !== expectedCount) {
+      const msg = 'Bot ' + row.id + ' mostra ' + row.count + ' participantes, esperados ' + expectedCount;
+      if (inTransition || (row.count > expectedCount && row.count <= expectedCount + pendingCount)) report.events.push({ at: sample.at, message: msg + ' durante transição' });
+      else fail(msg);
+    }
+    if (row.id === 1 || row.drift === null) continue;
+    if (/^✅\s*Sincronizado$/i.test(row.indicator ?? '') && Math.abs(row.drift) >= 0.3) {
+      fail('Bot ' + row.id + ' indica sincronia com desvio medido de ' + row.drift.toFixed(3) + ' s');
+    }
+    if (sampledPhase === 'steady' && Math.abs(row.drift) >= limit) {
+      fail('Bot ' + row.id + ' excedeu ' + limit + ' s em regime normal: ' + row.drift.toFixed(3) + ' s');
+    }
+  }
+  if (sampledPhase === 'steady' && players.filter(row => row.drift !== null).length !== expectedCount) {
+    fail('Quantidade insuficiente de players mensuráveis');
+  }
+  if (args.continuous && (!observed.every(isPlaying) || players.length !== expectedCount)) {
+    fail('Reprodução contínua interrompida');
+  }
+  return sample;
+}
+
+async function waitCount(n) {
+  await bots.get(1).page.waitForFunction(value =>
+    parseInt(document.getElementById('onlineFriendsCount')?.textContent, 10) === value, n, { timeout: 5000 });
+}
+
+async function align(ids, label, { paused = false, timeout = 5000 } = {}) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const [host, ...guests] = await Promise.all([read(bots.get(1)), ...ids.map(id => read(bots.get(id)))]);
+    if (host && guests.every(row => row && row.width > 0 && row.frames > 0 &&
+      row.state === (paused ? 'pause' : 'play') && Math.abs(atEpoch(row, row.at) - atEpoch(host, row.at)) < 0.3)) {
+      record(label + ' · alinhado');
+      return;
+    }
+    await sleep(125);
+  }
+  fail(label + ' · convidados não voltaram a menos de 0,3 s em ' + timeout / 1000 + ' s');
+}
+
+async function scenarios() {
+  const host = bots.get(1);
+  const baseGuests = () => [...bots.keys()].filter(id => id !== 1);
+  await sleep(5000);
+  phase = 'late-join';
+  await open(count);
+  await waitCount(count);
+  await align([count], 'Entrada tardia com quadro decodificado');
+  phase = 'reload';
+  const reload = bots.get(2);
+  const seat = await reload.page.locator('.cinema-seat.mine').getAttribute('data-seat-index');
+  expected.delete(2);
+  pending.add(2);
+  transition();
+  try {
+    await reload.page.reload({ waitUntil: 'domcontentloaded' });
+    await reload.page.locator('.cinema-seat.mine').waitFor({ state: 'attached' });
+    expected.add(2);
+  } finally {
+    pending.delete(2);
+  }
+  transition();
+  assert.equal(await reload.page.locator('.cinema-seat.mine').getAttribute('data-seat-index'), seat);
+  await waitCount(count);
+  await align([2], 'Recarga e retomada');
+  phase = 'duplicate-tab';
+  const tab = await reload.context.newPage();
+  await loadPage(reload, tab);
+  assert.equal(await tab.locator('.cinema-seat.mine').getAttribute('data-seat-index'), seat);
+  await reload.page.close();
+  reload.page = tab;
+  reload.cdp = await reload.context.newCDPSession(tab);
+  await network(reload);
+  await waitCount(count);
+  await align([2], 'Duas abas do mesmo UUID');
+  phase = 'close';
+  const leaving = bots.get(count);
+  transition();
+  expected.delete(count);
+  bots.delete(count);
+  await leaving.context.close();
+  await waitCount(count - 1);
+  record('Bot ' + count + ' saiu · contador caiu');
+  const returning = await open(count);
+  await waitCount(count);
+  await align([returning.id], 'Nova entrada após saída');
+  phase = 'offline';
+  const offline = [...bots.values()].find(bot => bot.profile === 'offline 10s') ?? bots.get(3);
+  offline.transportDropped = false;
+  offline.offline = true;
+  await network(offline, true);
+  record(offline.name + ' sem rede por 10 s');
+  await sleep(10000);
+  await network(offline);
+  if (offline.transportDropped) {
+    expected.add(offline.id);
+    transition();
+    await waitCount(count);
+  }
+  offline.offline = false;
+  await align([offline.id], 'Reconexão');
+  for (const [action, value] of [['seek', 25], ['seek', -20], ['pause', 2], ['play', 0], ['pause', 8], ['play', 0]]) {
+    phase = action;
+    await native(host.page).evaluate((video, [type, position]) => {
+      if (type === 'seek') video.currentTime = Math.max(0, Math.min(video.currentTime + position, video.duration - 1));
+      else if (type === 'pause') video.pause();
+      else video.play().catch(() => {});
+    }, [action, value]);
+    record('Anfitrião · ' + action + (value ? ' ' + value + ' s' : ''));
+    await align(baseGuests(), 'Propagação ' + action, { paused: action === 'pause' });
+    if (action === 'pause') await sleep(value * 1000);
+  }
+  phase = 'steady';
+}
+
+try {
+  const host = await open(1);
+  // O primeiro cliente fixa a sala. Os convidados iniciais entram em paralelo.
+  await Promise.all(Array.from({ length: count - (args.continuous ? 1 : 2) }, (_, index) => open(index + 2)));
+  await waitCount(expected.size);
+  if (args.movie) {
+    const card = host.page.locator('.stream-card[data-id="' + args.movie + '"] .card-quick-play-btn').first();
+    await card.waitFor({ state: 'attached', timeout: 20_000 });
+    await card.evaluate(button => button.click());
+    await Promise.all([...bots.values()].map(bot => bot.page.waitForFunction(id =>
+      document.getElementById('nativeVideo')?.currentSrc.includes(id), args.movie.slice(6), { timeout: 35_000 })));
+
+  }
+  report.title = (await host.page.locator('#roomNowPlayingBanner').textContent()).trim();
+  await native(host.page).evaluate(video => { video.play().catch(() => {}); });
+  const starters = args.continuous ? [host] : [...bots.values()];
+  await Promise.all(starters.map(bot => bot.page.waitForFunction(() => {
+    const video = document.getElementById('nativeVideo');
+    return video && !video.paused && video.readyState >= 3 && video.videoWidth && video.getVideoPlaybackQuality().totalVideoFrames > 0;
+  }, {}, { timeout: 90_000 })));
+  record('Início da medição · ' + report.title);
+  start = Date.now();
+  phase = 'steady';
+  const actions = args.continuous ? Promise.resolve() : scenarios().catch(error => fail('Cenário: ' + error.message));
+  for (let tick = 0; Date.now() - start < durationMs; tick++) {
+    await snapshot((Date.now() - start) / 1000);
+    await sleep(Math.max(0, start + (tick + 1) * 1000 - Date.now()));
+  }
+  await actions;
+  const last = report.samples.at(-1);
+  if (last && last.second < durationMs / 1000 - 2) fail('Duração observada insuficiente');
+  report.summary = summarize(report);
+  report.maxPairwise = Math.max(0, ...report.samples.map(sample => sample.pairwise ?? 0));
+  if (args.continuous && report.maxPairwise >= limit) fail('Desvio máximo entre pares: ' + report.maxPairwise.toFixed(3) + ' s');
+  const lastMinute = report.samples.at(-1)?.second ?? 0;
+  for (const row of report.summary.filter(bot => bot.id !== 1)) {
+    if (Number.isFinite(row.firstMinute) && Number.isFinite(row.lastMinute) && lastMinute >= 119 &&
+        row.lastMinute - row.firstMinute > 0.05) fail(row.name + ' apresentou crescimento médio de drift acima de 0,05 s');
+  }
+} catch (error) {
+  fail(error.message);
+} finally {
+  report.summary ??= summarize(report);
+  await browser.close();
+  const output = await writeReport(report);
+  console.table(report.summary);
+  console.log(report.failures.length ? 'FALHOU' : 'PASSOU', output);
+  process.exitCode = report.failures.length ? 1 : 0;
+}
