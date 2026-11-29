@@ -144,7 +144,15 @@ const atEpoch = (row, epoch) => row.time + (isPlaying(row) ? (epoch - row.at) / 
 
 async function snapshot(second) {
   const sampledPhase = phase;
-  const previous = report.samples.at(-1);
+  let previousSteady;
+  for (let index = report.samples.length - 1; index >= 0; index--) {
+    const earlier = report.samples[index];
+    if (earlier.phase !== 'steady') break;
+    if (second - earlier.second >= 3) {
+      previousSteady = earlier;
+      break;
+    }
+  }
   const expectedCount = expected.size;
   const pendingCount = pending.size;
   const observed = (await Promise.all([...bots.values()].map(read))).filter(Boolean);
@@ -182,11 +190,11 @@ async function snapshot(second) {
     if (nonPlaying.length || players.length !== expectedCount) {
       fail('Reprodução interrompida em regime normal · ' + nonPlaying.map(row => 'Bot ' + row.id + ': ' + row.state).join(', '));
     }
-    if (previous?.phase === 'steady' && second - previous.second >= 0.5) {
+    if (previousSteady) {
       for (const row of players.filter(isPlaying)) {
-        const before = previous.players.find(item => item.id === row.id);
-        if (isPlaying(before) && row.time <= before.time && row.frames <= before.frames) {
-          fail('Bot ' + row.id + ' não avançou o tempo nem os quadros');
+        const before = previousSteady.players.find(item => item.id === row.id);
+        if (isPlaying(before) && (row.time <= before.time || row.frames <= before.frames)) {
+          fail('Bot ' + row.id + ' não avançou o tempo ou os quadros em três segundos');
         }
       }
     }
@@ -320,20 +328,20 @@ try {
   record('Início da medição · ' + report.title);
   start = Date.now();
   phase = 'steady';
-  let actionsFinished = Boolean(args.continuous);
+  let actionsFinishedAt = args.continuous ? start : null;
   const actions = (args.continuous ? Promise.resolve() : scenarios())
     .catch(error => fail('Cenário: ' + error.message))
-    .finally(() => { actionsFinished = true; });
-  for (let tick = 0; !actionsFinished || Date.now() - start < durationMs; tick++) {
+    .finally(() => { actionsFinishedAt = Date.now(); });
+  for (let tick = 0; actionsFinishedAt === null || Date.now() < Math.max(start + durationMs, actionsFinishedAt + 10_000); tick++) {
     await snapshot((Date.now() - start) / 1000);
     await sleep(Math.max(0, start + (tick + 1) * 1000 - Date.now()));
   }
   await actions;
   const last = report.samples.at(-1);
-  if (!args.continuous && !report.samples.some(sample => sample.phase === 'steady' && sample.second >= durationMs / 1000 - 60)) {
+  if (!args.continuous && !report.samples.some(sample => sample.phase === 'steady' && sample.second >= (actionsFinishedAt - start) / 1000)) {
     fail('A última janela não teve amostras em regime normal');
   }
-  if (last && last.second < durationMs / 1000 - 2) fail('Duração observada insuficiente');
+  if (!last || last.second < durationMs / 1000 - 2) fail('Duração observada insuficiente');
   report.summary = summarize(report);
   report.maxPairwise = Math.max(0, ...report.samples.map(sample => sample.pairwise ?? 0));
   if (args.continuous && report.maxPairwise >= limit) fail('Desvio máximo entre pares: ' + report.maxPairwise.toFixed(3) + ' s');
