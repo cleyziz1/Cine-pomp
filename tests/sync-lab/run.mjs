@@ -212,7 +212,7 @@ async function startHost(bot) {
       });
       await sleep(900);
       const after = await read(bot);
-      if (isPlaying(after) && after.time > before.time && after.frames > 0) return;
+      if (isPlaying(after) && after.time > before.time && after.frames > before.frames) return;
     } else {
       await sleep(400);
     }
