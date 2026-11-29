@@ -74,6 +74,15 @@ function watchTransport(bot, page) {
 
 async function loadPage(bot, page) {
   watchTransport(bot, page);
+  await page.addInitScript(() => {
+    const BrowserSocket = window.WebSocket;
+    window.WebSocket = class extends BrowserSocket {
+      constructor(...args) {
+        super(...args);
+        if (/\/(api\/rooms\/[^/]+\/ws|socket\.io\/)/.test(String(args[0]))) window.syncLabSocket = this;
+      }
+    };
+  });
   await page.goto(target.href, { waitUntil: 'domcontentloaded' });
   const userName = page.locator('#userNameInput');
   await page.waitForFunction(() => document.querySelector('#seatRowsContainer .mine') ||
@@ -135,6 +144,7 @@ const atEpoch = (row, epoch) => row.time + (isPlaying(row) ? (epoch - row.at) / 
 
 async function snapshot(second) {
   const sampledPhase = phase;
+  const previous = report.samples.at(-1);
   const expectedCount = expected.size;
   const pendingCount = pending.size;
   const observed = (await Promise.all([...bots.values()].map(read))).filter(Boolean);
@@ -167,8 +177,19 @@ async function snapshot(second) {
   if (sampledPhase === 'steady' && players.filter(row => row.drift !== null).length !== expectedCount) {
     fail('Quantidade insuficiente de players mensuráveis');
   }
-  if (args.continuous && (!observed.every(isPlaying) || players.length !== expectedCount)) {
-    fail('Reprodução contínua interrompida');
+  if (sampledPhase === 'steady') {
+    const nonPlaying = players.filter(row => expected.has(row.id) && !isPlaying(row));
+    if (nonPlaying.length || players.length !== expectedCount) {
+      fail('Reprodução interrompida em regime normal · ' + nonPlaying.map(row => 'Bot ' + row.id + ': ' + row.state).join(', '));
+    }
+    if (previous?.phase === 'steady' && second - previous.second >= 0.5) {
+      for (const row of players.filter(isPlaying)) {
+        const before = previous.players.find(item => item.id === row.id);
+        if (isPlaying(before) && row.time <= before.time && row.frames <= before.frames) {
+          fail('Bot ' + row.id + ' não avançou o tempo nem os quadros');
+        }
+      }
+    }
   }
   return sample;
 }
@@ -242,17 +263,26 @@ async function scenarios() {
   const offline = [...bots.values()].find(bot => bot.profile === 'offline 10s') ?? bots.get(3);
   offline.transportDropped = false;
   offline.offline = true;
+  const oldSocket = await offline.page.evaluateHandle(() => window.syncLabSocket);
+  await oldSocket.evaluate(socket => {
+    if (!socket || socket.readyState !== WebSocket.OPEN) throw new Error('Socket da sala não está aberto');
+    socket.close();
+  });
+  await waitCount(count - 1);
+  assert.ok(offline.transportDropped, 'O transporte não registrou a desconexão');
   await network(offline, true);
   record(offline.name + ' sem rede por 10 s');
   await sleep(10000);
+  const deadline = Date.now() + 5000;
   await network(offline);
-  if (offline.transportDropped) {
-    expected.add(offline.id);
-    transition();
-    await waitCount(count);
-  }
+  await offline.page.waitForFunction(socket => window.syncLabSocket !== socket &&
+    window.syncLabSocket?.readyState === WebSocket.OPEN, oldSocket, { timeout: Math.max(1, deadline - Date.now()) });
+  expected.add(offline.id);
+  transition();
+  await waitCount(count);
   offline.offline = false;
-  await align([offline.id], 'Reconexão');
+  await align([offline.id], 'Reconexão', { timeout: Math.max(1, deadline - Date.now()) });
+  await oldSocket.dispose();
   for (const [action, value] of [['seek', 25], ['seek', -20], ['pause', 2], ['play', 0], ['pause', 8], ['play', 0]]) {
     phase = action;
     await native(host.page).evaluate((video, [type, position]) => {
@@ -290,13 +320,19 @@ try {
   record('Início da medição · ' + report.title);
   start = Date.now();
   phase = 'steady';
-  const actions = args.continuous ? Promise.resolve() : scenarios().catch(error => fail('Cenário: ' + error.message));
-  for (let tick = 0; Date.now() - start < durationMs; tick++) {
+  let actionsFinished = Boolean(args.continuous);
+  const actions = (args.continuous ? Promise.resolve() : scenarios())
+    .catch(error => fail('Cenário: ' + error.message))
+    .finally(() => { actionsFinished = true; });
+  for (let tick = 0; !actionsFinished || Date.now() - start < durationMs; tick++) {
     await snapshot((Date.now() - start) / 1000);
     await sleep(Math.max(0, start + (tick + 1) * 1000 - Date.now()));
   }
   await actions;
   const last = report.samples.at(-1);
+  if (!args.continuous && !report.samples.some(sample => sample.phase === 'steady' && sample.second >= durationMs / 1000 - 60)) {
+    fail('A última janela não teve amostras em regime normal');
+  }
   if (last && last.second < durationMs / 1000 - 2) fail('Duração observada insuficiente');
   report.summary = summarize(report);
   report.maxPairwise = Math.max(0, ...report.samples.map(sample => sample.pairwise ?? 0));
@@ -308,6 +344,7 @@ try {
   }
 } catch (error) {
   fail(error.message);
+  if (!report.samples.length) await snapshot(0);
 } finally {
   report.summary ??= summarize(report);
   await browser.close();
