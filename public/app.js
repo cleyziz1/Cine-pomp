@@ -102,7 +102,7 @@
     return {
       isLocal,
       isVercelPreview,
-      backendOrigin: isLocal && !paramApi && !window.__CINE_TEST_API_URL__ ? window.location.origin : (rawBackend || window.location.origin),
+      backendOrigin: host.endsWith('.workers.dev') ? window.location.origin : isLocal && !paramApi && !window.__CINE_TEST_API_URL__ ? window.location.origin : (rawBackend || window.location.origin),
       blockedPreviewToProd
     };
   }
@@ -147,7 +147,7 @@
   let isLoadSequenceActive = false;
   let isGuestBuffering = false;
   let isHostBuffering = false;
-  const ROOM_DRIFT_TOLERANCE_SEC = 1.5;
+  const ROOM_DRIFT_TOLERANCE_SEC = 0.3;
   let isCorrectionSeeking = false;
   let roomState = null;
   let selectedAvatar = getSavedUserIdentity().avatar || '🍿';
@@ -1048,7 +1048,7 @@
     if (!playback) return 0;
     const base = Math.max(0, Number(playback.currentTime) || 0);
     const rate = Number(playback.playbackRate) > 0 ? Number(playback.playbackRate) : 1;
-    if (playback.status === 'playing' && playback.serverTimestamp) {
+    if (playback.status === 'playing' && !playback.isBuffering && playback.serverTimestamp) {
       const elapsedSec = Math.max(0, (nowServer() - Number(playback.serverTimestamp)) / 1000);
       return base + elapsedSec * rate;
     }
@@ -1254,6 +1254,7 @@
             if (!initialResolved) {
               initialResolved = true;
               if (onInitialJoinDone) onInitialJoinDone(ack, joinT0);
+              else if (ack?.success) handleJoinRoomAck(ack, creds, joinT0, false);
             } else if (ack && ack.success) {
               handleJoinRoomAck(ack, creds, joinT0, false);
             }
@@ -1276,6 +1277,7 @@
         }
         const evName = msg.event || msg.type;
         const evData = msg.data !== undefined ? msg.data : msg.payload !== undefined ? msg.payload : msg;
+        if (ws !== roomWs) return;
         if (evName) handleIncomingRoomEvent(evName, evData);
       };
 
@@ -1283,8 +1285,7 @@
         if (!initialResolved) {
           initialResolved = true;
           clearTimeout(openTimeout);
-          if (onInitialJoinDone) onInitialJoinDone(null);
-          return;
+          if (onInitialJoinDone) { onInitialJoinDone(null); return; }
         }
         if (isSessionReplaced || !activeRoomCredentials) return;
         if (roomWsReconnectTimer) clearTimeout(roomWsReconnectTimer);
@@ -1325,18 +1326,23 @@
     if (mySeatObj && Number.isInteger(mySeatObj.seatIndex)) {
       saveSeatForRoom(activeRoomCredentials.roomId, mySeatObj.seatIndex);
     }
-    ensureRoomBroadcastChannel(activeRoomCredentials.roomId);
+    if (useServerlessP2P) ensureRoomBroadcastChannel(activeRoomCredentials.roomId);
     if (lobbyModal) lobbyModal.classList.add('hidden');
     if (sessionReplacedBanner) sessionReplacedBanner.classList.add('hidden');
 
     if (navigateToCinema) {
       const targetPath = '/filmes';
-      const newUrl = `${targetPath}?room=${encodeURIComponent(activeRoomCredentials.roomId)}`;
+      const query = new URLSearchParams({ room: activeRoomCredentials.roomId });
+      if (rtConfig.isVercelPreview && new URLSearchParams(location.search).has('api')) query.set('api', rtConfig.backendOrigin);
+      const newUrl = targetPath + '?' + query;
       try { window.history.replaceState({ path: newUrl }, '', newUrl); } catch (_) {}
       switchMainView('cinema', { pushUrl: false });
     }
 
     applyRoomState(response.room, { fromJoinAck: true });
+    if (!amIHost(response.room) && response.room.playback && !isLoadSequenceActive) {
+      applyAuthoritativePlaybackToGuest(response.room.playback, true);
+    }
     if (pendingMediaAfterJoin && iCanControl()) {
       const toSend = pendingMediaAfterJoin;
       pendingMediaAfterJoin = null;
@@ -1385,10 +1391,10 @@
         if (wsAck && handleJoinRoomAck(wsAck, cleanCreds, wsT0, navigateToCinema)) {
           return;
         }
-        startServerlessP2PRoom(cleanCreds.roomId, cleanCreds.userName, cleanCreds.avatar, navigateToCinema, pendingMediaAfterJoin);
+        if (onError) onError('Conexão com a sala indisponível. Tente novamente.');
       });
       if (!triedWs) {
-        startServerlessP2PRoom(cleanCreds.roomId, cleanCreds.userName, cleanCreds.avatar, navigateToCinema, pendingMediaAfterJoin);
+        if (onError) onError('Conexão com a sala indisponível. Tente novamente.');
       }
     };
 
@@ -1885,7 +1891,7 @@
         stateVersion: data.stateVersion
       };
       if (!amIHost(roomState) || data.forceApplyOnHost) {
-        applyAuthoritativePlaybackToGuest(roomState.playback);
+        applyAuthoritativePlaybackToGuest(roomState.playback, true);
       }
     } else if (event === 'playback_heartbeat') {
       if (!roomState) return;
@@ -8265,17 +8271,19 @@
   function updateSyncDelayBadgeUi(driftSec) {
     if (!syncDelaySecondsBadge) return;
     if (!Number.isFinite(driftSec)) {
-      syncDelaySecondsBadge.textContent = '0,0 s';
+      syncDelaySecondsBadge.textContent = '—';
+      if (syncModeIndicator) syncModeIndicator.textContent = 'Aguardando medição';
       syncDelaySecondsBadge.classList.remove('warn');
       return;
     }
     const absVal = Math.abs(driftSec);
     const prefix = absVal < 0.05 ? '' : driftSec > 0 ? '+' : '-';
     syncDelaySecondsBadge.textContent = `${prefix}${absVal.toFixed(1).replace('.', ',')} s`;
-    syncDelaySecondsBadge.classList.toggle('warn', absVal >= 1.0);
+    syncDelaySecondsBadge.classList.toggle('warn', absVal >= ROOM_DRIFT_TOLERANCE_SEC);
+    if (syncModeIndicator) syncModeIndicator.textContent = absVal < ROOM_DRIFT_TOLERANCE_SEC && !nativeVideo.seeking && !isGuestBuffering ? '✅ Sincronizado' : '⏳ Sincronizando…';
   }
 
-  async function applyAuthoritativePlaybackToGuest(playback) {
+  async function applyAuthoritativePlaybackToGuest(playback, forceSeek = false) {
     if (!playback) return;
     if (nativeVideo.readyState < 1 || isLoadSequenceActive) return;
 
@@ -8287,7 +8295,7 @@
     updateSyncDelayBadgeUi(drift);
 
     isApplyingRemoteSync = true;
-    if (playback.status !== 'playing') {
+    if (playback.status !== 'playing' || playback.isBuffering) {
       if (nativeVideo.playbackRate !== baseRate) nativeVideo.playbackRate = baseRate;
       if (!nativeVideo.paused) {
         try { nativeVideo.pause(); } catch (_) {}
@@ -8301,8 +8309,11 @@
       return;
     }
 
-    if (nativeVideo.playbackRate !== baseRate) nativeVideo.playbackRate = baseRate;
-    if (absDrift > ROOM_DRIFT_TOLERANCE_SEC && !isGuestBuffering && !nativeVideo.seeking && !isCorrectionSeeking) {
+    const policy = roomState?.syncPolicy;
+    const hardSeek = forceSeek || absDrift > (policy?.seekThreshold ?? 2);
+    const rate = !hardSeek && absDrift >= (policy?.tolerance ?? ROOM_DRIFT_TOLERANCE_SEC) ? baseRate * (drift < 0 ? (policy?.catchUpRate ?? 1.05) : (policy?.slowDownRate ?? 0.95)) : baseRate;
+    if (nativeVideo.playbackRate !== rate) nativeVideo.playbackRate = rate;
+    if (hardSeek && absDrift >= ROOM_DRIFT_TOLERANCE_SEC && !isGuestBuffering && !nativeVideo.seeking && !isCorrectionSeeking) {
       const token = activeLoadSeq;
       isCorrectionSeeking = true;
       try {
@@ -8877,7 +8888,7 @@
     if (!isLoadSequenceActive) {
       setPlayerState(nativeVideo.paused ? 'paused' : 'playing');
       if (wasBuffering && roomState && roomState.playback && !amIHost(roomState)) {
-        applyAuthoritativePlaybackToGuest(roomState.playback);
+        applyAuthoritativePlaybackToGuest(roomState.playback, true);
       }
     }
   });
@@ -9215,7 +9226,7 @@
 
   function iCanControl() {
     if (!roomState) return true;
-    return amIHost(roomState) || Boolean(roomState.freeControl);
+    return amIHost(roomState);
   }
 
   function updateRoomMovieMetadataUi(media) {
@@ -9311,8 +9322,10 @@
   sessionClockInterval = setInterval(() => {
     const current = nativeVideo.currentTime || 0;
     syncTimerDisplay.textContent = `⏱️ Tempo do Filme: ${formatSeconds(current)}`;
-    if (roomState && amIHost(roomState)) {
-      updateSyncDelayBadgeUi(0);
+    if (roomState) {
+      const pb = roomState.playback;
+      const fresh = pb && nowServer() - pb.serverTimestamp < 6000 && nativeVideo.readyState >= 2 && !isSessionReplaced;
+      updateSyncDelayBadgeUi(fresh ? nativeVideo.currentTime - computeExpectedMediaTime(pb) : NaN);
     }
   }, 500);
 
@@ -9320,9 +9333,13 @@
     if (!roomState || !roomState.playback || amIHost(roomState)) return;
     if (isSessionReplaced || isLoadSequenceActive || isGuestBuffering || isCorrectionSeeking || nativeVideo.seeking) return;
     if (nativeVideo.readyState < 1) return;
-    if (roomState.playback.isBuffering) return;
+    if (nowServer() - roomState.playback.serverTimestamp > 6000) return;
     applyAuthoritativePlaybackToGuest(roomState.playback);
-  }, 3000);
+  }, 250);
+
+  setInterval(() => {
+    if (roomState && !isSessionReplaced) sendRoomAction('presence_ping', {});
+  }, 4000);
 
   setInterval(() => {
     if (!roomState || !amIHost(roomState) || isSessionReplaced) return;
@@ -9332,7 +9349,8 @@
     if (!hasLoadedVideo) return;
     const payload = {
       currentTime: nativeVideo.currentTime || 0,
-      status: nativeVideo.paused ? 'paused' : 'playing',
+      status: nativeVideo.seeking ? 'seeking' : nativeVideo.paused ? 'paused' : 'playing',
+      sampledAt: nowServer(),
       playbackRate: nativeVideo.playbackRate || 1,
       isBuffering: Boolean(isHostBuffering || (!nativeVideo.paused && nativeVideo.readyState < 3))
     };
@@ -9349,7 +9367,7 @@
         stateVersion: Number(roomState.playback && roomState.playback.stateVersion) || 1
       });
     }
-  }, 2000);
+  }, 1000);
 
   let socketEventsRegistered = false;
   function registerSocketHandlersOnce() {
@@ -9386,6 +9404,9 @@
       }
     });
 
+    socket.on('disconnect', reason => {
+      if (reason === 'io server disconnect' && activeRoomCredentials && !isSessionReplaced) socket.connect();
+    });
     socket.on('connect_error', () => {
       socketConnectFailedCount += 1;
       if (!rtConfig.isLocal && socketConnectFailedCount >= 2) {
@@ -9502,7 +9523,7 @@
   });
 
   async function triggerManualHostSync() {
-    if (!roomState) return;
+    if (!roomState || amIHost(roomState)) return;
     if (resyncMeBtn) resyncMeBtn.textContent = '⏳ Sincronizando…';
     if (syncModeIndicator) syncModeIndicator.textContent = '⏳ Sincronizando…';
     setNativeError('');
@@ -9549,13 +9570,8 @@
         updatePlayerMedia(roomState.media, activePb);
       }
 
-      if (resyncMeBtn) resyncMeBtn.textContent = '✅ Sincronizado';
-      if (syncModeIndicator) syncModeIndicator.textContent = '✅ Sincronizado';
-      setTimeout(() => {
-        if (resyncMeBtn && resyncMeBtn.textContent === '✅ Sincronizado') {
-          resyncMeBtn.textContent = '🔄 Sincronizar com o Anfitrião';
-        }
-      }, 2400);
+      if (resyncMeBtn) resyncMeBtn.textContent = '🔄 Sincronizar com o Anfitrião';
+      updateSyncDelayBadgeUi(nativeVideo.readyState >= 2 ? nativeVideo.currentTime - computeExpectedMediaTime(activePb) : NaN);
     };
 
     const reqSentAt = Date.now();

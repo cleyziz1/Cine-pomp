@@ -1,3 +1,4 @@
+const { filmSyncPolicy } = require('./src/film-room.mjs');
 const { applyCatalogTmdbBackfill, lookupCatalogTmdb, tmdbVote, verifyCatalogSelection } = require('./src/shared/catalog-tmdb.mjs');
 const { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } = require('./src/shared/catalog-artwork.mjs');
 const { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
@@ -125,7 +126,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 const PORT = process.env.PORT || 3000;
 const MAX_SEATS = 20;
-const SEAT_RECONNECT_MS = 20_000;
+const SEAT_RECONNECT_MS = 15_000;
 
 function cinemaSeatLabel(index) {
   return `${String.fromCharCode(65 + Math.floor(index / 5))}${(index % 5) + 1}`;
@@ -4438,7 +4439,7 @@ function createDefaultRoom(roomId, roomName, password, hostSocketId) {
 }
 
 function getEffectiveCurrentTime(playback) {
-  if (playback.status === 'playing') {
+  if (playback.status === 'playing' && !playback.isBuffering) {
     const elapsedSec = (Date.now() - playback.updatedAt) / 1000;
     return Math.max(0, playback.currentTime + elapsedSec * (playback.playbackRate || 1));
   }
@@ -4453,15 +4454,17 @@ function serializeRoom(room) {
     hostSocketId: room.hostSocketId,
     freeControl: room.freeControl,
     lightsOff: room.lightsOff,
+    syncPolicy: filmSyncPolicy,
     seats: room.seats.map(seat => seat && ({
       socketId: seat.socketId, name: seat.name, avatar: seat.avatar, seatIndex: seat.seatIndex,
       joinedAt: seat.joinedAt, connected: !seat.disconnected
     })),
-    participantCount: room.participants.size,
+    participantCount: [...room.participants.values()].filter(person => !person.disconnected).length,
     maxSeats: MAX_SEATS,
     media: room.media,
     playback: {
       status: room.playback.status,
+      isBuffering: Boolean(room.playback.isBuffering),
       currentTime: getEffectiveCurrentTime(room.playback),
       playbackRate: room.playback.playbackRate,
       serverTimestamp: Date.now()
@@ -4491,7 +4494,7 @@ app.get('/api/rooms', (req, res) => {
       id: room.id,
       name: room.name,
       hasPassword: Boolean(room.password),
-      participantCount: room.participants.size,
+      participantCount: [...room.participants.values()].filter(person => !person.disconnected).length,
       maxSeats: MAX_SEATS,
       currentMovie: room.media.title,
       poster: room.media.poster
@@ -4503,7 +4506,19 @@ app.get('/api/rooms', (req, res) => {
 io.on('connection', (socket) => {
   let currentRoomId = null;
 
+  let presenceTimer;
+  socket.on('presence_ping', () => {
+    if (!currentRoomId) return;
+    if (presenceTimer) presenceTimer.refresh();
+    else {
+      presenceTimer = setTimeout(() => socket.disconnect(), SEAT_RECONNECT_MS);
+      presenceTimer.unref();
+    }
+  });
+
   function leaveCurrentRoom(reserveSeat = false) {
+    clearTimeout(presenceTimer);
+    presenceTimer = null;
     if (!currentRoomId || !rooms.has(currentRoomId)) return;
     const room = rooms.get(currentRoomId);
     socket.leave(currentRoomId);
@@ -4575,7 +4590,7 @@ io.on('connection', (socket) => {
       }
 
       if (room.participants.has(socket.id)) {
-        return callback?.({ success: true, room: serializeRoom(room), mySocketId: socket.id });
+        return callback?.({ success: true, room: serializeRoom(room), mySocketId: socket.id, serverNow: Date.now() });
       }
 
       let seatIndex = -1;
@@ -4627,7 +4642,7 @@ io.on('connection', (socket) => {
       const state = serializeRoom(room);
       io.to(cleanRoomId).emit('room_state', state);
 
-      if (callback) callback({ success: true, room: state, mySocketId: socket.id });
+      if (callback) callback({ success: true, room: state, mySocketId: socket.id, serverNow: Date.now() });
     } catch (err) {
       if (callback) callback({ error: err.message });
     }
@@ -4702,7 +4717,8 @@ io.on('connection', (socket) => {
   socket.on('playback_command', ({ action, currentTime, playbackRate }) => {
     if (!currentRoomId || !rooms.has(currentRoomId)) return;
     const room = rooms.get(currentRoomId);
-    if (!canControlRoom(room, socket.id)) return;
+    if (room.hostSocketId !== socket.id) return;
+    room.playback.isBuffering = false;
 
     const participant = room.participants.get(socket.id);
     const numericTime =
@@ -4737,6 +4753,10 @@ io.on('connection', (socket) => {
     });
   });
 
+  socket.on('clock_ping', (_payload, callback) => {
+    if (typeof callback === 'function') callback({ serverNow: Date.now() });
+  });
+
   socket.on('request_sync', (_payload, callback) => {
     const room = rooms.get(currentRoomId);
     if (!room?.participants.has(socket.id) || typeof callback !== 'function') return;
@@ -4744,29 +4764,25 @@ io.on('connection', (socket) => {
     callback({ media, playback, serverNow: Date.now() });
   });
 
-  socket.on('host_time_heartbeat', ({ currentTime, status }) => {
-    if (!currentRoomId || !rooms.has(currentRoomId)) return;
+  socket.on('host_time_heartbeat', (sample = {}) => {
     const room = rooms.get(currentRoomId);
-    if (room.hostSocketId !== socket.id) return;
-
-    if (typeof currentTime === 'number' && !Number.isNaN(currentTime)) {
-      room.playback.currentTime = currentTime;
-      room.playback.status = status === 'playing' ? 'playing' : 'paused';
-      room.playback.updatedAt = Date.now();
-
-      socket.to(room.id).emit('playback_heartbeat', {
-        status: room.playback.status,
-        currentTime: room.playback.currentTime,
-        playbackRate: room.playback.playbackRate,
-        serverTimestamp: Date.now()
-      });
-    }
+    if (!room || room.hostSocketId !== socket.id || !Number.isFinite(sample.currentTime)) return;
+    const now = Date.now();
+    room.playback = {
+      currentTime: Math.max(0, sample.currentTime),
+      status: ['playing', 'seeking'].includes(sample.status) ? sample.status : 'paused',
+      playbackRate: Number.isFinite(sample.playbackRate) && sample.playbackRate > 0 && sample.playbackRate <= 16 ? sample.playbackRate : 1,
+      isBuffering: Boolean(sample.isBuffering),
+      updatedAt: Number.isFinite(sample.sampledAt) ? Math.min(now, Math.max(now - 2000, sample.sampledAt)) : now
+    };
+    io.to(room.id).emit('playback_heartbeat', serializeRoom(room).playback);
   });
 
   socket.on('trigger_clapperboard', ({ targetTime = 0 }) => {
     if (!currentRoomId || !rooms.has(currentRoomId)) return;
     const room = rooms.get(currentRoomId);
-    if (!canControlRoom(room, socket.id)) return;
+    if (room.hostSocketId !== socket.id) return;
+    room.playback.isBuffering = false;
 
     const participant = room.participants.get(socket.id);
     room.playback.status = 'playing';
@@ -4796,13 +4812,8 @@ io.on('connection', (socket) => {
         room.lightsOff ? '💡 As luzes da sala foram apagadas. Bom filme!' : '💡 As luzes da sala foram acesas.'
       );
     } else if (setting === 'freeControl') {
-      room.freeControl = !room.freeControl;
-      addSystemMessage(
-        room,
-        room.freeControl
-          ? '🎮 Controle livre ativado: qualquer amigo na sala pode pausar ou dar play.'
-          : '👑 Controle exclusivo do Anfitrião ativado.'
-      );
+      return addSystemMessage(room, 'A reprodução do filme é controlada pelo anfitrião.');
+
     }
 
     io.to(room.id).emit('room_state', serializeRoom(room));
