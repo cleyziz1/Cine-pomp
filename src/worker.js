@@ -1,3 +1,4 @@
+import { FilmRoom } from './film-room.mjs';
 import { applyCatalogTmdbBackfill, lookupCatalogTmdb, tmdbVote, verifyCatalogSelection } from './shared/catalog-tmdb.mjs';
 import { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } from './shared/catalog-artwork.mjs';
 import { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
@@ -2892,6 +2893,15 @@ export default {
     }
 
     // 6. Salas ativas
+    const filmSocket = path.match(/^\/api\/rooms\/([A-Z0-9_-]{1,96})\/ws$/i);
+    if (filmSocket) {
+      if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return jsonResponse({error: 'WebSocket obrigatório'}, 426);
+      const origin = request.headers.get('Origin');
+      if (origin && !buildCorsHeaders(origin, env.ALLOWED_ORIGINS)['Access-Control-Allow-Origin']) return jsonResponse({error: 'Origem inválida'}, 403);
+      const ns = env.WATCH_TOGETHER_ROOMS;
+      if (!ns) return jsonResponse({error: 'Transporte indisponível'}, 503);
+      return ns.get(ns.idFromName('film:' + filmSocket[1].toUpperCase())).fetch(request);
+    }
     if (path === '/api/rooms') {
       return jsonResponse([]);
     }
@@ -3312,12 +3322,29 @@ export class WatchTogetherRoomDO {
     this.state = state;
     this.env = env;
     this.manager = new WatchTogetherManager({ defaultMaxParticipants: 12 });
+    this.films = new FilmRoom(state, async id => {
+      const catalog = await getCatalog(env, 'https://film.internal/');
+      return id ? catalog.movies.find(movie => movie.id === id || movie.driveFileId === id) : catalog.movies[0] || null;
+    });
     this.sockets = new Set(); // Set<{ socket, participantId, token }>
     this.hydrated = null;
     this.roomId = '';
   }
 
+  webSocketMessage(socket, raw) {
+    return this.state.blockConcurrencyWhile(() => this.films.message(socket, raw));
+  }
+
+  webSocketClose(socket) {
+    return this.state.blockConcurrencyWhile(() => this.films.reap(socket));
+  }
+
+  webSocketError(socket) {
+    return this.webSocketClose(socket);
+  }
+
   async alarm() {
+    if (await this.state.storage.get('filmPartition')) return this.state.blockConcurrencyWhile(() => this.films.reap());
     const context = catalogTrailerContext(this);
     const next = await runTrailerJobs(context);
     if (next!=null) await context.schedule(Math.max(Date.now()+1000,next));
@@ -3363,6 +3390,11 @@ export class WatchTogetherRoomDO {
   }
 
   async fetch(request) {
+    const filmSocket = new URL(request.url).pathname.match(/^\/api\/rooms\/([A-Z0-9_-]{1,96})\/ws$/i);
+    if (filmSocket) {
+      await this.state.storage.put('filmPartition', true);
+      return this.films.open(filmSocket[1].toUpperCase());
+    }
     await this.ensureHydrated();
     const url = new URL(request.url);
     const path = url.pathname;
