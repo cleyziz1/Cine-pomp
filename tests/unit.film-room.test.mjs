@@ -58,3 +58,24 @@ test('filmes mantêm uma presença por identidade e projetam somente o relógio 
   assert.equal(storage.get('filmRoom').host, returnedHost.attachment.seat.socketId);
   assert.equal(JSON.stringify(film.snapshot(storage.get('filmRoom'))).includes(ids[0]), false);
 });
+
+test('o Worker encaminha filmes ao objeto da sala e recusa origens não permitidas', async () => {
+  const { default: worker } = await import('../src/worker.js');
+  const roomPath = 'https://cine-pomp.cz-santosf.workers.dev/api/rooms/filme_teste/ws';
+  let roomName;
+  const env = {
+    WATCH_TOGETHER_ROOMS: {
+      idFromName(name) { roomName = name; return name; },
+      get() { return { fetch: () => Response.json({ forwarded: true }) }; }
+    }
+  };
+  const ordinary = await worker.fetch(new Request(roomPath), env);
+  assert.equal(ordinary.status, 426);
+  const request = origin => new Request(roomPath, { headers: { Upgrade: 'websocket', Origin: origin } });
+  const forbidden = await worker.fetch(request('https://example.com'), env);
+  assert.equal(forbidden.status, 403);
+  assert.equal(roomName, undefined);
+  const allowed = await worker.fetch(request('https://cine-pomp.vercel.app'), env);
+  assert.equal(roomName, 'film:FILME_TESTE');
+  assert.deepEqual(await allowed.json(), { forwarded: true });
+});
