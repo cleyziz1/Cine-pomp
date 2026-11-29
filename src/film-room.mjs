@@ -6,7 +6,7 @@ const emptyClock = () => ({ currentTime: 0, status: 'paused', playbackRate: 1, s
 
 function target(clock, now = Date.now()) {
   const elapsed = clock.status === 'playing' && !clock.isBuffering ? Math.max(0, now - clock.serverTimestamp) / 1000 : 0;
-  return { ...clock, currentTime: clock.currentTime + elapsed * clock.playbackRate, serverTimestamp: now };
+  return { ...clock, sampledAt: clock.serverTimestamp, currentTime: clock.currentTime + elapsed * clock.playbackRate, serverTimestamp: now };
 }
 
 function send(socket, event, data) {
@@ -61,30 +61,38 @@ export class FilmRoom {
       if (session.userId || !/^[a-z0-9_-]{16,96}$/i.test(String(p.clientId || '')) || session.id !== p.roomId) {
         return ack({ error: 'Identidade ou sala inválida.' });
       }
-      if (room && room.password !== String(p.password || '')) return ack({ error: 'Senha incorreta.' });
       const members = this.members();
       const previous = members.find(m => m.userId === p.clientId);
+      const saved = room?.reservations?.find(r => r.until > Date.now() && r.userId === p.clientId);
+      const token = previous?.resumeToken || saved?.resumeToken;
+      if (room && room.password !== String(p.password || '') && !(token && token === p.resumeToken)) return ack({ error: 'Senha incorreta.' });
       if (!previous && members.length >= MAX_SEATS) return ack({ error: 'Sala lotada.' });
       if (!room) room = { id: session.id, password: String(p.password || ''), media: await this.findMovie(), clock: emptyClock(), chatHistory: [], lightsOff: false };
       delete room.emptyUntil;
+      const reservations = (room.reservations || []).filter(r => r.until > Date.now());
+      const reserved = reservations.find(r => r.userId === p.clientId);
+      room.reservations = reservations.filter(r => r !== reserved);
       const used = new Set(members.map(m => m.seat.seatIndex));
-      let index = previous?.seat.seatIndex ?? p.preferredSeat;
+      for (const r of room.reservations) used.add(r.seat.seatIndex);
+      let index = previous?.seat.seatIndex ?? reserved?.seat.seatIndex ?? p.preferredSeat;
       if (!previous && (!Number.isInteger(index) || index < 0 || index >= MAX_SEATS || used.has(index))) {
         index = Array.from({ length: MAX_SEATS }, (_, i) => i).find(i => !used.has(i));
       }
-      const socketId = previous?.seat.socketId || crypto.randomUUID();
+      if (!Number.isInteger(index)) return ack({ error: 'Sala lotada.' });
+      const socketId = previous?.seat.socketId || reserved?.seat.socketId || crypto.randomUUID();
       if (previous) {
         send(previous.socket, 'session_replaced', { roomId: room.id });
         previous.socket.serializeAttachment({ id: room.id, expires: 0 });
         previous.socket.close(1000, 'Sessão retomada');
       }
-      if (!members.some(m => m.seat.socketId === room.host)) room.host = socketId;
+      if (!members.some(m => m.seat.socketId === room.host) && !reservations.some(r => r.seat.socketId === room.host)) room.host = socketId;
       const seat = { socketId, connected: true, seatIndex: index, joinedAt: previous?.seat.joinedAt || Date.now(),
         name: String(p.userName || 'Convidado').slice(0, 22), avatar: String(p.avatar || '🍿').slice(0, 16) };
-      socket.serializeAttachment({ ...session, userId: p.clientId, seat, expires: Date.now() + LEASE_MS });
+      const resumeToken = token || crypto.randomUUID();
+      socket.serializeAttachment({ ...session, userId: p.clientId, resumeToken, seat, expires: Date.now() + LEASE_MS });
       await this.state.storage.put(roomKey, room);
       const snapshot = this.snapshot(room);
-      ack({ success: true, room: snapshot, mySocketId: socketId, serverNow: Date.now() });
+      ack({ success: true, resumeToken, room: snapshot, mySocketId: socketId, serverNow: Date.now() });
       this.broadcast('room_state', snapshot);
       return;
     }
@@ -106,7 +114,7 @@ export class FilmRoom {
       return this.broadcast('chat_message', msg);
     }
     if (event === 'select_seat') {
-      if (!Number.isInteger(p.seatIndex) || p.seatIndex < 0 || p.seatIndex >= MAX_SEATS || this.members().some(m => m.seat.seatIndex === p.seatIndex)) return;
+      if (!Number.isInteger(p.seatIndex) || p.seatIndex < 0 || p.seatIndex >= MAX_SEATS || (this.members().some(m => m.seat.seatIndex === p.seatIndex) || room.reservations?.some(r => r.until > Date.now() && r.seat.seatIndex === p.seatIndex))) return;
       seat.seatIndex = p.seatIndex;
       socket.serializeAttachment(session);
       return this.broadcast('room_state', this.snapshot(room));
@@ -155,18 +163,26 @@ export class FilmRoom {
     const now = Date.now();
     let changed = false;
     let next = Infinity;
-    for (const socket of this.state.getWebSockets()) {
+    const room = await this.state.storage.get(roomKey);
+    const reservations = (room?.reservations || []).filter(r => r.until > now);
+    const sockets = new Set(this.state.getWebSockets());
+    if (closedSocket) sockets.add(closedSocket);
+    for (const socket of sockets) {
       const session = socket.deserializeAttachment();
       if (socket === closedSocket || session.expires <= now) {
+        if (session.userId && !this.members().some(m => m.socket !== socket && m.userId === session.userId)) {
+          reservations.push({ userId: session.userId, resumeToken: session.resumeToken, seat: session.seat, until: now + LEASE_MS });
+        }
         changed ||= Boolean(session.userId);
         socket.serializeAttachment({ id: session.id, expires: 0 });
-        if (socket.readyState < 2) socket.close(1000, 'Presença encerrada');
+        if (socket.readyState < 3) socket.close(1000, 'Presença encerrada');
       } else {
         next = Math.min(next, session.expires);
       }
     }
-    const room = await this.state.storage.get(roomKey);
     if (room) {
+      room.reservations = reservations;
+      for (const r of reservations) next = Math.min(next, r.until);
       const members = this.members();
       if (!members.length) {
         if (room.emptyUntil && room.emptyUntil <= now) await this.state.storage.delete(roomKey);
@@ -176,7 +192,9 @@ export class FilmRoom {
           await this.state.storage.put(roomKey, room);
         }
       } else if (!members.some(m => m.seat.socketId === room.host) || changed || closedSocket) {
-        if (!members.some(m => m.seat.socketId === room.host)) room.host = members[0].seat.socketId;
+        if (!members.some(m => m.seat.socketId === room.host) && !reservations.some(r => r.seat.socketId === room.host)) {
+          room.host = members[0].seat.socketId;
+        }
         await this.state.storage.put(roomKey, room);
         this.broadcast('room_state', this.snapshot(room));
       }

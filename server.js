@@ -4465,6 +4465,7 @@ function serializeRoom(room) {
     playback: {
       status: room.playback.status,
       isBuffering: Boolean(room.playback.isBuffering),
+      sampledAt: room.playback.updatedAt,
       currentTime: getEffectiveCurrentTime(room.playback),
       playbackRate: room.playback.playbackRate,
       serverTimestamp: Date.now()
@@ -4507,14 +4508,15 @@ io.on('connection', (socket) => {
   let currentRoomId = null;
 
   let presenceTimer;
-  socket.on('presence_ping', () => {
+  function renewPresence() {
     if (!currentRoomId) return;
     if (presenceTimer) presenceTimer.refresh();
     else {
       presenceTimer = setTimeout(() => socket.disconnect(), SEAT_RECONNECT_MS);
       presenceTimer.unref();
     }
-  });
+  }
+  socket.on('presence_ping', renewPresence);
 
   function leaveCurrentRoom(reserveSeat = false) {
     clearTimeout(presenceTimer);
@@ -4578,10 +4580,11 @@ io.on('connection', (socket) => {
         room = createDefaultRoom(cleanRoomId, roomName, password, socket.id);
         rooms.set(cleanRoomId, room);
       } else {
-        if (room.password && room.password !== (password || '')) {
+        previous = identity && [...room.participants.values()].find(item => item.clientId === identity);
+        const resuming = previous?.resumeToken && previous.resumeToken === payload.resumeToken;
+        if (room.password && room.password !== (password || '') && !resuming) {
           return callback && callback({ error: 'Senha incorreta para entrar nesta sala de cinema.' });
         }
-        previous = identity && [...room.participants.values()].find(item => item.clientId === identity);
         if (!previous && room.participants.size >= MAX_SEATS && !room.participants.has(socket.id)) {
           return callback && callback({
             error: `Sessão lotada! Todas as ${MAX_SEATS} poltronas desta sala já estão ocupadas.`
@@ -4621,6 +4624,7 @@ io.on('connection', (socket) => {
       const participant = {
         socketId: socket.id,
         clientId: identity,
+        resumeToken: previous?.resumeToken || crypto.randomUUID(),
         name: String(userName || 'Convidado').trim().slice(0, 22) || 'Convidado',
         avatar: avatar || '🍿',
         seatIndex,
@@ -4630,6 +4634,7 @@ io.on('connection', (socket) => {
       room.seats[seatIndex] = participant;
       room.participants.set(socket.id, participant);
       currentRoomId = cleanRoomId;
+      renewPresence();
       socket.join(cleanRoomId);
 
       if (!room.participants.has(room.hostSocketId)) {
@@ -4642,7 +4647,7 @@ io.on('connection', (socket) => {
       const state = serializeRoom(room);
       io.to(cleanRoomId).emit('room_state', state);
 
-      if (callback) callback({ success: true, room: state, mySocketId: socket.id, serverNow: Date.now() });
+      if (callback) callback({ success: true, room: state, mySocketId: socket.id, serverNow: Date.now(), resumeToken: participant.resumeToken });
     } catch (err) {
       if (callback) callback({ error: err.message });
     }
@@ -4714,10 +4719,13 @@ io.on('connection', (socket) => {
     io.to(room.id).emit('room_state', serializeRoom(room));
   });
 
-  socket.on('playback_command', ({ action, currentTime, playbackRate }) => {
+  socket.on('playback_command', ({ action, currentTime, playbackRate, sampledAt }) => {
     if (!currentRoomId || !rooms.has(currentRoomId)) return;
     const room = rooms.get(currentRoomId);
     if (room.hostSocketId !== socket.id) return;
+    if (!['play', 'pause', 'seek'].includes(action)) return;
+    const now = Date.now();
+    const stamp = Number.isFinite(sampledAt) ? Math.max(now - 2000, Math.min(now, sampledAt)) : now;
     room.playback.isBuffering = false;
 
     const participant = room.participants.get(socket.id);
@@ -4729,14 +4737,14 @@ io.on('connection', (socket) => {
     if (action === 'play') {
       room.playback.status = 'playing';
       room.playback.currentTime = numericTime;
-      room.playback.updatedAt = Date.now();
+      room.playback.updatedAt = stamp;
     } else if (action === 'pause') {
       room.playback.status = 'paused';
       room.playback.currentTime = numericTime;
-      room.playback.updatedAt = Date.now();
+      room.playback.updatedAt = stamp;
     } else if (action === 'seek') {
       room.playback.currentTime = numericTime;
-      room.playback.updatedAt = Date.now();
+      room.playback.updatedAt = stamp;
     }
 
     if (typeof playbackRate === 'number' && playbackRate > 0) {
@@ -4746,7 +4754,8 @@ io.on('connection', (socket) => {
     io.to(room.id).emit('playback_sync', {
       action,
       status: room.playback.status,
-      currentTime: room.playback.currentTime,
+      currentTime: getEffectiveCurrentTime(room.playback),
+      sampledAt: stamp,
       playbackRate: room.playback.playbackRate,
       actorName: participant ? participant.name : 'Anfitrião',
       serverTimestamp: Date.now()
@@ -4813,7 +4822,6 @@ io.on('connection', (socket) => {
       );
     } else if (setting === 'freeControl') {
       return addSystemMessage(room, 'A reprodução do filme é controlada pelo anfitrião.');
-
     }
 
     io.to(room.id).emit('room_state', serializeRoom(room));

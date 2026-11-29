@@ -50,5 +50,11 @@ test('filmes mantêm uma presença por identidade e projetam somente o relógio 
   replacement.attachment.expires = Date.now() - 1;
   await film.reap();
   assert.equal(film.snapshot(storage.get('filmRoom')).participantCount, 3);
+  host.close();
+  await film.reap(host);
+  assert.equal(film.members().length, 2);
+  const returnedHost = await join(ids[0]);
+  assert.equal(returnedHost.attachment.seat.seatIndex, 0);
+  assert.equal(storage.get('filmRoom').host, returnedHost.attachment.seat.socketId);
   assert.equal(JSON.stringify(film.snapshot(storage.get('filmRoom'))).includes(ids[0]), false);
 });

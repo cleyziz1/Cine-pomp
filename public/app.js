@@ -40,6 +40,10 @@
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   }
 
+  function roomResumeToken(roomId) {
+    try { return sessionStorage.getItem('cp_resume_' + roomId) || ''; } catch { return ''; }
+  }
+
   function getOrCreateClientId() {
     try {
       let cid = localStorage.getItem(CP_CLIENT_ID_KEY);
@@ -1243,6 +1247,7 @@
           'join_room',
           {
             roomId: creds.roomId,
+            resumeToken: roomResumeToken(creds.roomId),
             roomName: creds.roomId,
             password: creds.password || '',
             userName: creds.userName,
@@ -1306,6 +1311,9 @@
 
   function handleJoinRoomAck(response, creds, joinSentAtMs, navigateToCinema = true) {
     if (!response || !response.success || !response.room) return false;
+    if (response.resumeToken) {
+      try { sessionStorage.setItem('cp_resume_' + response.room.id, response.resumeToken); } catch {}
+    }
     if (response.mySocketId) mySocketId = response.mySocketId;
     if (response.myPublicId) myPublicId = response.myPublicId;
     if (response.resumed !== undefined || response.myPublicId !== undefined) {
@@ -1365,6 +1373,7 @@
 
     const joinPayload = {
       roomId: cleanCreds.roomId,
+      resumeToken: roomResumeToken(cleanCreds.roomId),
       roomName: cleanCreds.roomId,
       password: cleanCreds.password,
       userName: cleanCreds.userName,
@@ -1696,6 +1705,7 @@
 
   function sendRoomAction(event, payload) {
     if (isSessionReplaced) return;
+    if (event === 'playback_command') payload = { ...payload, sampledAt: nowServer() };
     if (!useServerlessP2P && socket && socket.connected) {
       socket.emit(event, payload);
       return;
@@ -1885,6 +1895,7 @@
       if (!acceptIncomingPlaybackVersion(data)) return;
       roomState.playback = {
         status: data.status,
+        sampledAt: data.sampledAt ?? data.serverTimestamp,
         currentTime: Number(data.currentTime) || 0,
         playbackRate: Number(data.playbackRate) > 0 ? Number(data.playbackRate) : 1,
         serverTimestamp: typeof data.serverTimestamp === 'number' ? data.serverTimestamp : nowServer(),
@@ -1903,6 +1914,7 @@
       }
       roomState.playback = {
         status: data.status,
+        sampledAt: data.sampledAt ?? data.serverTimestamp,
         currentTime: Number(data.currentTime) || 0,
         playbackRate: Number(data.playbackRate) > 0 ? Number(data.playbackRate) : 1,
         serverTimestamp: hbStamp,
@@ -8280,7 +8292,7 @@
     const prefix = absVal < 0.05 ? '' : driftSec > 0 ? '+' : '-';
     syncDelaySecondsBadge.textContent = `${prefix}${absVal.toFixed(1).replace('.', ',')} s`;
     syncDelaySecondsBadge.classList.toggle('warn', absVal >= ROOM_DRIFT_TOLERANCE_SEC);
-    if (syncModeIndicator) syncModeIndicator.textContent = absVal < ROOM_DRIFT_TOLERANCE_SEC && !nativeVideo.seeking && !isGuestBuffering ? '✅ Sincronizado' : '⏳ Sincronizando…';
+    if (syncModeIndicator) syncModeIndicator.textContent = absVal < ROOM_DRIFT_TOLERANCE_SEC && roomState?.playback && nowServer() - (roomState.playback.sampledAt ?? roomState.playback.serverTimestamp) < 6000 && !nativeVideo.seeking && !isGuestBuffering ? '✅ Sincronizado' : '⏳ Sincronizando…';
   }
 
   async function applyAuthoritativePlaybackToGuest(playback, forceSeek = false) {
@@ -9324,7 +9336,8 @@
     syncTimerDisplay.textContent = `⏱️ Tempo do Filme: ${formatSeconds(current)}`;
     if (roomState) {
       const pb = roomState.playback;
-      const fresh = pb && nowServer() - pb.serverTimestamp < 6000 && nativeVideo.readyState >= 2 && !isSessionReplaced;
+      const connected = socket?.connected || roomWs?.readyState === WebSocket.OPEN;
+      const fresh = connected && pb && nowServer() - (pb.sampledAt ?? pb.serverTimestamp) < 6000 && nativeVideo.readyState >= 2 && !isSessionReplaced;
       updateSyncDelayBadgeUi(fresh ? nativeVideo.currentTime - computeExpectedMediaTime(pb) : NaN);
     }
   }, 500);
@@ -9333,7 +9346,7 @@
     if (!roomState || !roomState.playback || amIHost(roomState)) return;
     if (isSessionReplaced || isLoadSequenceActive || isGuestBuffering || isCorrectionSeeking || nativeVideo.seeking) return;
     if (nativeVideo.readyState < 1) return;
-    if (nowServer() - roomState.playback.serverTimestamp > 6000) return;
+    if (nowServer() - (roomState.playback.sampledAt ?? roomState.playback.serverTimestamp) > 6000) return;
     applyAuthoritativePlaybackToGuest(roomState.playback);
   }, 250);
 
@@ -9384,6 +9397,7 @@
           'join_room',
           {
             roomId: activeRoomCredentials.roomId,
+            resumeToken: roomResumeToken(activeRoomCredentials.roomId),
             roomName: activeRoomCredentials.roomId,
             password: activeRoomCredentials.password || '',
             userName: activeRoomCredentials.userName,
