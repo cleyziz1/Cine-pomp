@@ -101,7 +101,7 @@ export class FilmRoom {
     const host = room.host === seat.socketId;
     session.expires = Date.now() + LEASE_MS;
     socket.serializeAttachment(session);
-    if (event === 'presence_ping') return;
+    if (event === 'presence_ping' || event === 'presence_heartbeat') return;
     if (event === 'clock_ping') return ack({ serverNow: Date.now() });
     if (event === 'request_sync') return ack({ media: room.media, playback: target(room.clock), serverNow: Date.now() });
     if (event === 'send_reaction') return this.broadcast('seat_reaction', { ...seat, userName: seat.name, emoji: String(p.emoji || '🍿').slice(0, 16) });

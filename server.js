@@ -4517,6 +4517,7 @@ io.on('connection', (socket) => {
     }
   }
   socket.on('presence_ping', renewPresence);
+  socket.on('presence_heartbeat', renewPresence);
 
   function leaveCurrentRoom(reserveSeat = false) {
     clearTimeout(presenceTimer);
