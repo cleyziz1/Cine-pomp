@@ -290,10 +290,12 @@ async function scenarios() {
   offline.transportDropped = false;
   offline.offline = true;
   const oldSocket = await offline.page.evaluateHandle(() => window.syncLabSocket);
-  await oldSocket.evaluate(socket => {
-    if (!socket || socket.readyState !== WebSocket.OPEN) throw new Error('Socket da sala não está aberto');
+  const closeRequested = await oldSocket.evaluate(socket => {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
     socket.close();
-  });
+    return true;
+  }).catch(() => false);
+  if (!closeRequested) fail('Socket da sala indisponível antes da queda de rede');
   await network(offline, true);
   record(offline.name + ' sem rede por 10 s');
   await sleep(10000);
