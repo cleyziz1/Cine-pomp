@@ -6215,11 +6215,8 @@
     destroyDetailModalTrailer();
     const primaryKey = resolveMovieTrailerKey(movie);
     if (!primaryKey) return;
-    const reduceMotion =
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const saveData = Boolean(navigator.connection && navigator.connection.saveData);
-    if (reduceMotion || saveData || !detailTrailerMount) return;
+    if (saveData || !detailTrailerMount) return;
 
     const queueKeys = [
       primaryKey,
@@ -6350,15 +6347,38 @@
     const bg = /^https:\/\/image\.tmdb\.org\/t\/p\/original\//.test(rawBg)
       ? rawBg.replace('/t/p/original/', '/t/p/w1280/')
       : rawBg;
-    if (detailKenBurnsLayer) {
-      detailKenBurnsLayer.style.backgroundImage = `url('${bg}')`;
-      detailKenBurnsLayer.style.animation = 'none';
-      void detailKenBurnsLayer.offsetWidth;
-      detailKenBurnsLayer.style.animation = '';
-      detailBackdrop.style.backgroundImage = 'none';
-    } else {
-      detailBackdrop.style.backgroundImage = `url('${bg}')`;
-    }
+    const applyDetailBackdrop = (url) => {
+      if (detailKenBurnsLayer) {
+        detailKenBurnsLayer.style.backgroundImage = `url('${url}')`;
+        detailKenBurnsLayer.style.animation = 'none';
+        void detailKenBurnsLayer.offsetWidth;
+        detailKenBurnsLayer.style.animation = '';
+        detailBackdrop.style.backgroundImage = 'none';
+      } else {
+        detailBackdrop.style.backgroundImage = `url('${url}')`;
+      }
+    };
+    const tryDetailBackdrop = (url) => {
+      const chain =
+        typeof window.buildBackdropChain === 'function'
+          ? window.buildBackdropChain(movie)
+          : [url, '/assets/poster-placeholder.svg'];
+      const queue = chain.filter((u) => u && u !== url && u !== '/assets/poster-placeholder.svg');
+      queue.push('/assets/poster-placeholder.svg');
+      const step = (candidate) => {
+        if (selectedDetailMovie !== movie) return;
+        applyDetailBackdrop(candidate);
+        if (candidate === '/assets/poster-placeholder.svg') return; // local, always loads
+        const probe = new Image();
+        probe.onerror = () => {
+          const next = queue.shift();
+          if (next) step(next);
+        };
+        probe.src = candidate;
+      };
+      step(url);
+    };
+    tryDetailBackdrop(bg);
     const detailGenre = getPrimaryGenre(movie);
     if (detailCategoryBadge) {
       detailCategoryBadge.textContent = detailGenre;
