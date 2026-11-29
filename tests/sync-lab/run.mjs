@@ -76,13 +76,20 @@ async function loadPage(bot, page) {
   watchTransport(bot, page);
   await page.goto(target.href, { waitUntil: 'domcontentloaded' });
   const userName = page.locator('#userNameInput');
+  await page.waitForFunction(() => document.querySelector('#seatRowsContainer .mine') ||
+    document.getElementById('userNameInput')?.getClientRects().length > 0, {}, { timeout: 60_000 });
   if (await userName.isVisible()) {
     await userName.fill(bot.name);
     await page.locator('#roomIdInput').fill(room);
     transition();
     await page.locator('#joinForm button[type=submit]').click();
   }
-  await page.locator('#seatRowsContainer .mine').waitFor({ state: 'attached', timeout: 30_000 });
+  try {
+    await page.locator('#seatRowsContainer .mine').waitFor({ state: 'attached', timeout: 30_000 });
+  } catch (error) {
+    const message = await page.locator('#lobbyError').textContent().catch(() => '');
+    throw new Error(bot.name + ' não entrou na sala' + (message?.trim() ? ' · ' + message.trim() : ''), { cause: error });
+  }
   assert.equal((await page.locator('#roomNameDisplay').textContent()).trim(), room);
 }
 
