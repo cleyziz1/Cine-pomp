@@ -1,0 +1,11 @@
+{
+  "name": "cine-pompeia-sync-lab",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:sync": "node run.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.1"
+  }
+}
