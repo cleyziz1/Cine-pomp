@@ -202,6 +202,24 @@ async function snapshot(second) {
   return sample;
 }
 
+async function startHost(bot) {
+  const deadline = Date.now() + 45_000;
+  while (Date.now() < deadline) {
+    const before = await read(bot);
+    if (before?.ready >= 2 && before.width > 0) {
+      await native(bot.page).evaluate(video => {
+        if (video.paused) video.play().catch(() => {});
+      });
+      await sleep(900);
+      const after = await read(bot);
+      if (isPlaying(after) && after.time > before.time && after.frames > 0) return;
+    } else {
+      await sleep(400);
+    }
+  }
+  throw new Error('O anfitrião não conseguiu iniciar a reprodução do catálogo');
+}
+
 async function waitCount(n) {
   await bots.get(1).page.waitForFunction(value =>
     parseInt(document.getElementById('onlineFriendsCount')?.textContent, 10) === value, n, { timeout: 5000 });
@@ -319,7 +337,7 @@ try {
 
   }
   report.title = (await host.page.locator('#roomNowPlayingBanner').textContent()).trim();
-  await native(host.page).evaluate(video => { video.play().catch(() => {}); });
+  await startHost(host);
   const starters = args.continuous ? [host] : [...bots.values()];
   await Promise.all(starters.map(bot => bot.page.waitForFunction(() => {
     const video = document.getElementById('nativeVideo');
