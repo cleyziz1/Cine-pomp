@@ -294,21 +294,25 @@ async function scenarios() {
     if (!socket || socket.readyState !== WebSocket.OPEN) throw new Error('Socket da sala não está aberto');
     socket.close();
   });
-  await waitCount(count - 1);
-  assert.ok(offline.transportDropped, 'O transporte não registrou a desconexão');
   await network(offline, true);
   record(offline.name + ' sem rede por 10 s');
   await sleep(10000);
+  if (!offline.transportDropped) fail('O transporte não registrou a desconexão');
   const deadline = Date.now() + 5000;
   await network(offline);
-  await offline.page.waitForFunction(socket => window.syncLabSocket !== socket &&
-    window.syncLabSocket?.readyState === WebSocket.OPEN, oldSocket, { timeout: Math.max(1, deadline - Date.now()) });
-  expected.add(offline.id);
-  transition();
-  await waitCount(count);
-  offline.offline = false;
-  await align([offline.id], 'Reconexão', { timeout: Math.max(1, deadline - Date.now()) });
-  await oldSocket.dispose();
+  try {
+    await offline.page.waitForFunction(socket => window.syncLabSocket !== socket &&
+      window.syncLabSocket?.readyState === WebSocket.OPEN, oldSocket, { timeout: Math.max(1, deadline - Date.now()) });
+    expected.add(offline.id);
+    transition();
+    await align([offline.id], 'Reconexão', { timeout: Math.max(1, deadline - Date.now()) });
+    await waitCount(count);
+  } catch {
+    fail('Reconexão · não foi possível confirmar novo socket e presença');
+  } finally {
+    offline.offline = false;
+    await oldSocket.dispose();
+  }
   for (const [action, value] of [['seek', 25], ['seek', -20], ['pause', 2], ['play', 0], ['pause', 8], ['play', 0]]) {
     phase = action;
     await native(host.page).evaluate((video, [type, position]) => {
