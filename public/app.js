@@ -9941,12 +9941,22 @@
   });
 
   async function triggerManualHostSync() {
-    if (!roomState || amIHost(roomState)) return;
+    if (!roomState) return;
+    if (amIHost(roomState)) {
+      updateSyncStatusUi(measureRealDriftSec());
+      return;
+    }
+    const requestedRoomId = roomState.id;
     if (resyncMeBtn) resyncMeBtn.textContent = '⏳ Sincronizando…';
     if (syncModeIndicator) syncModeIndicator.textContent = '⏳ Sincronizando…';
     setNativeError('');
 
     const applyRequestedSync = async (mediaObj, pbObj) => {
+      if (roomState?.id !== requestedRoomId || !hasFreshFilmClock(pbObj)) {
+        if (resyncMeBtn) resyncMeBtn.textContent = '🔄 Sincronizar com o Anfitrião';
+        updateSyncStatusUi(measureRealDriftSec());
+        return;
+      }
       if (mediaObj) {
         roomState.media = mediaObj;
         updateRoomMovieMetadataUi(mediaObj);
@@ -9978,12 +9988,11 @@
         isCorrectionSeeking = true;
         try {
           const exp1 = computeExpectedMediaTime(activePb);
-          const seekLeadSec = activePb.status === 'playing' ? 0.15 * baseRate : 0;
-          await seekAndWaitReady(exp1 + seekLeadSec, token, { forceSeek: true });
-          if (activePb.status === 'playing') {
+          await seekAndWaitReady(exp1, token, { forceSeek: true });
+          if (roomState.playback?.status === 'playing' && !roomState.playback.isBuffering && hasFreshFilmClock(roomState.playback)) {
             const expAfterSeek = computeExpectedMediaTime(roomState.playback || activePb);
             if (Math.abs((nativeVideo.currentTime || 0) - expAfterSeek) >= SYNC_DRIFT_DEADBAND_SEC) {
-              await seekAndWaitReady(expAfterSeek + 0.1 * baseRate, token, { forceSeek: true });
+              await seekAndWaitReady(expAfterSeek, token, { forceSeek: true });
             }
             attemptSynchronizedVideoPlay();
           } else {
@@ -10000,7 +10009,7 @@
       const finalDiff = measureRealDriftSec(roomState.playback || activePb);
       updateSyncStatusUi(finalDiff);
       if (resyncMeBtn) {
-        resyncMeBtn.textContent = Math.abs(finalDiff) < SYNC_DRIFT_DEADBAND_SEC ? '✅ Sincronizado' : '🔄 Sincronizar com o Anfitrião';
+        resyncMeBtn.textContent = Math.abs(finalDiff) < SYNC_DRIFT_DEADBAND_SEC && !nativeVideo.seeking && !isGuestBuffering ? '✅ Sincronizado' : '🔄 Sincronizar com o Anfitrião';
       }
       setTimeout(() => {
         if (resyncMeBtn && resyncMeBtn.textContent === '✅ Sincronizado') {
