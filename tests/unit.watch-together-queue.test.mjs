@@ -67,10 +67,14 @@ test('serializes seek conflicts by playback version and queue edits by queue ver
   const [first, second] = current.queue;
   const reordered = await command(a, 'queue_reorder', { queueVersion: current.queueVersion, queueItemId: second.id, toIndex: 0 });
   assert.deepEqual(reordered.state.queue.map(item => item.id), [second.id, first.id]);
-  assert.equal((await command(b, 'queue_remove', { queueVersion: current.queueVersion, queueItemId: first.id })).status, 409);
-  const removed = await command(b, 'queue_remove', { queueVersion: reordered.state.queueVersion, queueItemId: first.id });
+  const remove = { eventId: 'remove-retry', queueItemId: first.id };
+  assert.equal((await command(b, 'queue_remove', { ...remove, queueVersion: current.queueVersion })).status, 409);
+  const removed = await command(b, 'queue_remove', { ...remove, queueVersion: reordered.state.queueVersion });
   assert.deepEqual(removed.state.queue.map(item => item.id), [second.id]);
   assert.equal(removed.state.playback.serverTimestampMs, backward.state.playback.serverTimestampMs);
+  const duplicate = await command(b, 'queue_remove', { ...remove, queueVersion: reordered.state.queueVersion });
+  assert.equal(duplicate.duplicate, true);
+  assert.equal(duplicate.state.queueVersion, removed.state.queueVersion);
 });
 
 test('host-only playback, authenticated queue append and ordered official playlist import', async () => {

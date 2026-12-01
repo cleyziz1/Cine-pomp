@@ -747,7 +747,7 @@ export class WatchTogetherManager {
       return { ok: false, status: 403, code: 'HOST_ONLY', error: 'Apenas o anfitrião pode navegar pela fila.' };
     }
     const eventId = payload.eventId ? String(payload.eventId).slice(0, 80) : '';
-    if (eventId && (room.seenEventIds.has(eventId) || (action !== 'queue_add' && !this.recordEventId(room, eventId)))) {
+    if (eventId && (room.seenEventIds.has(eventId) || (!action.startsWith('queue_') && !this.recordEventId(room, eventId)))) {
       return {
         ok: true,
         status: 200,
@@ -883,6 +883,7 @@ export class WatchTogetherManager {
       const next = [...queue];
       const [item] = next.splice(from, 1);
       if (action === 'queue_reorder') next.splice(payload.toIndex, 0, item);
+      if (eventId) this.recordEventId(room, eventId);
       room.queue = next;
       room.queueVersion = (room.queueVersion || 0) + 1;
       room.version += 1;
