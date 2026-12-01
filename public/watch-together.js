@@ -398,8 +398,8 @@
       const hasValid11CharVideoId = /^[A-Za-z0-9_-]{11}$/.test(videoId);
       const startSeconds = Math.max(0, Math.floor(Number(options.startSeconds) || 0));
 
-      // Se já temos um player pronto, só reutilizamos se o modo (VIDEO vs PLAYLIST), modo beta e a playlistId forem idênticos.
-      // Ao trocar PLAYLIST <-> VIDEO, modo beta ou entre playlists diferentes, recriamos a instância para limpar a fila interna do YouTube.
+      // Se já temos um player pronto, só reutilizamos se o modo (VIDEO vs PLAYLIST), modo de controles e a playlistId forem idênticos.
+      // Ao trocar PLAYLIST <-> VIDEO, modo de controles ou entre playlists diferentes, recriamos a instância para limpar a fila interna do YouTube.
       if (this.player && this.ready) {
         if (
           this.customPlayerMode === nextCustomMode &&
@@ -459,7 +459,7 @@
         rel: 0,
         modestbranding: 1,
         controls: nextCustomMode ? 0 : 1,
-        fs: nextCustomMode ? 0 : 1,
+        fs: 1,
         start: startSeconds
       };
       if (nextCustomMode) {
@@ -1255,24 +1255,12 @@
     const playlistQueueList = document.getElementById('wtPlaylistQueueList');
     const playlistQueueHint = document.getElementById('wtPlaylistQueueHint');
 
-    // Controles do Player Cine Pompeia (beta — camada própria sobre IFrame API oficial do YouTube)
+    // Preferência local do player e volume.
     const customPlayerSwitchWrap = document.getElementById('wtCustomPlayerSwitchWrap');
     const customPlayerToggle = document.getElementById('wtCustomPlayerToggle');
-    const customPlayerLayer = document.getElementById('wtCustomPlayerLayer');
-    const customClickStage = document.getElementById('wtCustomClickStage');
-    const customCenterFeedback = document.getElementById('wtCustomCenterFeedback');
-    const customHud = document.getElementById('wtCustomHud');
-    const customSeekBar = document.getElementById('wtCustomSeekBar');
-    const customTimeLabel = document.getElementById('wtCustomTimeLabel');
-    const customPrevBtn = document.getElementById('wtCustomPrevBtn');
-    const customRewindBtn = document.getElementById('wtCustomRewindBtn');
-    const customPlayPauseBtn = document.getElementById('wtCustomPlayPauseBtn');
-    const customForwardBtn = document.getElementById('wtCustomForwardBtn');
-    const customNextBtn = document.getElementById('wtCustomNextBtn');
+    const playerVolume = document.getElementById('wtPlayerVolume');
     const customMuteBtn = document.getElementById('wtCustomMuteBtn');
     const customVolumeSlider = document.getElementById('wtCustomVolumeSlider');
-    const customFullscreenBtn = document.getElementById('wtCustomFullscreenBtn');
-
     function resolveInitialClassicPlayerMode() {
       try {
         const qp = new URLSearchParams(window.location.search).get('player');
@@ -1286,13 +1274,6 @@
     }
 
     let classicPlayerMode = resolveInitialClassicPlayerMode();
-    let customPlayerBetaEnabled = !classicPlayerMode;
-    let customHudHideTimer = null;
-    let customClickTimer = null;
-    let customFeedbackTimer = null;
-    let isPointerOverCustomHud = false;
-    let localPrevHistory = [];
-    let isNavigatingLocalPrev = false;
     let navCommandInFlight = false;
 
     if (customPlayerToggle) {
@@ -1542,7 +1523,6 @@
         playerState: adapter ? adapter.getPlaybackState() : 'none',
         serverClockOffsetMs: Math.round(serverClockOffsetMs),
         estimatedSyncDelayMs: lastEstimatedSyncDelayMs,
-        customPlayerBeta: Boolean(customPlayerBetaEnabled),
         customPlayerActive: Boolean(isCustomPlayerActiveForCurrentMedia()),
         hasPrev: Boolean(playlistPrevBtn && !playlistPrevBtn.disabled),
         hasNext: Boolean(playlistNextBtn && !playlistNextBtn.disabled),
@@ -1557,7 +1537,7 @@
 
     function isCustomPlayerActiveForCurrentMedia(state = roomState) {
       return Boolean(
-        customPlayerBetaEnabled &&
+        !classicPlayerMode &&
         state &&
         !state.closed &&
         state.media &&
@@ -1585,56 +1565,10 @@
       if (!iAmHost()) {
         return { hasPrev: false, hasNext: false };
       }
-      const livePosSec =
-        adapter && adapter.ready
-          ? adapter.getCurrentTime()
-          : computeServerExpectedSec(state.playback);
-      const hasBackendPrev = Boolean(
-        state.canGoPrev ||
-        state.hasPrev ||
-        (media && media.provider === 'youtube' && livePosSec > 5) ||
-        (Array.isArray(state.queueHistory) && state.queueHistory.length > 0) ||
-        (Array.isArray(state.history) && state.history.length > 0)
-      );
-      const hasBackendNext = Boolean(state.canGoNext || state.hasNext || queueLen > 0);
       return {
-        hasPrev: hasBackendPrev || localPrevHistory.length > 0,
-        hasNext: hasBackendNext
+        hasPrev: media?.provider === 'youtube' && (state.hasPrev || computeServerExpectedSec(state.playback) > 5),
+        hasNext: Boolean(state.hasNext)
       };
-    }
-
-    function flashCustomCenterFeedback(icon) {
-      if (!customCenterFeedback) return;
-      customCenterFeedback.textContent = icon;
-      customCenterFeedback.classList.remove('pulse');
-      void customCenterFeedback.offsetWidth;
-      customCenterFeedback.classList.add('pulse');
-      if (customFeedbackTimer) clearTimeout(customFeedbackTimer);
-      customFeedbackTimer = setTimeout(() => {
-        customCenterFeedback.classList.remove('pulse');
-      }, 420);
-    }
-
-    function scheduleCustomHudAutoHide() {
-      if (customHudHideTimer) clearTimeout(customHudHideTimer);
-      if (!customPlayerLayer || customPlayerLayer.classList.contains('hidden')) return;
-      const isPlaying = Boolean(roomState && roomState.playback && roomState.playback.status === 'playing');
-      if (!isPlaying || isPointerOverCustomHud || isSeekingSlider) {
-        customPlayerLayer.classList.remove('hud-hidden');
-        return;
-      }
-      customHudHideTimer = setTimeout(() => {
-        if (!customPlayerLayer || isPointerOverCustomHud || isSeekingSlider) return;
-        if (roomState && roomState.playback && roomState.playback.status === 'playing') {
-          customPlayerLayer.classList.add('hud-hidden');
-        }
-      }, 2800);
-    }
-
-    function showCustomHud() {
-      if (!customPlayerLayer) return;
-      customPlayerLayer.classList.remove('hud-hidden');
-      scheduleCustomHudAutoHide();
     }
 
     function syncCustomVolumeUi() {
@@ -1668,10 +1602,7 @@
       if (playerShell) {
         playerShell.classList.toggle('wt-custom-player-active', active);
       }
-      if (customPlayerLayer) {
-        customPlayerLayer.classList.toggle('hidden', !active);
-        if (active) showCustomHud();
-      }
+      playerVolume?.classList.toggle('hidden', !active);
       syncCustomVolumeUi();
     }
 
@@ -2076,7 +2007,9 @@
         videoAuthorEl.textContent = `${author} • Anfitrião: ${state.hostName || 'Anfitrião'}`;
       }
       if (providerTagEl) {
-        providerTagEl.textContent = `${(state.media && state.media.providerLabel) || 'YouTube'} Oficial`;
+        providerTagEl.textContent = isCustomPlayerActiveForCurrentMedia(state)
+          ? 'Player Cine Pompeia'
+          : `${(state.media && state.media.providerLabel) || 'YouTube'} Oficial`;
       }
       if (ambientBackdrop && state.media && state.media.thumbnailUrl) {
         ambientBackdrop.style.backgroundImage = `url('${state.media.thumbnailUrl}')`;
@@ -2119,17 +2052,6 @@
         playlistNextBtn.classList.remove('hidden');
         playlistNextBtn.disabled = !navAvail.hasNext;
       }
-      if (customPlayPauseBtn) {
-        customPlayPauseBtn.textContent = isPlaying ? '⏸' : '▶';
-        customPlayPauseBtn.setAttribute('aria-label', isPlaying ? 'Pausar' : 'Reproduzir');
-        customPlayPauseBtn.disabled = !canCtrl || !syncSupported;
-      }
-      if (customRewindBtn) customRewindBtn.disabled = !canCtrl || !syncSupported;
-      if (customForwardBtn) customForwardBtn.disabled = !canCtrl || !syncSupported;
-      if (customSeekBar) customSeekBar.disabled = !canCtrl || !syncSupported;
-      if (customPrevBtn) customPrevBtn.disabled = !navAvail.hasPrev;
-      if (customNextBtn) customNextBtn.disabled = !navAvail.hasNext;
-
       updateCustomPlayerUiState(state);
 
       if (changeVideoToggleBtn) changeVideoToggleBtn.classList.toggle('hidden', Boolean(state.closed));
@@ -2414,13 +2336,6 @@
         const hasQueueFallback = Array.isArray(state.queue) && state.queue.length > 0;
         playlistNextBtn.disabled = !canCtrl || !syncSupported || (!hasQueueFallback && total > 0 && curIdx >= total - 1);
       }
-      if (customPrevBtn && playlistPrevBtn) {
-        customPrevBtn.disabled = playlistPrevBtn.disabled;
-      }
-      if (customNextBtn && playlistNextBtn) {
-        customNextBtn.disabled = playlistNextBtn.disabled;
-      }
-
       if (playlistQueueHint) {
         playlistQueueHint.textContent =
           total > 0
@@ -2562,29 +2477,6 @@
             roomState.playback.serverTimestampMs !== state.playback.serverTimestampMs));
 
       if (playbackChanged) nativeSeekPendingUntil = 0;
-      const previousRoomMedia = roomState && roomState.media ? { ...roomState.media } : null;
-      const switchedVideoTrack = Boolean(
-        previousRoomMedia &&
-        state.media &&
-        previousRoomMedia.videoId &&
-        state.media.videoId &&
-        previousRoomMedia.videoId !== state.media.videoId &&
-        prevMediaKind !== 'PLAYLIST' &&
-        nextMediaKind !== 'PLAYLIST'
-      );
-      if (switchedVideoTrack) {
-        if (isNavigatingLocalPrev) {
-          isNavigatingLocalPrev = false;
-        } else if (
-          localPrevHistory.length > 0 &&
-          localPrevHistory[localPrevHistory.length - 1].videoId === state.media.videoId
-        ) {
-          localPrevHistory.pop();
-        } else {
-          localPrevHistory.push(previousRoomMedia);
-          if (localPrevHistory.length > 50) localPrevHistory.shift();
-        }
-      }
       lastAppliedVersion = Math.max(lastAppliedVersion, state.version || 0);
       roomState = state;
 
@@ -3076,11 +2968,6 @@
         }
         schedulePauseEnforcement(2200);
         if (playPauseBtn) playPauseBtn.textContent = '▶ Reproduzir';
-        if (customPlayPauseBtn) {
-          customPlayPauseBtn.textContent = '▶';
-          customPlayPauseBtn.setAttribute('aria-label', 'Reproduzir');
-        }
-        showCustomHud();
       } else if (action === 'play') {
         sessionState = 'PLAYING';
         pendingLocalPauseUntil = 0;
@@ -3231,18 +3118,14 @@
         if (!isSeekingSlider && dur > 0) {
           const pct = String(Math.min(100, Math.max(0, (cur / dur) * 100)));
           seekBar.value = pct;
-          if (customSeekBar) customSeekBar.value = pct;
         }
         const formatted = `${formatSec(cur)} / ${formatSec(dur)}`;
         timeLabel.textContent = formatted;
-        if (customTimeLabel) customTimeLabel.textContent = formatted;
         const mediaCaps = (roomState.media && roomState.media.capabilities) || (adapter && adapter.capabilities) || null;
         const syncSupported = !mediaCaps || mediaCaps.sync !== false;
         const liveNav = getNavigationAvailability(roomState, iCanControl() && !roomState.closed, syncSupported);
         if (playlistPrevBtn) playlistPrevBtn.disabled = !liveNav.hasPrev;
-        if (customPrevBtn) customPrevBtn.disabled = !liveNav.hasPrev;
         if (playlistNextBtn) playlistNextBtn.disabled = !liveNav.hasNext;
-        if (customNextBtn) customNextBtn.disabled = !liveNav.hasNext;
         syncCustomVolumeUi();
         updateDebugSnapshot();
       }, 500);
@@ -3460,8 +3343,6 @@
       roomClosedPermanently = false;
       enforcePausedUntil = 0;
       pendingLocalPauseUntil = 0;
-      localPrevHistory = [];
-      isNavigatingLocalPrev = false;
 
       const saved = loadWtSession(roomId);
       if (!myParticipantId && saved) {
@@ -3525,16 +3406,6 @@
       lastRenderedMsgCount = 0;
       initializedSystemMessages = false;
       seenSystemMsgIds.clear();
-      localPrevHistory = [];
-      isNavigatingLocalPrev = false;
-      if (customHudHideTimer) {
-        clearTimeout(customHudHideTimer);
-        customHudHideTimer = null;
-      }
-      if (customClickTimer) {
-        clearTimeout(customClickTimer);
-        customClickTimer = null;
-      }
       clearPlayerRecoveryTimeout();
       showPlayerLoading(false);
       clearWtSession(leavingId);
@@ -3657,15 +3528,11 @@
       });
     }
 
-    function togglePlayPause({ showCenterPulse = false } = {}) {
+    function togglePlayPause() {
       if (!iCanControl() || !roomState || roomState.closed) return;
       const cur = adapter ? adapter.getCurrentTime() : computeServerExpectedSec(roomState.playback);
       const dur = adapter ? adapter.getDuration() : 0;
       const nextAction = roomState.playback.status === 'playing' ? 'pause' : 'play';
-      if (showCenterPulse) {
-        flashCustomCenterFeedback(nextAction === 'play' ? '▶' : '⏸');
-      }
-      showCustomHud();
       sendRoomCommand(nextAction, { currentTime: cur, durationSec: dur });
     }
 
@@ -3675,13 +3542,11 @@
       const dur = adapter ? adapter.getDuration() : 0;
       const rawNext = Math.max(0, cur + deltaSec);
       const target = dur > 0 ? Math.min(dur, rawNext) : rawNext;
-      showCustomHud();
       sendRoomCommand('seek', { currentTime: target, durationSec: dur });
     }
 
     async function handlePreviousTrack() {
       if (navCommandInFlight || !roomState || roomState.closed || !roomState.media) return;
-      showCustomHud();
       if (isPlaylistMedia(roomState)) {
         if (!iCanControl()) return;
         const curIdx = Math.max(0, Math.floor(Number(roomState.media.playlistIndex) || 0));
@@ -3700,32 +3565,10 @@
       const originItemId = roomState.currentQueueItemId;
       const originVersion = roomState.version;
       try {
-        const res = await sendRoomCommand('prev', {
+        await sendRoomCommand('prev', {
           currentQueueItemId: originItemId,
           baseVersion: originVersion
         });
-        if (res && res.ok) return;
-        const isUnknownAction = Boolean(
-          res && (res.code === 'UNKNOWN_ACTION' || /Comando desconhecido/i.test(res.error || ''))
-        );
-        if (isUnknownAction && localPrevHistory.length > 0) {
-          const prevMedia = localPrevHistory.pop();
-          if (prevMedia) {
-            const prevUrl =
-              prevMedia.canonicalUrl ||
-              (prevMedia.videoId ? `https://www.youtube.com/watch?v=${encodeURIComponent(prevMedia.videoId)}` : '');
-            if (prevUrl) {
-              const wasPlaying = Boolean(roomState.playback && roomState.playback.status === 'playing');
-              isNavigatingLocalPrev = true;
-              const changeRes = await sendRoomCommand('change_video', { url: prevUrl });
-              if (changeRes && changeRes.ok && wasPlaying) {
-                await sendRoomCommand('play', { currentTime: 0, durationSec: Number(prevMedia.durationSec) || 0 });
-              } else if (!changeRes || !changeRes.ok) {
-                isNavigatingLocalPrev = false;
-              }
-            }
-          }
-        }
       } finally {
         navCommandInFlight = false;
       }
@@ -3733,7 +3576,6 @@
 
     async function handleNextTrack() {
       if (navCommandInFlight || !roomState || roomState.closed || !roomState.media) return;
-      showCustomHud();
       if (isPlaylistMedia(roomState)) {
         if (!iCanControl()) return;
         const curIdx = Math.max(0, Math.floor(Number(roomState.media.playlistIndex) || 0));
@@ -3792,14 +3634,14 @@
     }
 
     if (playlistPrevBtn) {
-      playlistPrevBtn.addEventListener('click', () => {
-        handlePreviousTrack();
+      playlistPrevBtn.addEventListener('click', (event) => {
+        if (event.detail <= 1) handlePreviousTrack();
       });
     }
 
     if (playlistNextBtn) {
-      playlistNextBtn.addEventListener('click', () => {
-        handleNextTrack();
+      playlistNextBtn.addEventListener('click', (event) => {
+        if (event.detail <= 1) handleNextTrack();
       });
     }
 
@@ -3857,11 +3699,6 @@
         } else {
           fullscreenBtn.textContent = isFs ? '🗗 Sair da tela cheia' : '⛶ Tela cheia';
         }
-        if (customFullscreenBtn) {
-          customFullscreenBtn.textContent = isFs ? '🗗' : '⛶';
-          customFullscreenBtn.setAttribute('aria-label', isFs ? 'Sair da tela cheia' : 'Tela cheia');
-        }
-        showCustomHud();
       };
       document.addEventListener('fullscreenchange', updateFsLabel);
       document.addEventListener('webkitfullscreenchange', updateFsLabel);
@@ -3885,17 +3722,14 @@
       if (!sliderEl) return;
       sliderEl.addEventListener('pointerdown', () => {
         isSeekingSlider = true;
-        showCustomHud();
       });
       sliderEl.addEventListener('change', () => {
         isSeekingSlider = false;
-        showCustomHud();
         if (!iCanControl() || !roomState) return;
         const dur = (adapter && adapter.getDuration()) || (roomState.media && roomState.media.durationSec) || 0;
         if (dur <= 0) return;
         const pct = Number(sliderEl.value);
         if (seekBar && sliderEl !== seekBar) seekBar.value = String(pct);
-        if (customSeekBar && sliderEl !== customSeekBar) customSeekBar.value = String(pct);
         const target = (pct / 100) * dur;
         sendRoomCommand('seek', { currentTime: target, durationSec: dur });
       });
@@ -3904,59 +3738,18 @@
         if (dur > 0) {
           const pct = Number(sliderEl.value);
           if (seekBar && sliderEl !== seekBar) seekBar.value = String(pct);
-          if (customSeekBar && sliderEl !== customSeekBar) customSeekBar.value = String(pct);
           const previewSec = (pct / 100) * dur;
           const formatted = `${formatSec(previewSec)} / ${formatSec(dur)}`;
           if (timeLabel) timeLabel.textContent = formatted;
-          if (customTimeLabel) customTimeLabel.textContent = formatted;
         }
       });
     }
 
     bindSeekSlider(seekBar);
-    bindSeekSlider(customSeekBar);
 
-    // Eventos da camada própria do Player Cine Pompeia (beta)
-    if (customPlayPauseBtn) {
-      customPlayPauseBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        togglePlayPause({ showCenterPulse: true });
-      });
-    }
-    if (customRewindBtn) {
-      customRewindBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        seekRelative(-10);
-      });
-    }
-    if (customForwardBtn) {
-      customForwardBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        seekRelative(10);
-      });
-    }
-    if (customPrevBtn) {
-      customPrevBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        handlePreviousTrack();
-      });
-    }
-    if (customNextBtn) {
-      customNextBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        handleNextTrack();
-      });
-    }
-    if (customFullscreenBtn) {
-      customFullscreenBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        toggleFullscreen();
-      });
-    }
     if (customMuteBtn) {
       customMuteBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        showCustomHud();
         if (!adapter || !adapter.ready) return;
         const currentlyMuted = typeof adapter.isMuted === 'function' ? adapter.isMuted() : savedPlayerMuted;
         if (currentlyMuted) {
@@ -3978,7 +3771,6 @@
     if (customVolumeSlider) {
       customVolumeSlider.addEventListener('input', (e) => {
         e.stopPropagation();
-        showCustomHud();
         const val = Math.max(0, Math.min(100, Number(customVolumeSlider.value) || 0));
         savedPlayerVolume = val;
         savedPlayerMuted = val === 0;
@@ -3993,46 +3785,9 @@
         syncCustomVolumeUi();
       });
     }
-    if (customClickStage) {
-      customClickStage.addEventListener('click', () => {
-        showCustomHud();
-        if (customClickTimer) {
-          clearTimeout(customClickTimer);
-          customClickTimer = null;
-          return;
-        }
-        customClickTimer = setTimeout(() => {
-          customClickTimer = null;
-          togglePlayPause({ showCenterPulse: true });
-        }, 220);
-      });
-      customClickStage.addEventListener('dblclick', (e) => {
-        e.preventDefault();
-        if (customClickTimer) {
-          clearTimeout(customClickTimer);
-          customClickTimer = null;
-        }
-        toggleFullscreen();
-      });
-    }
-    if (customPlayerLayer) {
-      customPlayerLayer.addEventListener('pointermove', () => showCustomHud());
-      customPlayerLayer.addEventListener('touchstart', () => showCustomHud(), { passive: true });
-    }
-    if (customHud) {
-      customHud.addEventListener('pointerenter', () => {
-        isPointerOverCustomHud = true;
-        showCustomHud();
-      });
-      customHud.addEventListener('pointerleave', () => {
-        isPointerOverCustomHud = false;
-        scheduleCustomHudAutoHide();
-      });
-    }
     if (customPlayerToggle) {
       customPlayerToggle.addEventListener('change', async () => {
         classicPlayerMode = Boolean(customPlayerToggle.checked);
-        customPlayerBetaEnabled = !classicPlayerMode;
         customPlayerToggle.setAttribute('aria-checked', String(classicPlayerMode));
         try {
           localStorage.setItem(WT_CLASSIC_PLAYER_KEY, classicPlayerMode ? '1' : '0');
