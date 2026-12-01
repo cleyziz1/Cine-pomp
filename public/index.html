@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="/design-tokens.css?v=9.1.0" />
   <link rel="stylesheet" href="/style.css?v=9.2.0" />
   <link rel="stylesheet" href="/theme-redesign.css?v=9.1.0" />
-  <link rel="stylesheet" href="/watch-together.css?v=9.1.0" />
+  <link rel="stylesheet" href="/watch-together.css?v=9.2.1" />
   <link rel="stylesheet" href="/portal.css?v=9.1.0" />
   <script src="/env-config.js?v=6.1.0"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
@@ -1257,6 +1257,11 @@
           </div>
 
           <div class="wt-topbar-actions">
+            <label id="wtCustomPlayerSwitchWrap" class="wt-beta-switch" title="Ativar o player clássico do YouTube (desligado = Player Cine Pompeia)">
+              <input type="checkbox" id="wtCustomPlayerToggle" role="switch" aria-label="Player clássico" />
+              <span class="wt-beta-switch-track" aria-hidden="true"><span class="wt-beta-switch-thumb"></span></span>
+              <span class="wt-beta-switch-label">Player clássico</span>
+            </label>
             <span id="wtSyncStatusPill" class="wt-sync-pill" role="status" aria-live="polite">
               <span class="wt-sync-dot"></span>
               <span id="wtSyncStatusText">Sincronizado</span>
@@ -1274,6 +1279,53 @@
           <div id="wtAmbientBackdrop" class="wt-ambient-backdrop" aria-hidden="true"></div>
           <div class="wt-player-aspect">
             <div id="wtPlayerMount" class="wt-player-mount"></div>
+
+            <!-- CAMADA PRÓPRIA DO PLAYER CINE POMPEIA (MODO BETA YOUTUBE IFRAME API) -->
+            <div id="wtCustomPlayerLayer" class="wt-custom-player-layer hidden" aria-label="Player Cine Pompeia">
+              <div id="wtCustomClickStage" class="wt-custom-click-stage" title="Clique para reproduzir/pausar • Duplo clique para tela cheia">
+                <div id="wtCustomCenterFeedback" class="wt-custom-center-feedback" aria-hidden="true">▶</div>
+              </div>
+              <div id="wtCustomHud" class="wt-custom-hud">
+                <div class="wt-custom-progress-row">
+                  <input
+                    type="range"
+                    id="wtCustomSeekBar"
+                    class="wt-custom-seek-bar"
+                    min="0"
+                    max="100"
+                    step="0.1"
+                    value="0"
+                    aria-label="Linha do tempo do Player Cine Pompeia"
+                  />
+                  <span id="wtCustomTimeLabel" class="wt-custom-time-label">00:00 / 00:00</span>
+                </div>
+                <div class="wt-custom-controls-row">
+                  <div class="wt-custom-transport-group">
+                    <button type="button" id="wtCustomPrevBtn" class="wt-hud-btn" title="Vídeo anterior" aria-label="Anterior" disabled>⏮</button>
+                    <button type="button" id="wtCustomRewindBtn" class="wt-hud-btn" title="Voltar 10 segundos" aria-label="Voltar 10 segundos">-10s</button>
+                    <button type="button" id="wtCustomPlayPauseBtn" class="wt-hud-btn primary wt-hud-play-main" title="Reproduzir / Pausar" aria-label="Reproduzir">▶</button>
+                    <button type="button" id="wtCustomForwardBtn" class="wt-hud-btn" title="Avançar 10 segundos" aria-label="Avançar 10 segundos">+10s</button>
+                    <button type="button" id="wtCustomNextBtn" class="wt-hud-btn" title="Próximo vídeo" aria-label="Próximo" disabled>⏭</button>
+                  </div>
+                  <div class="wt-custom-utility-group">
+                    <div class="wt-custom-volume-group">
+                      <button type="button" id="wtCustomMuteBtn" class="wt-hud-btn wt-hud-icon-btn" title="Silenciar / Ativar som" aria-label="Volume">🔊</button>
+                      <input
+                        type="range"
+                        id="wtCustomVolumeSlider"
+                        class="wt-custom-volume-slider"
+                        min="0"
+                        max="100"
+                        step="1"
+                        value="100"
+                        aria-label="Volume do player"
+                      />
+                    </div>
+                    <button type="button" id="wtCustomFullscreenBtn" class="wt-hud-btn wt-hud-icon-btn" title="Alternar tela cheia" aria-label="Tela cheia">⛶</button>
+                  </div>
+                </div>
+              </div>
+            </div>
 
             <button type="button" id="wtFsExitBtn" class="wt-ctrl-btn wt-fs-exit-btn" title="Sair da tela cheia (Esc)">
               🗗 Sair da tela cheia
@@ -1322,25 +1374,25 @@
           </div>
 
           <div class="wt-actions-row">
-            <div class="wt-btn-group">
-              <button type="button" id="wtPlaylistPrevBtn" class="wt-ctrl-btn hidden" title="Vídeo anterior da playlist">
-                ⏮ Anterior
+            <div class="wt-btn-group wt-transport-group">
+              <button type="button" id="wtPlaylistPrevBtn" class="wt-ctrl-btn wt-nav-btn" title="Vídeo anterior" aria-label="Anterior" disabled>
+                <span class="wt-btn-ico" aria-hidden="true">⏮</span><span class="wt-btn-label"> Anterior</span>
               </button>
-              <button type="button" id="wtPlayPauseBtn" class="wt-ctrl-btn primary">▶ Reproduzir</button>
-              <button type="button" id="wtPlaylistNextBtn" class="wt-ctrl-btn hidden" title="Próximo vídeo da playlist">
-                ⏭ Próximo
+              <button type="button" id="wtRewindBtn" class="wt-ctrl-btn wt-seek-step-btn" title="Voltar 10 segundos">-10s</button>
+              <button type="button" id="wtPlayPauseBtn" class="wt-ctrl-btn primary wt-play-main-btn">▶ Reproduzir</button>
+              <button type="button" id="wtForwardBtn" class="wt-ctrl-btn wt-seek-step-btn" title="Avançar 10 segundos">+10s</button>
+              <button type="button" id="wtPlaylistNextBtn" class="wt-ctrl-btn wt-nav-btn" title="Próximo vídeo" aria-label="Próximo" disabled>
+                <span class="wt-btn-ico" aria-hidden="true">⏭</span><span class="wt-btn-label"> Próximo</span>
               </button>
-              <button type="button" id="wtRewindBtn" class="wt-ctrl-btn" title="Voltar 10 segundos">-10s</button>
-              <button type="button" id="wtForwardBtn" class="wt-ctrl-btn" title="Avançar 10 segundos">+10s</button>
-              <button type="button" id="wtResyncBtn" class="wt-ctrl-btn" title="Ressincronizar com o tempo atual da sala">
-                🔄 Ressincronizar
+              <button type="button" id="wtResyncBtn" class="wt-ctrl-btn wt-util-btn" title="Ressincronizar com o tempo atual da sala" aria-label="Ressincronizar">
+                <span class="wt-btn-ico" aria-hidden="true">🔄</span><span class="wt-btn-label"> Ressincronizar</span>
               </button>
-              <button type="button" id="wtFullscreenBtn" class="wt-ctrl-btn" title="Alternar tela cheia">
-                ⛶ Tela cheia
+              <button type="button" id="wtFullscreenBtn" class="wt-ctrl-btn wt-util-btn" title="Alternar tela cheia" aria-label="Tela cheia">
+                <span class="wt-btn-ico" aria-hidden="true">⛶</span><span class="wt-btn-label"> Tela cheia</span>
               </button>
             </div>
 
-            <div class="wt-btn-group">
+            <div class="wt-btn-group wt-room-actions-group">
               <button type="button" id="wtControlModeBtn" class="wt-ctrl-btn hidden" title="Alternar quem pode controlar a sala">
                 👑 Só anfitrião
               </button>
@@ -1493,7 +1545,7 @@
 
   <script defer src="/poster-renderer.js?v=9.1.0"></script>
   <script type="module" src="/ui/trailer-preview.js?v=9.1.0"></script>
-  <script defer src="/watch-together.js?v=9.1.0"></script>
+  <script defer src="/watch-together.js?v=9.2.1"></script>
   <script defer src="/app.js?v=9.2.1"></script>
 </body>
 </html>

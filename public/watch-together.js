@@ -10,6 +10,7 @@
   'use strict';
 
   const WT_STORAGE_KEY = 'cine_pompeia_wt_session_v1';
+  const WT_CLASSIC_PLAYER_KEY = 'cine_pompeia_wt_classic_player';
   const DRIFT_TOLERANCE_SEC = 1.25;
   const DRIFT_CHECK_INTERVAL_MS = 2000;
   const HEARTBEAT_INTERVAL_MS = 12000;
@@ -378,12 +379,14 @@
       this.currentPlaylistIndex = 0;
       this.currentVideoId = '';
       this.lastState = 'unstarted';
+      this.customPlayerMode = false;
       this.pendingActions = [];
       this.destroyed = false;
     }
 
     async load(media, options = {}) {
       if (!media || (!media.videoId && !media.playlistId)) return;
+      const nextCustomMode = Boolean(options.customPlayerMode);
       const isPlaylist = Boolean(
         media.mediaKind === 'PLAYLIST' || media.contentType === 'playlist' || (media.playlistId && String(media.playlistId).trim())
       );
@@ -395,13 +398,17 @@
       const hasValid11CharVideoId = /^[A-Za-z0-9_-]{11}$/.test(videoId);
       const startSeconds = Math.max(0, Math.floor(Number(options.startSeconds) || 0));
 
-      // Se já temos um player pronto, só reutilizamos se o modo (VIDEO vs PLAYLIST) e a playlistId forem idênticos.
-      // Ao trocar PLAYLIST <-> VIDEO ou entre playlists diferentes, recriamos a instância para limpar a fila interna do YouTube.
+      // Se já temos um player pronto, só reutilizamos se o modo (VIDEO vs PLAYLIST), modo beta e a playlistId forem idênticos.
+      // Ao trocar PLAYLIST <-> VIDEO, modo beta ou entre playlists diferentes, recriamos a instância para limpar a fila interna do YouTube.
       if (this.player && this.ready) {
-        if (this.isPlaylistMode === isPlaylist && (!isPlaylist || this.currentPlaylistId === playlistId)) {
+        if (
+          this.customPlayerMode === nextCustomMode &&
+          this.isPlaylistMode === isPlaylist &&
+          (!isPlaylist || this.currentPlaylistId === playlistId)
+        ) {
           if (!isPlaylist) {
             if (this.currentVideoId === videoId) {
-              if (startSeconds > 0) this.seek(startSeconds);
+              if (startSeconds > 0 || options.forceSeek) this.seek(startSeconds);
               return;
             }
             this.currentVideoId = videoId;
@@ -436,6 +443,7 @@
       const YT = await loadYouTubeIframeApi();
       if (this.destroyed) return;
 
+      this.customPlayerMode = nextCustomMode;
       this.isPlaylistMode = isPlaylist;
       this.currentPlaylistId = playlistId;
       this.currentPlaylistIndex = playlistIndex;
@@ -450,9 +458,14 @@
         playsinline: 1,
         rel: 0,
         modestbranding: 1,
-        fs: 1,
+        controls: nextCustomMode ? 0 : 1,
+        fs: nextCustomMode ? 0 : 1,
         start: startSeconds
       };
+      if (nextCustomMode) {
+        playerVars.disablekb = 1;
+        playerVars.iv_load_policy = 3;
+      }
       if (isPlaylist && playlistId) {
         playerVars.listType = 'playlist';
         playerVars.list = playlistId;
@@ -1242,6 +1255,51 @@
     const playlistQueueList = document.getElementById('wtPlaylistQueueList');
     const playlistQueueHint = document.getElementById('wtPlaylistQueueHint');
 
+    // Controles do Player Cine Pompeia (beta — camada própria sobre IFrame API oficial do YouTube)
+    const customPlayerSwitchWrap = document.getElementById('wtCustomPlayerSwitchWrap');
+    const customPlayerToggle = document.getElementById('wtCustomPlayerToggle');
+    const customPlayerLayer = document.getElementById('wtCustomPlayerLayer');
+    const customClickStage = document.getElementById('wtCustomClickStage');
+    const customCenterFeedback = document.getElementById('wtCustomCenterFeedback');
+    const customHud = document.getElementById('wtCustomHud');
+    const customSeekBar = document.getElementById('wtCustomSeekBar');
+    const customTimeLabel = document.getElementById('wtCustomTimeLabel');
+    const customPrevBtn = document.getElementById('wtCustomPrevBtn');
+    const customRewindBtn = document.getElementById('wtCustomRewindBtn');
+    const customPlayPauseBtn = document.getElementById('wtCustomPlayPauseBtn');
+    const customForwardBtn = document.getElementById('wtCustomForwardBtn');
+    const customNextBtn = document.getElementById('wtCustomNextBtn');
+    const customMuteBtn = document.getElementById('wtCustomMuteBtn');
+    const customVolumeSlider = document.getElementById('wtCustomVolumeSlider');
+    const customFullscreenBtn = document.getElementById('wtCustomFullscreenBtn');
+
+    function resolveInitialClassicPlayerMode() {
+      try {
+        const qp = new URLSearchParams(window.location.search).get('player');
+        if (qp === 'classic' || qp === 'youtube') return true;
+        if (qp === 'cine' || qp === 'beta') return false;
+      } catch (_) {}
+      try {
+        return localStorage.getItem(WT_CLASSIC_PLAYER_KEY) === '1';
+      } catch (_) {}
+      return false;
+    }
+
+    let classicPlayerMode = resolveInitialClassicPlayerMode();
+    let customPlayerBetaEnabled = !classicPlayerMode;
+    let customHudHideTimer = null;
+    let customClickTimer = null;
+    let customFeedbackTimer = null;
+    let isPointerOverCustomHud = false;
+    let localPrevHistory = [];
+    let isNavigatingLocalPrev = false;
+    let navCommandInFlight = false;
+
+    if (customPlayerToggle) {
+      customPlayerToggle.checked = classicPlayerMode;
+      customPlayerToggle.setAttribute('aria-checked', String(classicPlayerMode));
+    }
+
     // Cache de títulos obtidos via YouTube oEmbed oficial (nunca inventa títulos!)
     const oembedTitleCache = new Map();
     const oembedAuthorCache = new Map();
@@ -1403,7 +1461,11 @@
             const shouldPlay = Boolean(roomState.playback && roomState.playback.status === 'playing');
             const expected = computeServerExpectedSec(roomState.playback);
             if (recoveryAttempts === 1 && adapter && adapter.ready) {
-              await adapter.load(roomState.media, { startSeconds: expected, autoplay: shouldPlay });
+              await adapter.load(roomState.media, {
+                startSeconds: expected,
+                autoplay: shouldPlay,
+                customPlayerMode: isCustomPlayerActiveForCurrentMedia(roomState)
+              });
               if (shouldPlay) attemptSynchronizedPlay();
             } else {
               destroyAdapter();
@@ -1480,8 +1542,137 @@
         playerState: adapter ? adapter.getPlaybackState() : 'none',
         serverClockOffsetMs: Math.round(serverClockOffsetMs),
         estimatedSyncDelayMs: lastEstimatedSyncDelayMs,
+        customPlayerBeta: Boolean(customPlayerBetaEnabled),
+        customPlayerActive: Boolean(isCustomPlayerActiveForCurrentMedia()),
+        hasPrev: Boolean(playlistPrevBtn && !playlistPrevBtn.disabled),
+        hasNext: Boolean(playlistNextBtn && !playlistNextBtn.disabled),
         transport: wtSocket && wtSocket.connected ? 'socketio' : wtWebSocket && wtWebSocket.readyState === 1 ? 'websocket' : 'http_poll'
       };
+    }
+
+    function isPlaylistMedia(state) {
+      const media = state && state.media;
+      return Boolean(media && (media.mediaKind === 'PLAYLIST' || media.contentType === 'playlist' || media.playlistId));
+    }
+
+    function isCustomPlayerActiveForCurrentMedia(state = roomState) {
+      return Boolean(
+        customPlayerBetaEnabled &&
+        state &&
+        !state.closed &&
+        state.media &&
+        state.media.provider === 'youtube'
+      );
+    }
+
+    function getNavigationAvailability(state, canCtrl, syncSupported) {
+      if (!state || state.closed || !syncSupported) {
+        return { hasPrev: false, hasNext: false };
+      }
+      const media = state.media;
+      const queueLen = Array.isArray(state.queue) ? state.queue.length : 0;
+      if (isPlaylistMedia(state)) {
+        if (!canCtrl) return { hasPrev: false, hasNext: false };
+        const curIdx = Math.max(0, Math.floor(Number(media.playlistIndex) || 0));
+        const items = Array.isArray(media.playlistItems) ? media.playlistItems : [];
+        const total = Math.max(items.length, Math.max(0, Math.floor(Number(media.playlistTotalItems) || 0)));
+        return {
+          hasPrev: curIdx > 0,
+          hasNext: (total > 0 ? curIdx < total - 1 : false) || queueLen > 0
+        };
+      }
+      // Na fila compartilhada do YouTube, next/prev é exclusivo do anfitrião (docs/player-eventos.md)
+      if (!iAmHost()) {
+        return { hasPrev: false, hasNext: false };
+      }
+      const livePosSec =
+        adapter && adapter.ready
+          ? adapter.getCurrentTime()
+          : computeServerExpectedSec(state.playback);
+      const hasBackendPrev = Boolean(
+        state.canGoPrev ||
+        state.hasPrev ||
+        (media && media.provider === 'youtube' && livePosSec > 5) ||
+        (Array.isArray(state.queueHistory) && state.queueHistory.length > 0) ||
+        (Array.isArray(state.history) && state.history.length > 0)
+      );
+      const hasBackendNext = Boolean(state.canGoNext || state.hasNext || queueLen > 0);
+      return {
+        hasPrev: hasBackendPrev || localPrevHistory.length > 0,
+        hasNext: hasBackendNext
+      };
+    }
+
+    function flashCustomCenterFeedback(icon) {
+      if (!customCenterFeedback) return;
+      customCenterFeedback.textContent = icon;
+      customCenterFeedback.classList.remove('pulse');
+      void customCenterFeedback.offsetWidth;
+      customCenterFeedback.classList.add('pulse');
+      if (customFeedbackTimer) clearTimeout(customFeedbackTimer);
+      customFeedbackTimer = setTimeout(() => {
+        customCenterFeedback.classList.remove('pulse');
+      }, 420);
+    }
+
+    function scheduleCustomHudAutoHide() {
+      if (customHudHideTimer) clearTimeout(customHudHideTimer);
+      if (!customPlayerLayer || customPlayerLayer.classList.contains('hidden')) return;
+      const isPlaying = Boolean(roomState && roomState.playback && roomState.playback.status === 'playing');
+      if (!isPlaying || isPointerOverCustomHud || isSeekingSlider) {
+        customPlayerLayer.classList.remove('hud-hidden');
+        return;
+      }
+      customHudHideTimer = setTimeout(() => {
+        if (!customPlayerLayer || isPointerOverCustomHud || isSeekingSlider) return;
+        if (roomState && roomState.playback && roomState.playback.status === 'playing') {
+          customPlayerLayer.classList.add('hud-hidden');
+        }
+      }, 2800);
+    }
+
+    function showCustomHud() {
+      if (!customPlayerLayer) return;
+      customPlayerLayer.classList.remove('hud-hidden');
+      scheduleCustomHudAutoHide();
+    }
+
+    function syncCustomVolumeUi() {
+      if (!customMuteBtn || !customVolumeSlider) return;
+      let vol = savedPlayerVolume !== null ? savedPlayerVolume : 100;
+      let muted = savedPlayerMuted;
+      if (adapter && adapter.ready) {
+        if (typeof adapter.getVolume === 'function') {
+          const liveVol = adapter.getVolume();
+          if (liveVol !== null) vol = liveVol;
+        }
+        if (typeof adapter.isMuted === 'function') {
+          muted = Boolean(adapter.isMuted());
+        }
+      }
+      customVolumeSlider.value = String(muted ? 0 : Math.round(vol));
+      customMuteBtn.textContent = muted || vol === 0 ? '🔇' : vol < 50 ? '🔉' : '🔊';
+      customMuteBtn.setAttribute('aria-label', muted ? 'Ativar som' : 'Silenciar');
+    }
+
+    function updateCustomPlayerUiState(state = roomState) {
+      const isYoutube = Boolean(state && state.media && state.media.provider === 'youtube');
+      const active = isCustomPlayerActiveForCurrentMedia(state);
+      if (customPlayerSwitchWrap) {
+        customPlayerSwitchWrap.classList.toggle('hidden', Boolean(state && state.media && !isYoutube));
+      }
+      if (customPlayerToggle) {
+        customPlayerToggle.checked = classicPlayerMode;
+        customPlayerToggle.setAttribute('aria-checked', String(classicPlayerMode));
+      }
+      if (playerShell) {
+        playerShell.classList.toggle('wt-custom-player-active', active);
+      }
+      if (customPlayerLayer) {
+        customPlayerLayer.classList.toggle('hidden', !active);
+        if (active) showCustomHud();
+      }
+      syncCustomVolumeUi();
     }
 
     function setSyncBadge(mode, text) {
@@ -1909,14 +2100,38 @@
 
       const canCtrl = iCanControl() && !state.closed;
       const isHost = iAmHost() && !state.closed;
+      const isPlaying = Boolean(state.playback && state.playback.status === 'playing');
+      const navAvail = getNavigationAvailability(state, canCtrl, syncSupported);
+
       if (playPauseBtn) {
-        playPauseBtn.textContent = state.playback && state.playback.status === 'playing' ? '⏸ Pausar' : '▶ Reproduzir';
+        playPauseBtn.textContent = isPlaying ? '⏸ Pausar' : '▶ Reproduzir';
         playPauseBtn.disabled = !canCtrl || !syncSupported;
       }
       if (rewindBtn) rewindBtn.disabled = !canCtrl || !syncSupported;
       if (forwardBtn) forwardBtn.disabled = !canCtrl || !syncSupported;
       if (seekBar) seekBar.disabled = !canCtrl || !syncSupported;
       if (resyncBtn) resyncBtn.disabled = Boolean(state.closed) || !syncSupported;
+      if (playlistPrevBtn) {
+        playlistPrevBtn.classList.remove('hidden');
+        playlistPrevBtn.disabled = !navAvail.hasPrev;
+      }
+      if (playlistNextBtn) {
+        playlistNextBtn.classList.remove('hidden');
+        playlistNextBtn.disabled = !navAvail.hasNext;
+      }
+      if (customPlayPauseBtn) {
+        customPlayPauseBtn.textContent = isPlaying ? '⏸' : '▶';
+        customPlayPauseBtn.setAttribute('aria-label', isPlaying ? 'Pausar' : 'Reproduzir');
+        customPlayPauseBtn.disabled = !canCtrl || !syncSupported;
+      }
+      if (customRewindBtn) customRewindBtn.disabled = !canCtrl || !syncSupported;
+      if (customForwardBtn) customForwardBtn.disabled = !canCtrl || !syncSupported;
+      if (customSeekBar) customSeekBar.disabled = !canCtrl || !syncSupported;
+      if (customPrevBtn) customPrevBtn.disabled = !navAvail.hasPrev;
+      if (customNextBtn) customNextBtn.disabled = !navAvail.hasNext;
+
+      updateCustomPlayerUiState(state);
+
       if (changeVideoToggleBtn) changeVideoToggleBtn.classList.toggle('hidden', Boolean(state.closed));
       renderSharedQueue(state, canCtrl);
       if (controlModeBtn) {
@@ -2140,11 +2355,9 @@
 
     function renderPlaylistUi(state, canCtrl, syncSupported) {
       const media = state && state.media;
-      const isPlaylist = Boolean(media && (media.mediaKind === 'PLAYLIST' || media.contentType === 'playlist' || media.playlistId));
+      const isPlaylist = isPlaylistMedia(state);
 
       if (playlistPanel) playlistPanel.classList.toggle('hidden', !isPlaylist);
-      if (playlistPrevBtn) playlistPrevBtn.classList.toggle('hidden', !isPlaylist);
-      if (playlistNextBtn) playlistNextBtn.classList.toggle('hidden', !isPlaylist);
 
       if (!isPlaylist || !media) return;
 
@@ -2198,7 +2411,14 @@
         playlistPrevBtn.disabled = !canCtrl || !syncSupported || curIdx <= 0;
       }
       if (playlistNextBtn) {
-        playlistNextBtn.disabled = !canCtrl || !syncSupported || (total > 0 && curIdx >= total - 1);
+        const hasQueueFallback = Array.isArray(state.queue) && state.queue.length > 0;
+        playlistNextBtn.disabled = !canCtrl || !syncSupported || (!hasQueueFallback && total > 0 && curIdx >= total - 1);
+      }
+      if (customPrevBtn && playlistPrevBtn) {
+        customPrevBtn.disabled = playlistPrevBtn.disabled;
+      }
+      if (customNextBtn && playlistNextBtn) {
+        customNextBtn.disabled = playlistNextBtn.disabled;
       }
 
       if (playlistQueueHint) {
@@ -2342,6 +2562,29 @@
             roomState.playback.serverTimestampMs !== state.playback.serverTimestampMs));
 
       if (playbackChanged) nativeSeekPendingUntil = 0;
+      const previousRoomMedia = roomState && roomState.media ? { ...roomState.media } : null;
+      const switchedVideoTrack = Boolean(
+        previousRoomMedia &&
+        state.media &&
+        previousRoomMedia.videoId &&
+        state.media.videoId &&
+        previousRoomMedia.videoId !== state.media.videoId &&
+        prevMediaKind !== 'PLAYLIST' &&
+        nextMediaKind !== 'PLAYLIST'
+      );
+      if (switchedVideoTrack) {
+        if (isNavigatingLocalPrev) {
+          isNavigatingLocalPrev = false;
+        } else if (
+          localPrevHistory.length > 0 &&
+          localPrevHistory[localPrevHistory.length - 1].videoId === state.media.videoId
+        ) {
+          localPrevHistory.pop();
+        } else {
+          localPrevHistory.push(previousRoomMedia);
+          if (localPrevHistory.length > 50) localPrevHistory.shift();
+        }
+      }
       lastAppliedVersion = Math.max(lastAppliedVersion, state.version || 0);
       roomState = state;
 
@@ -2389,13 +2632,15 @@
         }
 
         // Reutiliza o iframe YouTube pronto na troca de vídeo/fila (preserva Fullscreen e evita tela preta!)
+        const desiredCustomMode = isCustomPlayerActiveForCurrentMedia(state);
         if (
           adapter &&
           adapter.ready &&
           prevProvider === 'youtube' &&
           state.media.provider === 'youtube' &&
           prevMediaKind === 'VIDEO' &&
-          nextMediaKind === 'VIDEO'
+          nextMediaKind === 'VIDEO' &&
+          Boolean(adapter.customPlayerMode) === desiredCustomMode
         ) {
           try {
             const shouldPlay = Boolean(state.playback && state.playback.status === 'playing');
@@ -2405,7 +2650,9 @@
             }
             await adapter.load(state.media, {
               startSeconds: expectedSec,
-              autoplay: shouldPlay
+              autoplay: shouldPlay,
+              customPlayerMode: desiredCustomMode,
+              forceSeek: Boolean(switchedQueueItem || state.lastPlaybackAction === 'prev')
             });
             if (loadId !== mediaLoadSeq) return;
             if (shouldPlay) {
@@ -2435,6 +2682,7 @@
               if (savedPlayerMuted && typeof adapter.mute === 'function') {
                 adapter.mute();
               }
+              syncCustomVolumeUi();
               if (roomClosedPermanently || (roomState && roomState.closed)) {
                 if (adapter) adapter.pause();
                 return;
@@ -2546,7 +2794,8 @@
           await adapter.load(state.media, {
             startSeconds: expectedSec,
             playlistIndex: nextPlaylistIndex,
-            autoplay: state.playback && state.playback.status === 'playing'
+            autoplay: state.playback && state.playback.status === 'playing',
+            customPlayerMode: isCustomPlayerActiveForCurrentMedia(state)
           });
         } catch (err) {
           showPlayerError('Erro ao carregar player oficial', err.message || 'Falha ao inicializar reprodução.');
@@ -2827,6 +3076,11 @@
         }
         schedulePauseEnforcement(2200);
         if (playPauseBtn) playPauseBtn.textContent = '▶ Reproduzir';
+        if (customPlayPauseBtn) {
+          customPlayPauseBtn.textContent = '▶';
+          customPlayPauseBtn.setAttribute('aria-label', 'Reproduzir');
+        }
+        showCustomHud();
       } else if (action === 'play') {
         sessionState = 'PLAYING';
         pendingLocalPauseUntil = 0;
@@ -2872,6 +3126,10 @@
         !(wtSocket && wtSocket.connected) &&
         action !== 'change_video' &&
         !action.startsWith('queue_') &&
+        action !== 'next' &&
+        action !== 'prev' &&
+        action !== 'playback_next' &&
+        action !== 'playback_prev' &&
         action !== 'playback_failed' &&
         action !== 'close_room'
       ) {
@@ -2971,9 +3229,21 @@
         const dur = (adapter && adapter.getDuration()) || (roomState.media && roomState.media.durationSec) || 0;
         const cur = adapter && adapter.ready ? adapter.getCurrentTime() : computeServerExpectedSec(roomState.playback);
         if (!isSeekingSlider && dur > 0) {
-          seekBar.value = String(Math.min(100, Math.max(0, (cur / dur) * 100)));
+          const pct = String(Math.min(100, Math.max(0, (cur / dur) * 100)));
+          seekBar.value = pct;
+          if (customSeekBar) customSeekBar.value = pct;
         }
-        timeLabel.textContent = `${formatSec(cur)} / ${formatSec(dur)}`;
+        const formatted = `${formatSec(cur)} / ${formatSec(dur)}`;
+        timeLabel.textContent = formatted;
+        if (customTimeLabel) customTimeLabel.textContent = formatted;
+        const mediaCaps = (roomState.media && roomState.media.capabilities) || (adapter && adapter.capabilities) || null;
+        const syncSupported = !mediaCaps || mediaCaps.sync !== false;
+        const liveNav = getNavigationAvailability(roomState, iCanControl() && !roomState.closed, syncSupported);
+        if (playlistPrevBtn) playlistPrevBtn.disabled = !liveNav.hasPrev;
+        if (customPrevBtn) customPrevBtn.disabled = !liveNav.hasPrev;
+        if (playlistNextBtn) playlistNextBtn.disabled = !liveNav.hasNext;
+        if (customNextBtn) customNextBtn.disabled = !liveNav.hasNext;
+        syncCustomVolumeUi();
         updateDebugSnapshot();
       }, 500);
 
@@ -3190,6 +3460,8 @@
       roomClosedPermanently = false;
       enforcePausedUntil = 0;
       pendingLocalPauseUntil = 0;
+      localPrevHistory = [];
+      isNavigatingLocalPrev = false;
 
       const saved = loadWtSession(roomId);
       if (!myParticipantId && saved) {
@@ -3253,6 +3525,16 @@
       lastRenderedMsgCount = 0;
       initializedSystemMessages = false;
       seenSystemMsgIds.clear();
+      localPrevHistory = [];
+      isNavigatingLocalPrev = false;
+      if (customHudHideTimer) {
+        clearTimeout(customHudHideTimer);
+        customHudHideTimer = null;
+      }
+      if (customClickTimer) {
+        clearTimeout(customClickTimer);
+        customClickTimer = null;
+      }
       clearPlayerRecoveryTimeout();
       showPlayerLoading(false);
       clearWtSession(leavingId);
@@ -3375,34 +3657,149 @@
       });
     }
 
+    function togglePlayPause({ showCenterPulse = false } = {}) {
+      if (!iCanControl() || !roomState || roomState.closed) return;
+      const cur = adapter ? adapter.getCurrentTime() : computeServerExpectedSec(roomState.playback);
+      const dur = adapter ? adapter.getDuration() : 0;
+      const nextAction = roomState.playback.status === 'playing' ? 'pause' : 'play';
+      if (showCenterPulse) {
+        flashCustomCenterFeedback(nextAction === 'play' ? '▶' : '⏸');
+      }
+      showCustomHud();
+      sendRoomCommand(nextAction, { currentTime: cur, durationSec: dur });
+    }
+
+    function seekRelative(deltaSec) {
+      if (!iCanControl() || !roomState || roomState.closed) return;
+      const cur = adapter ? adapter.getCurrentTime() : computeServerExpectedSec(roomState.playback);
+      const dur = adapter ? adapter.getDuration() : 0;
+      const rawNext = Math.max(0, cur + deltaSec);
+      const target = dur > 0 ? Math.min(dur, rawNext) : rawNext;
+      showCustomHud();
+      sendRoomCommand('seek', { currentTime: target, durationSec: dur });
+    }
+
+    async function handlePreviousTrack() {
+      if (navCommandInFlight || !roomState || roomState.closed || !roomState.media) return;
+      showCustomHud();
+      if (isPlaylistMedia(roomState)) {
+        if (!iCanControl()) return;
+        const curIdx = Math.max(0, Math.floor(Number(roomState.media.playlistIndex) || 0));
+        if (curIdx > 0) {
+          navCommandInFlight = true;
+          try {
+            await selectPlaylistItem(curIdx - 1, 'manual_prev');
+          } finally {
+            navCommandInFlight = false;
+          }
+        }
+        return;
+      }
+      if (!iAmHost()) return;
+      navCommandInFlight = true;
+      const originItemId = roomState.currentQueueItemId;
+      const originVersion = roomState.version;
+      try {
+        const res = await sendRoomCommand('prev', {
+          currentQueueItemId: originItemId,
+          baseVersion: originVersion
+        });
+        if (res && res.ok) return;
+        const isUnknownAction = Boolean(
+          res && (res.code === 'UNKNOWN_ACTION' || /Comando desconhecido/i.test(res.error || ''))
+        );
+        if (isUnknownAction && localPrevHistory.length > 0) {
+          const prevMedia = localPrevHistory.pop();
+          if (prevMedia) {
+            const prevUrl =
+              prevMedia.canonicalUrl ||
+              (prevMedia.videoId ? `https://www.youtube.com/watch?v=${encodeURIComponent(prevMedia.videoId)}` : '');
+            if (prevUrl) {
+              const wasPlaying = Boolean(roomState.playback && roomState.playback.status === 'playing');
+              isNavigatingLocalPrev = true;
+              const changeRes = await sendRoomCommand('change_video', { url: prevUrl });
+              if (changeRes && changeRes.ok && wasPlaying) {
+                await sendRoomCommand('play', { currentTime: 0, durationSec: Number(prevMedia.durationSec) || 0 });
+              } else if (!changeRes || !changeRes.ok) {
+                isNavigatingLocalPrev = false;
+              }
+            }
+          }
+        }
+      } finally {
+        navCommandInFlight = false;
+      }
+    }
+
+    async function handleNextTrack() {
+      if (navCommandInFlight || !roomState || roomState.closed || !roomState.media) return;
+      showCustomHud();
+      if (isPlaylistMedia(roomState)) {
+        if (!iCanControl()) return;
+        const curIdx = Math.max(0, Math.floor(Number(roomState.media.playlistIndex) || 0));
+        const items = Array.isArray(roomState.media.playlistItems) ? roomState.media.playlistItems : [];
+        const total = Math.max(items.length, Math.max(0, Math.floor(Number(roomState.media.playlistTotalItems) || 0)));
+        if (total === 0 || curIdx + 1 < total) {
+          navCommandInFlight = true;
+          try {
+            await selectPlaylistItem(curIdx + 1, 'manual_next');
+          } finally {
+            navCommandInFlight = false;
+          }
+          return;
+        }
+      }
+      if (!iAmHost()) return;
+      const hasQueueNext = Boolean(
+        roomState.canGoNext ||
+        roomState.hasNext ||
+        (Array.isArray(roomState.queue) && roomState.queue.length > 0)
+      );
+      if (hasQueueNext) {
+        navCommandInFlight = true;
+        const originItemId = roomState.currentQueueItemId;
+        const originVersion = roomState.version;
+        try {
+          await sendRoomCommand('next', {
+            currentQueueItemId: originItemId,
+            baseVersion: originVersion
+          });
+        } finally {
+          navCommandInFlight = false;
+        }
+      }
+    }
+
+    async function toggleFullscreen() {
+      if (!playerShell) return;
+      try {
+        const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+        if (isFs) {
+          if (document.exitFullscreen) await document.exitFullscreen();
+          else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+        } else {
+          if (playerShell.requestFullscreen) await playerShell.requestFullscreen();
+          else if (playerShell.webkitRequestFullscreen) playerShell.webkitRequestFullscreen();
+          else showOperationalToast('Tela cheia não suportada neste navegador.');
+        }
+      } catch (_) {
+        showOperationalToast('Tela cheia bloqueada pelo navegador.');
+      }
+    }
+
     if (playPauseBtn) {
-      playPauseBtn.addEventListener('click', () => {
-        if (!iCanControl() || !roomState) return;
-        const cur = adapter ? adapter.getCurrentTime() : computeServerExpectedSec(roomState.playback);
-        const dur = adapter ? adapter.getDuration() : 0;
-        const nextAction = roomState.playback.status === 'playing' ? 'pause' : 'play';
-        sendRoomCommand(nextAction, { currentTime: cur, durationSec: dur });
-      });
+      playPauseBtn.addEventListener('click', () => togglePlayPause());
     }
 
     if (playlistPrevBtn) {
       playlistPrevBtn.addEventListener('click', () => {
-        if (!iCanControl() || !roomState || !roomState.media || roomState.media.mediaKind !== 'PLAYLIST') return;
-        const curIdx = Math.max(0, Math.floor(Number(roomState.media.playlistIndex) || 0));
-        if (curIdx > 0) {
-          selectPlaylistItem(curIdx - 1, 'manual_prev');
-        }
+        handlePreviousTrack();
       });
     }
 
     if (playlistNextBtn) {
       playlistNextBtn.addEventListener('click', () => {
-        if (!iCanControl() || !roomState || !roomState.media || roomState.media.mediaKind !== 'PLAYLIST') return;
-        const curIdx = Math.max(0, Math.floor(Number(roomState.media.playlistIndex) || 0));
-        const total = Number(roomState.media.playlistTotalItems) || 0;
-        if (total === 0 || curIdx + 1 < total) {
-          selectPlaylistItem(curIdx + 1, 'manual_next');
-        }
+        handleNextTrack();
       });
     }
 
@@ -3419,21 +3816,11 @@
     }
 
     if (rewindBtn) {
-      rewindBtn.addEventListener('click', () => {
-        if (!iCanControl() || !roomState) return;
-        const cur = adapter ? adapter.getCurrentTime() : computeServerExpectedSec(roomState.playback);
-        sendRoomCommand('seek', { currentTime: Math.max(0, cur - 10), durationSec: adapter ? adapter.getDuration() : 0 });
-      });
+      rewindBtn.addEventListener('click', () => seekRelative(-10));
     }
 
     if (forwardBtn) {
-      forwardBtn.addEventListener('click', () => {
-        if (!iCanControl() || !roomState) return;
-        const cur = adapter ? adapter.getCurrentTime() : computeServerExpectedSec(roomState.playback);
-        const dur = adapter ? adapter.getDuration() : 0;
-        const next = dur > 0 ? Math.min(dur, cur + 10) : cur + 10;
-        sendRoomCommand('seek', { currentTime: next, durationSec: dur });
-      });
+      forwardBtn.addEventListener('click', () => seekRelative(10));
     }
 
     if (playerRecoverPlayBtn) {
@@ -3462,7 +3849,19 @@
     if (fullscreenBtn && playerShell) {
       const updateFsLabel = () => {
         const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
-        fullscreenBtn.textContent = isFs ? '🗗 Sair da tela cheia' : '⛶ Tela cheia';
+        const ico = fullscreenBtn.querySelector('.wt-btn-ico');
+        const lbl = fullscreenBtn.querySelector('.wt-btn-label');
+        if (ico && lbl) {
+          ico.textContent = isFs ? '🗗' : '⛶';
+          lbl.textContent = isFs ? ' Sair da tela cheia' : ' Tela cheia';
+        } else {
+          fullscreenBtn.textContent = isFs ? '🗗 Sair da tela cheia' : '⛶ Tela cheia';
+        }
+        if (customFullscreenBtn) {
+          customFullscreenBtn.textContent = isFs ? '🗗' : '⛶';
+          customFullscreenBtn.setAttribute('aria-label', isFs ? 'Sair da tela cheia' : 'Tela cheia');
+        }
+        showCustomHud();
       };
       document.addEventListener('fullscreenchange', updateFsLabel);
       document.addEventListener('webkitfullscreenchange', updateFsLabel);
@@ -3477,41 +3876,187 @@
           } catch (_) {}
         });
       }
-      fullscreenBtn.addEventListener('click', async () => {
-        try {
-          const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
-          if (isFs) {
-            if (document.exitFullscreen) await document.exitFullscreen();
-            else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
-          } else {
-            if (playerShell.requestFullscreen) await playerShell.requestFullscreen();
-            else if (playerShell.webkitRequestFullscreen) playerShell.webkitRequestFullscreen();
-            else showOperationalToast('Tela cheia não suportada neste navegador.');
-          }
-        } catch (_) {
-          showOperationalToast('Tela cheia bloqueada pelo navegador. Use o botão do próprio player.');
+      fullscreenBtn.addEventListener('click', () => {
+        toggleFullscreen();
+      });
+    }
+
+    function bindSeekSlider(sliderEl) {
+      if (!sliderEl) return;
+      sliderEl.addEventListener('pointerdown', () => {
+        isSeekingSlider = true;
+        showCustomHud();
+      });
+      sliderEl.addEventListener('change', () => {
+        isSeekingSlider = false;
+        showCustomHud();
+        if (!iCanControl() || !roomState) return;
+        const dur = (adapter && adapter.getDuration()) || (roomState.media && roomState.media.durationSec) || 0;
+        if (dur <= 0) return;
+        const pct = Number(sliderEl.value);
+        if (seekBar && sliderEl !== seekBar) seekBar.value = String(pct);
+        if (customSeekBar && sliderEl !== customSeekBar) customSeekBar.value = String(pct);
+        const target = (pct / 100) * dur;
+        sendRoomCommand('seek', { currentTime: target, durationSec: dur });
+      });
+      sliderEl.addEventListener('input', () => {
+        const dur = (adapter && adapter.getDuration()) || (roomState && roomState.media && roomState.media.durationSec) || 0;
+        if (dur > 0) {
+          const pct = Number(sliderEl.value);
+          if (seekBar && sliderEl !== seekBar) seekBar.value = String(pct);
+          if (customSeekBar && sliderEl !== customSeekBar) customSeekBar.value = String(pct);
+          const previewSec = (pct / 100) * dur;
+          const formatted = `${formatSec(previewSec)} / ${formatSec(dur)}`;
+          if (timeLabel) timeLabel.textContent = formatted;
+          if (customTimeLabel) customTimeLabel.textContent = formatted;
         }
       });
     }
 
-    if (seekBar) {
-      seekBar.addEventListener('pointerdown', () => {
-        isSeekingSlider = true;
+    bindSeekSlider(seekBar);
+    bindSeekSlider(customSeekBar);
+
+    // Eventos da camada própria do Player Cine Pompeia (beta)
+    if (customPlayPauseBtn) {
+      customPlayPauseBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        togglePlayPause({ showCenterPulse: true });
       });
-      seekBar.addEventListener('change', () => {
-        isSeekingSlider = false;
-        if (!iCanControl() || !roomState) return;
-        const dur = (adapter && adapter.getDuration()) || (roomState.media && roomState.media.durationSec) || 0;
-        if (dur <= 0) return;
-        const target = (Number(seekBar.value) / 100) * dur;
-        sendRoomCommand('seek', { currentTime: target, durationSec: dur });
+    }
+    if (customRewindBtn) {
+      customRewindBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        seekRelative(-10);
       });
-      seekBar.addEventListener('input', () => {
-        const dur = (adapter && adapter.getDuration()) || (roomState && roomState.media && roomState.media.durationSec) || 0;
-        if (dur > 0 && timeLabel) {
-          const previewSec = (Number(seekBar.value) / 100) * dur;
-          timeLabel.textContent = `${formatSec(previewSec)} / ${formatSec(dur)}`;
+    }
+    if (customForwardBtn) {
+      customForwardBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        seekRelative(10);
+      });
+    }
+    if (customPrevBtn) {
+      customPrevBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        handlePreviousTrack();
+      });
+    }
+    if (customNextBtn) {
+      customNextBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        handleNextTrack();
+      });
+    }
+    if (customFullscreenBtn) {
+      customFullscreenBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleFullscreen();
+      });
+    }
+    if (customMuteBtn) {
+      customMuteBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        showCustomHud();
+        if (!adapter || !adapter.ready) return;
+        const currentlyMuted = typeof adapter.isMuted === 'function' ? adapter.isMuted() : savedPlayerMuted;
+        if (currentlyMuted) {
+          savedPlayerMuted = false;
+          if (typeof adapter.unmute === 'function') adapter.unmute();
+          const restoreVol = savedPlayerVolume !== null && savedPlayerVolume > 0 ? savedPlayerVolume : 100;
+          if (typeof adapter.setVolume === 'function') adapter.setVolume(restoreVol);
+        } else {
+          if (typeof adapter.getVolume === 'function') {
+            const liveVol = adapter.getVolume();
+            if (liveVol !== null && liveVol > 0) savedPlayerVolume = liveVol;
+          }
+          savedPlayerMuted = true;
+          if (typeof adapter.mute === 'function') adapter.mute();
         }
+        syncCustomVolumeUi();
+      });
+    }
+    if (customVolumeSlider) {
+      customVolumeSlider.addEventListener('input', (e) => {
+        e.stopPropagation();
+        showCustomHud();
+        const val = Math.max(0, Math.min(100, Number(customVolumeSlider.value) || 0));
+        savedPlayerVolume = val;
+        savedPlayerMuted = val === 0;
+        if (adapter && adapter.ready) {
+          if (val === 0) {
+            if (typeof adapter.mute === 'function') adapter.mute();
+          } else {
+            if (typeof adapter.unmute === 'function') adapter.unmute();
+            if (typeof adapter.setVolume === 'function') adapter.setVolume(val);
+          }
+        }
+        syncCustomVolumeUi();
+      });
+    }
+    if (customClickStage) {
+      customClickStage.addEventListener('click', () => {
+        showCustomHud();
+        if (customClickTimer) {
+          clearTimeout(customClickTimer);
+          customClickTimer = null;
+          return;
+        }
+        customClickTimer = setTimeout(() => {
+          customClickTimer = null;
+          togglePlayPause({ showCenterPulse: true });
+        }, 220);
+      });
+      customClickStage.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        if (customClickTimer) {
+          clearTimeout(customClickTimer);
+          customClickTimer = null;
+        }
+        toggleFullscreen();
+      });
+    }
+    if (customPlayerLayer) {
+      customPlayerLayer.addEventListener('pointermove', () => showCustomHud());
+      customPlayerLayer.addEventListener('touchstart', () => showCustomHud(), { passive: true });
+    }
+    if (customHud) {
+      customHud.addEventListener('pointerenter', () => {
+        isPointerOverCustomHud = true;
+        showCustomHud();
+      });
+      customHud.addEventListener('pointerleave', () => {
+        isPointerOverCustomHud = false;
+        scheduleCustomHudAutoHide();
+      });
+    }
+    if (customPlayerToggle) {
+      customPlayerToggle.addEventListener('change', async () => {
+        classicPlayerMode = Boolean(customPlayerToggle.checked);
+        customPlayerBetaEnabled = !classicPlayerMode;
+        customPlayerToggle.setAttribute('aria-checked', String(classicPlayerMode));
+        try {
+          localStorage.setItem(WT_CLASSIC_PLAYER_KEY, classicPlayerMode ? '1' : '0');
+        } catch (_) {}
+        updateCustomPlayerUiState(roomState);
+        if (roomState && !roomState.closed && roomState.media && roomState.media.provider === 'youtube') {
+          if (adapter && adapter.ready) {
+            if (typeof adapter.getVolume === 'function') {
+              const v = adapter.getVolume();
+              if (v !== null) savedPlayerVolume = v;
+            }
+            if (typeof adapter.isMuted === 'function') {
+              savedPlayerMuted = Boolean(adapter.isMuted());
+            }
+          }
+          destroyAdapter();
+          await applyAuthoritativeRoomState(roomState, { forceApply: true });
+          showOperationalToast(
+            classicPlayerMode
+              ? 'Player clássico do YouTube ativado'
+              : 'Player Cine Pompeia ativado'
+          );
+        }
+        updateDebugSnapshot();
       });
     }
 
