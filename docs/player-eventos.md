@@ -1,0 +1,5 @@
+1. Na fila compartilhada do YouTube, o anfitrião envia `next` ou `prev` como `action` pelo evento `wt_command` ou por `POST /api/watch-together/rooms/:roomId/command`.
+2. Envie `{action,eventId,currentQueueItemId,baseVersion}` com o ID da reprodução de origem e a versão de `state.version`; no HTTP inclua `participantId` e `participantToken`. Convidados recebem `403 HOST_ONLY`.
+3. No fim do vídeo, envie `ended` com a mesma identidade de origem. Reenvios e eventos vencidos retornam o estado vigente; preserve a identidade capturada para cliques duplos e callbacks atrasados.
+4. Leia `state.hasNext`, `hasPrev`, `currentIndex` (base zero) e `total`. Após 5 s, `prev` reinicia o atual; antes ou exatamente aos 5 s, volta um item. Nos limites, o comando retorna `unchanged` e o botão correspondente fica desabilitado.
+5. A troca publica `wt_state` com novo `currentQueueItemId` e relógio iniciado em zero. Use `playback.expectedPositionSec` e `serverNowMs` na entrada tardia e atualize Anterior quando o relógio local sincronizado ultrapassar 5 s.
