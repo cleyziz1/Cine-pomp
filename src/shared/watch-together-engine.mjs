@@ -664,26 +664,54 @@ export class WatchTogetherManager {
   advanceQueue(room, participant, now) {
     const [next, ...remaining] = room.queue || [];
     if (!next) return false;
+    if (room.media.provider === 'youtube') {
+      const current = { media: room.media, addedBy: room.currentAddedBy || room.hostId };
+      room.queueHistory = [...(room.queueHistory || []), current].slice(-MAX_PLAYLIST_ITEMS);
+    }
     room.queue = remaining;
     room.queueVersion = (room.queueVersion || 0) + 1;
-    room.currentQueueItemId = next.id;
-    room.media = buildNormalizedRoomMedia(next.media);
+    this.startQueueItem(room, next, participant, now);
+    return true;
+  }
+
+  startQueueItem(room, item, participant, now) {
+    room.currentQueueItemId = item.id;
+    room.currentAddedBy = item.addedBy;
+    room.media = buildNormalizedRoomMedia(item.media);
     room.sessionState = SESSION_STATES.PLAYING;
     room.playback = {
-      status: 'playing', ended: false, basePositionSec: room.media.startSeconds || 0,
+      status: 'playing', ended: false, basePositionSec: 0,
       serverTimestampMs: now, playbackRate: 1, durationSec: room.media.durationSec || 0,
       updatedBy: participant.name
     };
+  }
+
+  previousQueueItem(room, participant, now) {
+    const restart = computeExpectedPlaybackPosition(room.playback, now) > 5;
+    if (!restart && !room.queueHistory?.length) return false;
+    const visitId = `${room.roomId}:visit:${room.version + 1}`;
+    let target = { media: room.media, addedBy: room.currentAddedBy || room.hostId };
+    if (!restart) {
+      const current = { ...target, id: visitId + ':forward' };
+      room.queue = [current, ...(room.queue || [])];
+      target = room.queueHistory.pop();
+    }
+    room.queueVersion = (room.queueVersion || 0) + 1;
+    this.startQueueItem(room, { ...target, id: visitId }, participant, now);
     return true;
   }
 
   applyCommand(roomId, payload = {}, resolvedQueueItems = null) {
     const normId = normalizeWatchTogetherRoomId(roomId);
-    const action = String(payload.action || '').trim();
+    const requestedAction = String(payload.action || '').trim();
+    let action = requestedAction;
+    if (action === 'next') action = 'playback_next';
+    if (action === 'playback_prev') action = 'prev';
+    const navigation = action === 'playback_next' || action === 'prev';
     if (normId && this.closedRoomTombstones.has(normId) && !this.rooms.has(normId)) {
       return { ok: false, status: 410, code: 'ROOM_CLOSED', error: 'Esta sala já foi encerrada.' };
     }
-    const queueAction = action.startsWith('queue_') || action === 'playback_next' || action === 'playback_failed';
+    const queueAction = action.startsWith('queue_') || navigation || action === 'playback_failed';
     const room = queueAction ? this.rooms.get(normId) : this.ensureRoomOrRehydrate(roomId, payload);
     if (!room) {
       return { ok: false, status: 404, code: 'ROOM_NOT_FOUND', error: 'Sala não encontrada.' };
@@ -715,6 +743,9 @@ export class WatchTogetherManager {
       return { ok: false, status: 429, code: 'RATE_LIMITED', error: 'Muitos comandos em sequência. Aguarde um segundo.' };
     }
 
+    if (navigation && participant.participantId !== room.hostId) {
+      return { ok: false, status: 403, code: 'HOST_ONLY', error: 'Apenas o anfitrião pode navegar pela fila.' };
+    }
     const eventId = payload.eventId ? String(payload.eventId).slice(0, 80) : '';
     if (eventId && (room.seenEventIds.has(eventId) || (action !== 'queue_add' && !this.recordEventId(room, eventId)))) {
       return {
@@ -727,13 +758,13 @@ export class WatchTogetherManager {
 
     const now = Date.now();
 
-    const playbackAction = ['play', 'pause', 'seek', 'ended', 'change_video', 'playback_next', 'playback_failed'].includes(action);
+    const playbackAction = ['play', 'pause', 'seek', 'ended', 'change_video', 'playback_next', 'prev', 'playback_failed'].includes(action);
     const currentItemId = this.getCurrentQueueItemId(room);
     const baseVersion = Number(payload.baseVersion);
     if (playbackAction && (
       (payload.currentQueueItemId != null && payload.currentQueueItemId !== currentItemId) ||
       (Number.isSafeInteger(baseVersion) && baseVersion > 0 && baseVersion < (room.lastPlaybackVersion || 0)) ||
-      (['ended', 'playback_failed', 'playback_next'].includes(action) &&
+      (['ended', 'playback_failed', 'playback_next', 'prev'].includes(action) &&
         (room.queueVersion || action !== 'ended') && payload.currentQueueItemId !== currentItemId)
     )) {
       return { ok: true, status: 200, staleIgnored: true, state: this.serializeRoomState(room, now) };
@@ -913,17 +944,21 @@ export class WatchTogetherManager {
       return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
     }
 
-    if (action === 'ended' || action === 'playback_next' || action === 'playback_failed') {
+    if (action === 'ended' || navigation || action === 'playback_failed') {
+      if (navigation && requestedAction !== 'playback_next' && room.media.provider !== 'youtube') {
+        return { ok: true, status: 200, unchanged: true, state: this.serializeRoomState(room, now) };
+      }
       if (action === 'playback_failed' && ![2, 100, 101, 150].includes(payload.errorCode)) {
         return { ok: false, status: 400, code: 'INVALID_PLAYBACK_FAILURE', error: 'Falha permanente de reprodução não confirmada.' };
       }
-      if (room.playback.ended && action !== 'playback_next') {
+      if (room.playback.ended && !navigation) {
         return { ok: true, status: 200, unchanged: true, state: this.serializeRoomState(room, now) };
       }
       if (action === 'playback_failed') {
         this.pushSystemMessage(room, `O YouTube não conseguiu reproduzir o item atual (código ${payload.errorCode}).`, now);
       }
-      if (this.advanceQueue(room, participant, now)) {
+      const moved = action === 'prev' ? this.previousQueueItem(room, participant, now) : this.advanceQueue(room, participant, now);
+      if (moved) {
         room.version += 1;
         room.lastPlaybackVersion = room.version;
         room.lastPlaybackAction = action;
@@ -931,7 +966,7 @@ export class WatchTogetherManager {
         room.lastEventId = eventId;
         return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
       }
-      if (action === 'playback_next') {
+      if (navigation) {
         return { ok: true, status: 200, unchanged: true, state: this.serializeRoomState(room, now) };
       }
       room.sessionState = SESSION_STATES.ENDED;
@@ -1207,6 +1242,8 @@ export class WatchTogetherManager {
       }
       room.sessionState = SESSION_STATES.PAUSED;
       // Substitui integralmente o conteúdo e limpa qualquer estado residual de playlist anterior se o novo for VIDEO
+      room.queueHistory = [];
+      room.currentAddedBy = participant.participantId;
       room.media = buildNormalizedRoomMedia(nextMedia);
       room.currentQueueItemId = `${room.roomId}:manual:${room.version + 1}`;
       room.playback = {
@@ -1329,6 +1366,10 @@ export class WatchTogetherManager {
       lastPauseVersion: room.lastPauseVersion || 0,
       lastPlaybackVersion: room.lastPlaybackVersion || 0,
       lastPlaybackAction: room.lastPlaybackAction || null,
+      hasNext: room.media.provider === 'youtube' && Boolean(room.queue?.length),
+      hasPrev: room.media.provider === 'youtube' && (Boolean(room.queueHistory?.length) || expectedPositionSec > 5),
+      currentIndex: room.queueHistory?.length || 0,
+      total: (room.queueHistory?.length || 0) + 1 + (room.queue?.length || 0),
       queueVersion: room.queueVersion || 0,
       currentQueueItemId: this.getCurrentQueueItemId(room),
       queue: (room.queue || []).map(({ id, media, addedBy }) => ({ id, media: { ...media }, addedBy })),
