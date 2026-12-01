@@ -15,11 +15,16 @@
   const SYNC_RELEASE_BAND_SEC = 0.1;
   const SYNC_HARD_SEEK_SEC = 2.0;
   const SYNC_OK_THRESHOLD_MS = 300;
+  const SYNC_WARN_THRESHOLD_MS = 800;
+  const SYNC_RED_PERSIST_MS = 3000;
+  const HARD_SEEK_COOLDOWN_MS = 5000;
+  const PLAY_PAUSE_DEBOUNCE_MS = 300;
+  const FS_HUD_AUTOHIDE_MS = 3000;
   const DRIFT_TOLERANCE_SEC = SYNC_DEADBAND_SEC;
   const DRIFT_CHECK_INTERVAL_MS = 400;
   const HOST_SYNC_HEARTBEAT_MS = 1000;
   const CLOCK_RECALIBRATION_INTERVAL_MS = 45000;
-  const READY_BARRIER_TIMEOUT_MS = 900;
+  const READY_BARRIER_TIMEOUT_MS = 500;
   const HEARTBEAT_INTERVAL_MS = 12000;
   const POLL_FALLBACK_INTERVAL_MS = 1500;
   const REMOTE_GUARD_WINDOW_MS = 950;
@@ -1312,11 +1317,22 @@
     const customPlayerToggle = document.getElementById('wtCustomPlayerToggle');
     const customClickStage = document.getElementById('wtCustomClickStage');
     const customCenterFeedback = document.getElementById('wtCustomCenterFeedback');
+    const controlsDock = document.getElementById('wtControlsDock');
+    const fsMiniProgressFill = document.getElementById('wtFsMiniProgressFill');
+    const moreMenuWrap = document.getElementById('wtMoreMenuWrap');
+    const moreMenuBtn = document.getElementById('wtMoreMenuBtn');
+    const moreMenuPopover = document.getElementById('wtMoreMenuPopover');
+    const closeRoomConfirmRow = document.getElementById('wtCloseRoomConfirmRow');
+    const closeRoomConfirmBtn = document.getElementById('wtCloseRoomConfirmBtn');
+    const closeRoomCancelBtn = document.getElementById('wtCloseRoomCancelBtn');
     const playerVolume = document.getElementById('wtPlayerVolume');
     const customMuteBtn = document.getElementById('wtCustomMuteBtn');
     const customVolumeSlider = document.getElementById('wtCustomVolumeSlider');
     let customClickTimer = null;
     let customFeedbackTimer = null;
+    let fsHudHideTimer = null;
+    let isPointerOverFsControls = false;
+    let isVolumeDragging = false;
     function resolveInitialClassicPlayerMode() {
       try {
         const qp = new URLSearchParams(window.location.search).get('player');
@@ -1364,6 +1380,11 @@
     let serverClockOffsetMs = 0;
     let hasCalibratedWtClock = false;
     let lastRealDriftMs = null;
+    let driftSamplesWindow = [];
+    let highDriftSinceMs = 0;
+    let lastHardSeekAt = 0;
+    let lastPlayPauseCmdAt = 0;
+    let lastBufferingEndedAt = 0;
     let isNudgingPlaybackRate = false;
     let wsClockSamples = [];
     let lastEstimatedSyncDelayMs = null;
@@ -1683,12 +1704,25 @@
       if (mode === 'reconnecting') syncStatusPill.classList.add('reconnecting');
       if (mode === 'error') syncStatusPill.classList.add('error');
       if (mode === 'connected' && Number.isFinite(lastRealDriftMs)) {
-        if (lastRealDriftMs > SYNC_OK_THRESHOLD_MS) {
+        const ms = Math.max(0, Math.round(lastRealDriftMs));
+        if (ms > SYNC_WARN_THRESHOLD_MS) {
+          if (!highDriftSinceMs) highDriftSinceMs = Date.now();
+          if (Date.now() - highDriftSinceMs > SYNC_RED_PERSIST_MS) {
+            syncStatusPill.classList.add('error');
+            syncStatusText.textContent = `Dessincronizado • ~${ms} ms`;
+            return;
+          }
           syncStatusPill.classList.add('reconnecting');
-          syncStatusText.textContent = `Ajustando • ${Math.round(lastRealDriftMs)} ms`;
+          syncStatusText.textContent = `Ajustando • ~${ms} ms`;
           return;
         }
-        syncStatusText.textContent = `${text} • ~${Math.max(0, Math.round(lastRealDriftMs))} ms`;
+        highDriftSinceMs = 0;
+        if (ms >= SYNC_OK_THRESHOLD_MS) {
+          syncStatusPill.classList.add('reconnecting');
+          syncStatusText.textContent = `Ajustando • ~${ms} ms`;
+          return;
+        }
+        syncStatusText.textContent = `${text} • ~${ms} ms`;
         return;
       }
       const delaySuffix =
@@ -1708,15 +1742,56 @@
     }
 
     function updateRealSyncIndicator() {
+      if (isSeekingSlider) return;
+      if (adapter && adapter.ready && adapter.getPlaybackState() === 'buffering') return;
       const driftSec = measureRealDriftSec();
       if (!Number.isFinite(driftSec)) {
         lastRealDriftMs = null;
         return;
       }
-      lastRealDriftMs = Math.round(Math.abs(driftSec) * 1000);
+      const rawMs = Math.round(Math.abs(driftSec) * 1000);
+      driftSamplesWindow.push(rawMs);
+      if (driftSamplesWindow.length > 5) driftSamplesWindow.shift();
+      const sorted = driftSamplesWindow.slice().sort((a, b) => a - b);
+      lastRealDriftMs = sorted[Math.floor(sorted.length / 2)];
       if (lastSyncBadgeMode === 'connected') {
         setSyncBadge('connected', lastSyncBadgeBaseText);
       }
+    }
+
+    function isFullscreenActive() {
+      return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    }
+
+    function scheduleFsHudAutoHide() {
+      if (fsHudHideTimer) {
+        clearTimeout(fsHudHideTimer);
+        fsHudHideTimer = null;
+      }
+      if (!playerShell || !isFullscreenActive()) {
+        if (playerShell) playerShell.classList.remove('wt-fs-hud-hidden');
+        return;
+      }
+      const isPlaying = Boolean(roomState && roomState.playback && roomState.playback.status === 'playing');
+      const menuOpen = Boolean(moreMenuPopover && !moreMenuPopover.classList.contains('hidden'));
+      if (!isPlaying || isPointerOverFsControls || isSeekingSlider || isVolumeDragging || menuOpen) {
+        playerShell.classList.remove('wt-fs-hud-hidden');
+        return;
+      }
+      fsHudHideTimer = setTimeout(() => {
+        if (!playerShell || !isFullscreenActive()) return;
+        const stillPlaying = Boolean(roomState && roomState.playback && roomState.playback.status === 'playing');
+        const stillMenuOpen = Boolean(moreMenuPopover && !moreMenuPopover.classList.contains('hidden'));
+        if (stillPlaying && !isPointerOverFsControls && !isSeekingSlider && !isVolumeDragging && !stillMenuOpen) {
+          playerShell.classList.add('wt-fs-hud-hidden');
+        }
+      }, FS_HUD_AUTOHIDE_MS);
+    }
+
+    function showFsHud() {
+      if (!playerShell) return;
+      playerShell.classList.remove('wt-fs-hud-hidden');
+      scheduleFsHudAutoHide();
     }
 
     function resetPlaybackRateToBase() {
@@ -2261,9 +2336,18 @@
       renderSharedQueue(state, canCtrl);
       if (controlModeBtn) {
         controlModeBtn.classList.toggle('hidden', !isHost);
-        controlModeBtn.textContent = state.controlMode === 'everyone' ? '🔓 Todos controlam' : '👑 Só anfitrião';
+        const ico = controlModeBtn.querySelector('.wt-btn-ico');
+        const lbl = controlModeBtn.querySelector('.wt-btn-label');
+        const isEveryone = state.controlMode === 'everyone';
+        if (ico && lbl) {
+          ico.textContent = isEveryone ? '🔓' : '👑';
+          lbl.textContent = isEveryone ? ' Todos controlam' : ' Só anfitrião';
+        } else {
+          controlModeBtn.textContent = isEveryone ? '🔓 Todos controlam' : '👑 Só anfitrião';
+        }
       }
       if (closeRoomBtn) closeRoomBtn.classList.toggle('hidden', !isHost);
+      scheduleFsHudAutoHide();
 
       renderPlaylistUi(state, canCtrl, syncSupported);
 
@@ -2991,6 +3075,7 @@
     }
 
     function observeYouTubeSeek() {
+      if (!classicPlayerMode) return false;
       if (!roomState || roomState.closed || !adapter?.ready || roomState.media?.provider !== 'youtube' ||
           !iCanControl() || isUnderRemoteGuard() || isSeekingSlider || adapter.isPlayingAdHeuristic()) {
         lastYouTubeProgress = null;
@@ -3048,6 +3133,7 @@
       }
 
       if (nextState === 'buffering') {
+        lastBufferingEndedAt = Date.now() + 2500;
         if (sessionState !== 'CLOSED') sessionState = 'BUFFERING';
         return;
       }
@@ -3086,12 +3172,19 @@
         return;
       }
 
-      // Se o anfitrião pausar manualmente dentro do iframe mesmo durante a janela remoteGuard,
-      // respeitamos a pausa (nunca ignoramos uma pausa explícita enquanto estava tocando!).
-      const isManualHostPause =
-        nextState === 'paused' && iCanControl() && roomState.playback.status === 'playing' && Date.now() >= enforcePausedUntil;
+      // No Player Cine Pompeia (camada própria cobrindo o iframe), eventos internos do YouTube
+      // (buffering, stall, seekTo, foco de aba) JAMAIS são retransmitidos como play/pause à sala.
+      if (isCustomPlayerActiveForCurrentMedia()) {
+        if (nextState === 'playing' && roomState.playback.status === 'paused') {
+          setRemoteGuard(1000);
+          if (adapter && adapter.ready) adapter.pause();
+        }
+        return;
+      }
 
-      if (isUnderRemoteGuard() && !isManualHostPause) return;
+      // Modo Player clássico: respeita remoteGuard e janela pós-buffering para impedir pausas em cascata
+      if (isUnderRemoteGuard()) return;
+      if (nextState === 'paused' && Date.now() < lastBufferingEndedAt) return;
 
       if (!iCanControl()) {
         // Convidado sem permissão em sala "só anfitrião": se servidor está PAUSED e player tocou, re-pausa
@@ -3107,7 +3200,6 @@
 
       if (nextState === 'playing' && roomState.playback.status !== 'playing') {
         if (Date.now() < pendingLocalPauseUntil) {
-          // Ignora eco tardio de play logo após comando de pausa
           schedulePauseEnforcement(1600);
           return;
         }
@@ -3322,12 +3414,19 @@
         const absDrift = Math.abs(signedDrift);
         const baseRate = Number(roomState.playback.playbackRate) || 1;
 
-        // Correção suave em 3 faixas: <=0.25s ignora (solta rate em <=0.10s), 0.25s..2.0s ajusta playbackRate, >2.0s seek direto
+        // Correção local suave em 3 faixas: <=0.25s ignora (solta rate em <=0.10s), 0.25s..2.0s ajusta playbackRate, >2.0s seek com cooldown de 5s
         if (absDrift > SYNC_HARD_SEEK_SEC) {
-          resetPlaybackRateToBase();
-          setRemoteGuard(1100);
-          adapter.seek(expected);
-          if (pState !== 'playing') adapter.play();
+          if (Date.now() - lastHardSeekAt >= HARD_SEEK_COOLDOWN_MS) {
+            lastHardSeekAt = Date.now();
+            resetPlaybackRateToBase();
+            setRemoteGuard(1200);
+            adapter.seek(expected);
+            if (pState !== 'playing') adapter.play();
+          } else if (typeof adapter.setPlaybackRate === 'function') {
+            const targetRate = pickSmoothCorrectionRate(signedDrift, baseRate);
+            adapter.setPlaybackRate(targetRate);
+            isNudgingPlaybackRate = Math.abs(targetRate - baseRate) > 0.005;
+          }
         } else if (absDrift > SYNC_DEADBAND_SEC || (isNudgingPlaybackRate && absDrift > SYNC_RELEASE_BAND_SEC)) {
           if (typeof adapter.setPlaybackRate === 'function') {
             const targetRate = pickSmoothCorrectionRate(signedDrift, baseRate);
@@ -3356,6 +3455,7 @@
         if (!isSeekingSlider && dur > 0) {
           const pct = String(Math.min(100, Math.max(0, (cur / dur) * 100)));
           seekBar.value = pct;
+          if (fsMiniProgressFill) fsMiniProgressFill.style.width = `${pct}%`;
         }
         const formatted = `${formatSec(cur)} / ${formatSec(dur)}`;
         timeLabel.textContent = formatted;
@@ -3790,9 +3890,13 @@
 
     function togglePlayPause() {
       if (!iCanControl() || !roomState || roomState.closed) return;
+      const now = Date.now();
+      if (now - lastPlayPauseCmdAt < PLAY_PAUSE_DEBOUNCE_MS) return;
+      lastPlayPauseCmdAt = now;
       const cur = adapter ? adapter.getCurrentTime() : computeServerExpectedSec(roomState.playback);
       const dur = adapter ? adapter.getDuration() : 0;
       const nextAction = roomState.playback.status === 'playing' ? 'pause' : 'play';
+      showFsHud();
       sendRoomCommand(nextAction, { currentTime: cur, durationSec: dur });
     }
 
@@ -4055,7 +4159,16 @@
         if (customFeedbackTimer) clearTimeout(customFeedbackTimer);
         customFeedbackTimer = setTimeout(() => customCenterFeedback.classList.remove('pulse'), 420);
       };
-      customClickStage.addEventListener('click', () => {
+      customClickStage.addEventListener('click', (e) => {
+        if (isFullscreenActive() && e.pointerType === 'touch') {
+          if (playerShell && playerShell.classList.contains('wt-fs-hud-hidden')) {
+            showFsHud();
+          } else if (playerShell) {
+            playerShell.classList.add('wt-fs-hud-hidden');
+          }
+          return;
+        }
+        showFsHud();
         if (customClickTimer) {
           clearTimeout(customClickTimer);
           customClickTimer = null;
@@ -4141,8 +4254,69 @@
       });
     }
 
+    const closeMoreMenu = () => {
+      if (moreMenuPopover) moreMenuPopover.classList.add('hidden');
+      if (moreMenuBtn) moreMenuBtn.setAttribute('aria-expanded', 'false');
+      if (closeRoomConfirmRow) closeRoomConfirmRow.classList.add('hidden');
+      scheduleFsHudAutoHide();
+    };
+
+    if (moreMenuBtn && moreMenuPopover) {
+      moreMenuBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const willOpen = moreMenuPopover.classList.contains('hidden');
+        moreMenuPopover.classList.toggle('hidden', !willOpen);
+        moreMenuBtn.setAttribute('aria-expanded', String(willOpen));
+        if (closeRoomConfirmRow) closeRoomConfirmRow.classList.add('hidden');
+        showFsHud();
+      });
+      document.addEventListener('click', (e) => {
+        if (moreMenuWrap && !moreMenuWrap.contains(e.target)) {
+          closeMoreMenu();
+        }
+      });
+    }
+
+    if (playerShell) {
+      playerShell.addEventListener('pointermove', (e) => {
+        if (isFullscreenActive() && e.pointerType !== 'touch') showFsHud();
+      });
+      document.addEventListener('keydown', () => {
+        if (isFullscreenActive()) showFsHud();
+      });
+      document.addEventListener('fullscreenchange', () => showFsHud());
+      document.addEventListener('webkitfullscreenchange', () => showFsHud());
+    }
+
+    for (const hoverEl of [controlsDock, fsExitBtn]) {
+      if (!hoverEl) continue;
+      hoverEl.addEventListener('pointerenter', () => {
+        isPointerOverFsControls = true;
+        showFsHud();
+      });
+      hoverEl.addEventListener('pointerleave', () => {
+        isPointerOverFsControls = false;
+        scheduleFsHudAutoHide();
+      });
+    }
+
+    if (customVolumeSlider) {
+      customVolumeSlider.addEventListener('pointerdown', () => {
+        isVolumeDragging = true;
+        showFsHud();
+      });
+      const endVolDrag = () => {
+        if (!isVolumeDragging) return;
+        isVolumeDragging = false;
+        scheduleFsHudAutoHide();
+      };
+      customVolumeSlider.addEventListener('pointerup', endVolDrag);
+      customVolumeSlider.addEventListener('change', endVolDrag);
+    }
+
     if (changeVideoToggleBtn && changeVideoBar) {
       changeVideoToggleBtn.addEventListener('click', () => {
+        closeMoreMenu();
         changeVideoBar.classList.toggle('hidden');
         if (changeVideoError) changeVideoError.classList.add('hidden');
         if (!changeVideoBar.classList.contains('hidden') && changeVideoInput) {
@@ -4241,27 +4415,52 @@
       });
     }
 
-    if (closeRoomBtn) {
-      closeRoomBtn.addEventListener('click', async () => {
-        if (!iAmHost() || !activeRoomId || roomClosedPermanently) return;
-        const prevText = closeRoomBtn.textContent;
-        closeRoomBtn.disabled = true;
-        closeRoomBtn.textContent = 'Encerrando...';
-        try {
-          const res = await sendRoomCommand('close_room', {});
-          if (res && (res.ok || res.closed)) {
-            finalizeClosedRoomUi();
-          } else {
-            setSyncBadge('error', (res && res.error) || 'Erro ao encerrar sala');
-            showPlayerError(
-              'Não foi possível encerrar a sala no servidor',
-              (res && res.error) || 'Verifique sua conexão e tente novamente.'
-            );
-          }
-        } finally {
-          closeRoomBtn.disabled = false;
-          closeRoomBtn.textContent = prevText;
+    const executeCloseRoom = async () => {
+      if (!iAmHost() || !activeRoomId || roomClosedPermanently) return;
+      closeMoreMenu();
+      const prevText = closeRoomBtn ? closeRoomBtn.textContent : '';
+      if (closeRoomBtn) closeRoomBtn.disabled = true;
+      try {
+        const res = await sendRoomCommand('close_room', {});
+        if (res && (res.ok || res.closed)) {
+          finalizeClosedRoomUi();
+        } else {
+          setSyncBadge('error', (res && res.error) || 'Erro ao encerrar sala');
+          showPlayerError(
+            'Não foi possível encerrar a sala no servidor',
+            (res && res.error) || 'Verifique sua conexão e tente novamente.'
+          );
         }
+      } finally {
+        if (closeRoomBtn) {
+          closeRoomBtn.disabled = false;
+          if (prevText) closeRoomBtn.textContent = prevText;
+        }
+      }
+    };
+
+    if (closeRoomBtn) {
+      closeRoomBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!iAmHost() || !activeRoomId || roomClosedPermanently) return;
+        if (closeRoomConfirmRow) {
+          closeRoomConfirmRow.classList.remove('hidden');
+          showFsHud();
+        } else {
+          executeCloseRoom();
+        }
+      });
+    }
+    if (closeRoomConfirmBtn) {
+      closeRoomConfirmBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        executeCloseRoom();
+      });
+    }
+    if (closeRoomCancelBtn) {
+      closeRoomCancelBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (closeRoomConfirmRow) closeRoomConfirmRow.classList.add('hidden');
       });
     }
 

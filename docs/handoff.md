@@ -1,12 +1,11 @@
-# Handoff — Cine Pompeia (Controles, Player Próprio e Super Sincronia)
+# Handoff — Cine Pompeia (Tela Cheia HUD, Menu ⋯ e Sincronia Estável)
 
-- **Entregue na `main`:** PR #60 (`next`/`prev` + `docs/player-eventos.md`), PR #61 (barra `[⏮ Anterior] [-10s] [▶ Reproduzir/Pausar] [+10s] [⏭ Próximo] [Ressincronizar] [Tela cheia]`, Player Cine Pompeia padrão com interruptor `Player clássico`), PR #62 (unificação da barra) e Super Sincronia (este PR).
-- **Eventos (`wt_command` / `POST /api/watch-together/rooms/:roomId/command`):** `play`, `pause`, `seek`, `next` (`playback_next`), `prev` (`playback_prev`), `ended`, `heartbeat`, `queue_add`, `queue_remove`, `queue_reorder`, `change_video`, `set_control_mode`, `close_room`; ping/pong via `wt_ping`/`wt_pong` (WT) e `clock_ping` (Filmes).
-- **Regras da fila:** só o anfitrião navega (`403 HOST_ONLY` p/ convidados); `prev` >5s reinicia o atual em 0s, <=5s volta ao anterior; `currentQueueItemId` + `baseVersion` + trava local `navCommandInFlight` bloqueiam clique duplo e `ended` concorrente.
-- **Player Cine Pompeia:** padrão ligado (`localStorage` `cine_pompeia_wt_classic_player='1'` ativa `Player clássico`), YouTube IFrame API oficial (`controls=0&modestbranding=1&rel=0&disablekb=1&iv_load_policy=3&playsinline=1`), `pointer-events: none` no iframe, clique=play/pause, duplo clique=tela cheia.
-- **Parâmetros Super Sincronia (WT e Filmes):**
-  - Calibração de relógio: rajada de 5 pings na conexão (menor RTT) + recalibração de 3 pings a cada `45s`.
-  - Batimento leve do anfitrião: `1000ms` (WT corrige âncora no motor se drift do host >= `0.35s`; Filmes envia `playback_heartbeat`).
-  - Correção suave: deadband `<= 0.25s` (solta rate em `<= 0.10s`), ajuste de velocidade `0.25s..2.0s` (`1.05`/`0.95` em `<video>`, menor passo suportado no YouTube), seek direto `> 2.0s`, barreira de pronto `<= 900ms`.
-  - Indicador: mostra drift real em ms contra o relógio autoritativo; acima de `300ms` muda para `Ajustando • X ms` (nunca exibe `Sincronizado`).
-- **Pendências p/ Codex:** opcionalmente adicionar um botão/telemetria agregada de drift máximo da sala no backend se quiser exibir o pior participante para o anfitrião.
+- **Entregue na `main`:** PRs #60–#63 + este PR (`v9.4.0`): overlay HUD em tela cheia (100% vídeo, auto-hide 3s com fade+translateY, cursor oculto, botão sair discreto `✕`, barra fina 2px na base), 3 grupos de controles (esq: volume; centro: `⏮ -10s ▶/⏸ +10s ⏭`; dir: `🔄 👑 ⛶ ⋯` com Adicionar/Trocar, Sair e Encerrar sala com confirmação inline) e correções definitivas de sincronia.
+- **Causas encontradas na sincronia:**
+  1. `handleLocalPlayerStateChange` retransmitia `paused` interno do YouTube (buffering/seekTo/foco) como `pause` para toda a sala (`isManualHostPause` burlava `remoteGuard`). **Fix:** no Player Cine Pompeia, eventos internos do iframe nunca emitem play/pause; no modo clássico respeita `remoteGuard` + janela pós-buffering (`2500ms`).
+  2. `observeYouTubeSeek` rodava no Player Cine Pompeia e convertia saltos de buffering em `seek` remoto. **Fix:** desativado fora do modo clássico.
+  3. Seeks repetidos (>2s) sem cooldown geravam loop de buffering e picos de 1000–1800ms. **Fix:** cooldown de `5000ms` entre seeks duros + ajuste de velocidade no intervalo.
+  4. Indicador usava amostra crua instantânea. **Fix:** mediana das últimas 5 amostras (ignora buffering/arraste); verde `<300ms`, amarelo `300–800ms` (`Ajustando`), vermelho só se `>800ms` por `>3000ms`.
+- **Parâmetros atuais:** rajada 5 pings + recalibração `45s`; batimento host `1000ms`; deadband `<=0,25s` (solta rate `<=0,10s`); nudge `0,25–2,0s`; hard seek `>2,0s` (cooldown `5s`); barreira pronto `<=500ms`; debounce play/pause `300ms`; auto-hide tela cheia `3000ms`.
+- **Eventos (`wt_command` / REST):** `play`, `pause`, `seek`, `next`/`playback_next`, `prev`/`playback_prev`, `ended`, `heartbeat`, `queue_add`, `queue_remove`, `queue_reorder`, `change_video`, `set_control_mode`, `close_room`, `wt_ping`/`wt_pong`.
+- **Pendências p/ Codex:** opcionalmente expor telemetria agregada de drift por participante no backend e cobrir o menu `⋯` + cooldown 5s em teste unitário dedicado.
