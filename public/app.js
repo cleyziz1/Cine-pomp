@@ -153,12 +153,13 @@
   let alignAfterPlaybackStarts = false;
   let isGuestBuffering = false;
   let isHostBuffering = false;
-  const SYNC_DRIFT_DEADBAND_SEC = 0.3;
+  const SYNC_DRIFT_DEADBAND_SEC = 0.25;
   const SYNC_DRIFT_HARD_SEEK_SEC = 2.0;
   const SYNC_NUDGE_FAST_MULTIPLIER = 1.05;
   const SYNC_NUDGE_SLOW_MULTIPLIER = 0.95;
   const SYNC_CHECK_INTERVAL_MS = 250;
-  const HOST_HEARTBEAT_INTERVAL_MS = 1500;
+  const HOST_HEARTBEAT_INTERVAL_MS = 1000;
+  const CLOCK_RECALIBRATION_INTERVAL_MS = 45000;
   const PRESENCE_HEARTBEAT_INTERVAL_MS = 5000;
   const P2P_STALE_TIMEOUT_MS = 18000;
   const ROOM_DRIFT_TOLERANCE_SEC = SYNC_DRIFT_DEADBAND_SEC;
@@ -175,6 +176,7 @@
   let sessionClockInterval = null;
   let syncCheckInterval = null;
   let hostHeartbeatInterval = null;
+  let clockRecalibrationInterval = null;
   let presenceHeartbeatInterval = null;
   let searchDebounceTimer = null;
 
@@ -1289,6 +1291,14 @@
   }
 
   function calibrateServerClock() {
+    if (!clockRecalibrationInterval) {
+      clockRecalibrationInterval = setInterval(() => {
+        if (!roomState || isSessionReplaced) return;
+        if (socket?.connected || roomWs?.readyState === WebSocket.OPEN) {
+          calibrateServerClock();
+        }
+      }, CLOCK_RECALIBRATION_INTERVAL_MS);
+    }
     const samples = [];
     let completed = 0;
     const totalProbes = 5;

@@ -11,8 +11,15 @@
 
   const WT_STORAGE_KEY = 'cine_pompeia_wt_session_v1';
   const WT_CLASSIC_PLAYER_KEY = 'cine_pompeia_wt_classic_player';
-  const DRIFT_TOLERANCE_SEC = 1.25;
-  const DRIFT_CHECK_INTERVAL_MS = 2000;
+  const SYNC_DEADBAND_SEC = 0.25;
+  const SYNC_RELEASE_BAND_SEC = 0.1;
+  const SYNC_HARD_SEEK_SEC = 2.0;
+  const SYNC_OK_THRESHOLD_MS = 300;
+  const DRIFT_TOLERANCE_SEC = SYNC_DEADBAND_SEC;
+  const DRIFT_CHECK_INTERVAL_MS = 400;
+  const HOST_SYNC_HEARTBEAT_MS = 1000;
+  const CLOCK_RECALIBRATION_INTERVAL_MS = 45000;
+  const READY_BARRIER_TIMEOUT_MS = 900;
   const HEARTBEAT_INTERVAL_MS = 12000;
   const POLL_FALLBACK_INTERVAL_MS = 1500;
   const REMOTE_GUARD_WINDOW_MS = 950;
@@ -748,6 +755,38 @@
       return this.lastState;
     }
 
+    getAvailablePlaybackRates() {
+      if (!this.ready || !this.player || typeof this.player.getAvailablePlaybackRates !== 'function') {
+        return [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+      }
+      try {
+        const rates = this.player.getAvailablePlaybackRates();
+        return Array.isArray(rates) && rates.length > 0 ? rates : [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+      } catch (_) {
+        return [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+      }
+    }
+
+    getPlaybackRate() {
+      if (!this.ready || !this.player || typeof this.player.getPlaybackRate !== 'function') return 1;
+      try {
+        const r = Number(this.player.getPlaybackRate());
+        return Number.isFinite(r) && r > 0 ? r : 1;
+      } catch (_) {
+        return 1;
+      }
+    }
+
+    setPlaybackRate(rate) {
+      const target = Number(rate);
+      if (!Number.isFinite(target) || target <= 0) return;
+      this._runWhenReady(() => {
+        if (typeof this.player.setPlaybackRate === 'function') {
+          this.player.setPlaybackRate(target);
+        }
+      });
+    }
+
     mute() {
       this._runWhenReady(() => this.player.mute());
     }
@@ -1123,6 +1162,19 @@
     getPlaybackState() {
       return this.lastState;
     }
+    getAvailablePlaybackRates() {
+      return [0.95, 1, 1.05];
+    }
+    getPlaybackRate() {
+      return this.video && Number.isFinite(this.video.playbackRate) && this.video.playbackRate > 0 ? this.video.playbackRate : 1;
+    }
+    setPlaybackRate(rate) {
+      if (this.video && Number.isFinite(Number(rate)) && Number(rate) > 0) {
+        try {
+          this.video.playbackRate = Number(rate);
+        } catch (_) {}
+      }
+    }
     mute() {
       if (this.video) this.video.muted = true;
     }
@@ -1258,9 +1310,13 @@
     // Preferência local do player e volume.
     const customPlayerSwitchWrap = document.getElementById('wtCustomPlayerSwitchWrap');
     const customPlayerToggle = document.getElementById('wtCustomPlayerToggle');
+    const customClickStage = document.getElementById('wtCustomClickStage');
+    const customCenterFeedback = document.getElementById('wtCustomCenterFeedback');
     const playerVolume = document.getElementById('wtPlayerVolume');
     const customMuteBtn = document.getElementById('wtCustomMuteBtn');
     const customVolumeSlider = document.getElementById('wtCustomVolumeSlider');
+    let customClickTimer = null;
+    let customFeedbackTimer = null;
     function resolveInitialClassicPlayerMode() {
       try {
         const qp = new URLSearchParams(window.location.search).get('player');
@@ -1299,10 +1355,17 @@
     let wtWebSocket = null;
     let pollTimer = null;
     let heartbeatTimer = null;
+    let hostSyncTimer = null;
+    let clockRecalTimer = null;
+    let readyBarrierTimer = null;
     let driftTimer = null;
     let uiTickTimer = null;
     let reconnectTimer = null;
     let serverClockOffsetMs = 0;
+    let hasCalibratedWtClock = false;
+    let lastRealDriftMs = null;
+    let isNudgingPlaybackRate = false;
+    let wsClockSamples = [];
     let lastEstimatedSyncDelayMs = null;
     let lastSyncBadgeMode = 'reconnecting';
     let lastSyncBadgeBaseText = 'Conectando...';
@@ -1523,6 +1586,9 @@
         playerState: adapter ? adapter.getPlaybackState() : 'none',
         serverClockOffsetMs: Math.round(serverClockOffsetMs),
         estimatedSyncDelayMs: lastEstimatedSyncDelayMs,
+        realDriftMs: lastRealDriftMs,
+        isSyncedWithin300ms: lastRealDriftMs !== null ? lastRealDriftMs <= SYNC_OK_THRESHOLD_MS : null,
+        playbackRate: adapter && typeof adapter.getPlaybackRate === 'function' ? adapter.getPlaybackRate() : 1,
         customPlayerActive: Boolean(isCustomPlayerActiveForCurrentMedia()),
         hasPrev: Boolean(playlistPrevBtn && !playlistPrevBtn.disabled),
         hasNext: Boolean(playlistNextBtn && !playlistNextBtn.disabled),
@@ -1602,6 +1668,9 @@
       if (playerShell) {
         playerShell.classList.toggle('wt-custom-player-active', active);
       }
+      if (customClickStage) {
+        customClickStage.classList.toggle('hidden', !active);
+      }
       playerVolume?.classList.toggle('hidden', !active);
       syncCustomVolumeUi();
     }
@@ -1613,11 +1682,133 @@
       syncStatusPill.classList.remove('reconnecting', 'error');
       if (mode === 'reconnecting') syncStatusPill.classList.add('reconnecting');
       if (mode === 'error') syncStatusPill.classList.add('error');
+      if (mode === 'connected' && Number.isFinite(lastRealDriftMs)) {
+        if (lastRealDriftMs > SYNC_OK_THRESHOLD_MS) {
+          syncStatusPill.classList.add('reconnecting');
+          syncStatusText.textContent = `Ajustando • ${Math.round(lastRealDriftMs)} ms`;
+          return;
+        }
+        syncStatusText.textContent = `${text} • ~${Math.max(0, Math.round(lastRealDriftMs))} ms`;
+        return;
+      }
       const delaySuffix =
         mode === 'connected' && Number.isFinite(lastEstimatedSyncDelayMs)
           ? ` • ~${Math.max(0, Math.round(lastEstimatedSyncDelayMs))} ms`
           : '';
       syncStatusText.textContent = `${text}${delaySuffix}`;
+    }
+
+    function measureRealDriftSec() {
+      if (!roomState || roomState.closed || !adapter || !adapter.ready) return NaN;
+      if (adapter.capabilities && adapter.capabilities.sync === false) return NaN;
+      const expected = computeServerExpectedSec(roomState.playback);
+      const actual = adapter.getCurrentTime();
+      if (!Number.isFinite(expected) || !Number.isFinite(actual)) return NaN;
+      return actual - expected;
+    }
+
+    function updateRealSyncIndicator() {
+      const driftSec = measureRealDriftSec();
+      if (!Number.isFinite(driftSec)) {
+        lastRealDriftMs = null;
+        return;
+      }
+      lastRealDriftMs = Math.round(Math.abs(driftSec) * 1000);
+      if (lastSyncBadgeMode === 'connected') {
+        setSyncBadge('connected', lastSyncBadgeBaseText);
+      }
+    }
+
+    function resetPlaybackRateToBase() {
+      const baseRate = Number(roomState && roomState.playback && roomState.playback.playbackRate) || 1;
+      if (adapter && adapter.ready && typeof adapter.setPlaybackRate === 'function') {
+        const curRate = typeof adapter.getPlaybackRate === 'function' ? adapter.getPlaybackRate() : 1;
+        if (Math.abs(curRate - baseRate) > 0.005) {
+          adapter.setPlaybackRate(baseRate);
+        }
+      }
+      isNudgingPlaybackRate = false;
+    }
+
+    function pickSmoothCorrectionRate(driftSec, baseRate = 1) {
+      // driftSec = actual - expected (negativo = atrasado -> acelerar; positivo = adiantado -> desacelerar)
+      const wantFaster = driftSec < 0;
+      const available =
+        adapter && typeof adapter.getAvailablePlaybackRates === 'function'
+          ? adapter.getAvailablePlaybackRates()
+          : [0.95, 1, 1.05];
+      if (available.includes(1.05) && available.includes(0.95)) {
+        return wantFaster ? Number((baseRate * 1.05).toFixed(3)) : Number((baseRate * 0.95).toFixed(3));
+      }
+      const candidates = available
+        .filter((r) => (wantFaster ? r > baseRate + 0.01 : r < baseRate - 0.01))
+        .sort((a, b) => Math.abs(a - baseRate) - Math.abs(b - baseRate));
+      return candidates.length > 0 ? candidates[0] : baseRate;
+    }
+
+    function scheduleReadyBarrierAlign() {
+      if (readyBarrierTimer) {
+        clearTimeout(readyBarrierTimer);
+        readyBarrierTimer = null;
+      }
+      const startedAt = Date.now();
+      const pollReady = () => {
+        if (!roomState || roomState.closed || roomClosedPermanently || !adapter || !adapter.ready) return;
+        if (roomState.playback.status !== 'playing') return;
+        const pState = adapter.getPlaybackState();
+        const elapsed = Date.now() - startedAt;
+        if (pState === 'playing' || elapsed >= READY_BARRIER_TIMEOUT_MS) {
+          const expected = computeServerExpectedSec(roomState.playback);
+          const actual = adapter.getCurrentTime();
+          if (Math.abs(actual - expected) > SYNC_DEADBAND_SEC) {
+            setRemoteGuard(900);
+            adapter.seek(expected);
+          }
+          if (pState !== 'playing') adapter.play();
+          updateRealSyncIndicator();
+          return;
+        }
+        readyBarrierTimer = setTimeout(pollReady, 90);
+      };
+      readyBarrierTimer = setTimeout(pollReady, 90);
+    }
+
+    function runClockCalibrationBurst(probes = 5) {
+      if (wtSocket && wtSocket.connected) {
+        const samples = [];
+        let done = 0;
+        const sendOne = () => {
+          if (!wtSocket || !wtSocket.connected) return;
+          const t0 = Date.now();
+          wtSocket.emit('wt_ping', { clientSentMs: t0 }, (pong) => {
+            const t1 = Date.now();
+            if (pong && pong.serverNowMs) {
+              const rtt = Math.max(0, t1 - t0);
+              samples.push({ rtt, offset: Number(pong.serverNowMs) - (t0 + rtt / 2) });
+              samples.sort((a, b) => a.rtt - b.rtt);
+              serverClockOffsetMs = samples[0].offset;
+              hasCalibratedWtClock = true;
+              recordSyncDelaySample(samples[0].rtt / 2);
+            }
+            done += 1;
+            if (done < probes) setTimeout(sendOne, 90);
+          });
+        };
+        sendOne();
+        return;
+      }
+      if (wtWebSocket && wtWebSocket.readyState === WebSocket.OPEN) {
+        wsClockSamples = [];
+        for (let i = 0; i < probes; i++) {
+          setTimeout(() => {
+            if (wtWebSocket && wtWebSocket.readyState === WebSocket.OPEN) {
+              try {
+                wtWebSocket.send(JSON.stringify({ type: 'wt_ping', clientSentMs: Date.now() }));
+              } catch (_) {}
+            }
+          }, i * 110);
+        }
+      }
     }
 
     function recordSyncDelaySample(delayMs) {
@@ -1716,6 +1907,18 @@
       if (heartbeatTimer) {
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
+      }
+      if (hostSyncTimer) {
+        clearInterval(hostSyncTimer);
+        hostSyncTimer = null;
+      }
+      if (clockRecalTimer) {
+        clearInterval(clockRecalTimer);
+        clockRecalTimer = null;
+      }
+      if (readyBarrierTimer) {
+        clearTimeout(readyBarrierTimer);
+        readyBarrierTimer = null;
       }
       if (driftTimer) {
         clearInterval(driftTimer);
@@ -2742,6 +2945,7 @@
 
       if (playback.status === 'paused') {
         sessionState = 'PAUSED';
+        resetPlaybackRateToBase();
         // Cancela qualquer tentativa de autoplay pendente ANTES de mexer no player
         if (autoplayCheckTimer) {
           clearTimeout(autoplayCheckTimer);
@@ -2751,10 +2955,11 @@
         setRemoteGuard(2200);
         // Pausa primeiro; só faz seek se o desvio for relevante e reforça pause após seekTo()
         adapter.pause();
-        if ((forceSeek && drift >= 0.15) || drift >= DRIFT_TOLERANCE_SEC) {
+        if ((forceSeek && drift >= 0.15) || drift >= SYNC_DEADBAND_SEC) {
           adapter.seek(expectedSec);
         }
         schedulePauseEnforcement(2600);
+        updateRealSyncIndicator();
         return;
       }
 
@@ -2763,13 +2968,25 @@
         clearPauseReinforceTimers();
         enforcePausedUntil = 0;
         setRemoteGuard(REMOTE_GUARD_WINDOW_MS);
-        if (forceSeek || drift >= DRIFT_TOLERANCE_SEC) {
+        const signedDrift = currentSec - expectedSec;
+        if (forceSeek || drift > SYNC_HARD_SEEK_SEC) {
+          resetPlaybackRateToBase();
           adapter.seek(expectedSec);
+        } else if (drift > SYNC_DEADBAND_SEC && typeof adapter.setPlaybackRate === 'function') {
+          const baseRate = Number(playback.playbackRate) || 1;
+          adapter.setPlaybackRate(pickSmoothCorrectionRate(signedDrift, baseRate));
+          isNudgingPlaybackRate = true;
+        } else {
+          resetPlaybackRateToBase();
         }
         const playerState = adapter.getPlaybackState();
         if (playerState !== 'playing') {
           attemptSynchronizedPlay();
+          scheduleReadyBarrierAlign();
+        } else if (forceSeek) {
+          scheduleReadyBarrierAlign();
         }
+        updateRealSyncIndicator();
       }
     }
 
@@ -3084,10 +3301,12 @@
         if (adapter.capabilities && adapter.capabilities.sync === false) return;
         // GUARDA DE PAUSA: se a sala está PAUSED ou houve pausa local recente, JAMAIS dispara play/seek!
         if (roomState.playback.status !== 'playing' || sessionState !== 'PLAYING') {
+          resetPlaybackRateToBase();
           if (adapter.getPlaybackState() === 'playing' && roomState.playback.status === 'paused') {
             setRemoteGuard(900);
             adapter.pause();
           }
+          updateRealSyncIndicator();
           return;
         }
         if (Date.now() < pendingLocalPauseUntil || Date.now() < enforcePausedUntil) return;
@@ -3099,13 +3318,32 @@
 
         const expected = computeServerExpectedSec(roomState.playback);
         const actual = adapter.getCurrentTime();
-        const drift = Math.abs(actual - expected);
-        // Correção controlada: nunca envia seeks por desvios insignificantes (< 1.25s)
-        if (drift >= DRIFT_TOLERANCE_SEC) {
-          setRemoteGuard(1200);
+        const signedDrift = actual - expected;
+        const absDrift = Math.abs(signedDrift);
+        const baseRate = Number(roomState.playback.playbackRate) || 1;
+
+        // Correção suave em 3 faixas: <=0.25s ignora (solta rate em <=0.10s), 0.25s..2.0s ajusta playbackRate, >2.0s seek direto
+        if (absDrift > SYNC_HARD_SEEK_SEC) {
+          resetPlaybackRateToBase();
+          setRemoteGuard(1100);
           adapter.seek(expected);
           if (pState !== 'playing') adapter.play();
+        } else if (absDrift > SYNC_DEADBAND_SEC || (isNudgingPlaybackRate && absDrift > SYNC_RELEASE_BAND_SEC)) {
+          if (typeof adapter.setPlaybackRate === 'function') {
+            const targetRate = pickSmoothCorrectionRate(signedDrift, baseRate);
+            const curRate = typeof adapter.getPlaybackRate === 'function' ? adapter.getPlaybackRate() : baseRate;
+            if (Math.abs(curRate - targetRate) > 0.005) {
+              adapter.setPlaybackRate(targetRate);
+            }
+            isNudgingPlaybackRate = Math.abs(targetRate - baseRate) > 0.005;
+          } else if (absDrift >= 1.0) {
+            setRemoteGuard(1100);
+            adapter.seek(expected);
+          }
+        } else if (isNudgingPlaybackRate && absDrift <= SYNC_RELEASE_BAND_SEC) {
+          resetPlaybackRateToBase();
         }
+        updateRealSyncIndicator();
         updateDebugSnapshot();
       }, DRIFT_CHECK_INTERVAL_MS);
 
@@ -3127,8 +3365,30 @@
         if (playlistPrevBtn) playlistPrevBtn.disabled = !liveNav.hasPrev;
         if (playlistNextBtn) playlistNextBtn.disabled = !liveNav.hasNext;
         syncCustomVolumeUi();
+        updateRealSyncIndicator();
         updateDebugSnapshot();
       }, 500);
+
+      if (hostSyncTimer) clearInterval(hostSyncTimer);
+      hostSyncTimer = setInterval(() => {
+        if (!activeRoomId || !myParticipantId || !roomState || roomState.closed) return;
+        if (!iAmHost() || !adapter || !adapter.ready) return;
+        if (roomState.playback.status !== 'playing' || isSeekingSlider || isUnderRemoteGuard()) return;
+        const pState = adapter.getPlaybackState();
+        if (pState !== 'playing') return;
+        sendRoomCommand('heartbeat', {
+          currentTime: adapter.getCurrentTime(),
+          durationSec: adapter.getDuration(),
+          playbackRate: Number(roomState.playback.playbackRate) || 1,
+          currentQueueItemId: roomState.currentQueueItemId
+        });
+      }, HOST_SYNC_HEARTBEAT_MS);
+
+      if (clockRecalTimer) clearInterval(clockRecalTimer);
+      clockRecalTimer = setInterval(() => {
+        if (!activeRoomId || !roomState || roomState.closed) return;
+        runClockCalibrationBurst(3);
+      }, CLOCK_RECALIBRATION_INTERVAL_MS);
 
       if (heartbeatTimer) clearInterval(heartbeatTimer);
       heartbeatTimer = setInterval(() => {
@@ -3210,14 +3470,7 @@
         });
 
         const joinOverSocket = () => {
-          const sentAt = Date.now();
-          wtSocket.emit('wt_ping', { clientSentMs: sentAt }, (pong) => {
-            if (pong && pong.serverNowMs) {
-              const rtt = Date.now() - sentAt;
-              recordSyncDelaySample(rtt / 2);
-              serverClockOffsetMs = Number(pong.serverNowMs) + rtt / 2 - Date.now();
-            }
-          });
+          runClockCalibrationBurst(5);
           wtSocket.emit(
             'wt_join',
             {
@@ -3277,7 +3530,7 @@
 
           ws.addEventListener('open', () => {
             setSyncBadge('connected', 'Sincronizado');
-            ws.send(JSON.stringify({ type: 'wt_ping', clientSentMs: Date.now() }));
+            runClockCalibrationBurst(5);
             ws.send(
               JSON.stringify({
                 type: 'wt_join',
@@ -3299,9 +3552,16 @@
             }
             if (!msg) return;
             if (msg.type === 'wt_pong' && msg.serverNowMs) {
-              const rtt = Math.max(0, Date.now() - (msg.clientSentMs || Date.now()));
-              recordSyncDelaySample(rtt / 2);
-              serverClockOffsetMs = Number(msg.serverNowMs) + rtt / 2 - Date.now();
+              const t1 = Date.now();
+              const t0 = Number(msg.clientSentMs) || t1;
+              const rtt = Math.max(0, t1 - t0);
+              const offset = Number(msg.serverNowMs) - (t0 + rtt / 2);
+              wsClockSamples.push({ rtt, offset });
+              if (wsClockSamples.length > 8) wsClockSamples.shift();
+              const best = wsClockSamples.slice().sort((a, b) => a.rtt - b.rtt)[0];
+              serverClockOffsetMs = best.offset;
+              hasCalibratedWtClock = true;
+              recordSyncDelaySample(best.rtt / 2);
             } else if (msg.type === 'wt_joined' && msg.ok) {
               myParticipantId = msg.participantId;
               myParticipantToken = msg.participantToken;
@@ -3783,6 +4043,38 @@
           }
         }
         syncCustomVolumeUi();
+      });
+    }
+    if (customClickStage) {
+      const flashCenter = (icon) => {
+        if (!customCenterFeedback) return;
+        customCenterFeedback.textContent = icon;
+        customCenterFeedback.classList.remove('pulse');
+        void customCenterFeedback.offsetWidth;
+        customCenterFeedback.classList.add('pulse');
+        if (customFeedbackTimer) clearTimeout(customFeedbackTimer);
+        customFeedbackTimer = setTimeout(() => customCenterFeedback.classList.remove('pulse'), 420);
+      };
+      customClickStage.addEventListener('click', () => {
+        if (customClickTimer) {
+          clearTimeout(customClickTimer);
+          customClickTimer = null;
+          return;
+        }
+        customClickTimer = setTimeout(() => {
+          customClickTimer = null;
+          const willPlay = !(roomState && roomState.playback && roomState.playback.status === 'playing');
+          flashCenter(willPlay ? '▶' : '⏸');
+          togglePlayPause();
+        }, 220);
+      });
+      customClickStage.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        if (customClickTimer) {
+          clearTimeout(customClickTimer);
+          customClickTimer = null;
+        }
+        toggleFullscreen();
       });
     }
     if (customPlayerToggle) {

@@ -817,7 +817,35 @@ export class WatchTogetherManager {
         room.media.durationSec = Number(payload.durationSec);
         room.playback.durationSec = Number(payload.durationSec);
       }
-      return { ok: true, status: 200, heartbeat: true, state: this.serializeRoomState(room, now) };
+      let clockCorrected = false;
+      if (
+        participant.participantId === room.hostId &&
+        room.playback.status === 'playing' &&
+        !room.playback.ended &&
+        typeof payload.currentTime === 'number' &&
+        Number.isFinite(payload.currentTime) &&
+        payload.currentTime >= 0 &&
+        (!payload.currentQueueItemId || payload.currentQueueItemId === this.getCurrentQueueItemId(room))
+      ) {
+        const expected = computeExpectedPlaybackPosition(room.playback, now);
+        if (Math.abs(payload.currentTime - expected) >= 0.35) {
+          room.playback = {
+            ...room.playback,
+            basePositionSec: payload.currentTime,
+            serverTimestampMs: now,
+            playbackRate:
+              typeof payload.playbackRate === 'number' && payload.playbackRate >= 0.25 && payload.playbackRate <= 2
+                ? payload.playbackRate
+                : room.playback.playbackRate || 1
+          };
+          room.version += 1;
+          room.lastPlaybackVersion = room.version;
+          room.lastPlaybackAction = 'heartbeat_sync';
+          room.lastActivityAt = now;
+          clockCorrected = true;
+        }
+      }
+      return { ok: true, status: 200, heartbeat: !clockCorrected, clockCorrected, state: this.serializeRoomState(room, now) };
     }
 
     // Ações restritas estritamente ao Anfitrião
