@@ -3083,7 +3083,7 @@ export default {
           const result = await watchTogether.applyRoomCommand(normId, cmd, { youtubeApiKey: env?.YOUTUBE_DATA_API_KEY });
           if (!result.ok) {
             serverSock.send(JSON.stringify({ type: 'wt_error', ...result }));
-          } else if (['next', 'prev', 'playback_next'].includes(cmd.action) &&
+          } else if (['next', 'prev', 'playback_next', 'playback_prev'].includes(cmd.action) &&
                      (result.unchanged || result.staleIgnored || result.duplicate)) {
             serverSock.send(JSON.stringify({ type: 'wt_state', ...result }));
           } else if (!result.heartbeat && !result.duplicate && result.state) {
@@ -3482,7 +3482,7 @@ export class WatchTogetherRoomDO {
           const result = await this.manager.applyRoomCommand(this.roomId, cmd, { youtubeApiKey: this.env?.YOUTUBE_DATA_API_KEY });
           if (!result.ok) {
             serverSock.send(JSON.stringify({ type: 'wt_error', ...result }));
-          } else if (['next', 'prev', 'playback_next'].includes(cmd.action) &&
+          } else if (['next', 'prev', 'playback_next', 'playback_prev'].includes(cmd.action) &&
                      (result.unchanged || result.staleIgnored || result.duplicate)) {
             serverSock.send(JSON.stringify({ type: 'wt_state', ...result }));
           } else if (!result.heartbeat && !result.duplicate && !result.staleIgnored && !result.unchanged && result.state) {

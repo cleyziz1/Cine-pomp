@@ -704,7 +704,9 @@ export class WatchTogetherManager {
   applyCommand(roomId, payload = {}, resolvedQueueItems = null) {
     const normId = normalizeWatchTogetherRoomId(roomId);
     const requestedAction = String(payload.action || '').trim();
-    const action = requestedAction === 'next' ? 'playback_next' : requestedAction;
+    let action = requestedAction;
+    if (action === 'next') action = 'playback_next';
+    if (action === 'playback_prev') action = 'prev';
     const navigation = action === 'playback_next' || action === 'prev';
     if (normId && this.closedRoomTombstones.has(normId) && !this.rooms.has(normId)) {
       return { ok: false, status: 410, code: 'ROOM_CLOSED', error: 'Esta sala já foi encerrada.' };

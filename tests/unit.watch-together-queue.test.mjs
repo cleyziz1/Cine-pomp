@@ -128,6 +128,7 @@ test('host navigation uses the server clock and a unique identity for each visit
   assert.equal((await command(a, 'prev', item(state))).unchanged, true);
   assert.equal((await command(b, 'next', item(state))).status, 403);
   assert.equal((await command(b, 'prev', item(state))).status, 403);
+  assert.equal((await command(b, 'playback_prev', item(state))).status, 403);
   const origin = item(state);
   state = (await command(a, 'next', origin)).state;
   assert.equal(state.playback.basePositionSec, 0);
@@ -136,7 +137,8 @@ test('host navigation uses the server clock and a unique identity for each visit
   assert.equal((await command(a, 'next', item(state))).unchanged, true);
   const second = item(state);
   await command(a, 'pause', { ...second, currentTime: 5.01 });
-  state = (await command(a, 'prev', second)).state;
+  state = (await command(a, 'playback_prev', second)).state;
+  assert.equal((await command(a, 'prev', second)).staleIgnored, true);
   assert.equal(state.currentIndex, 1);
   assert.equal(state.playback.basePositionSec, 0);
   assert.equal((await command(a, 'ended', second)).staleIgnored, true);
