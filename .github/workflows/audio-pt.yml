@@ -17,6 +17,11 @@ on:
         description: 'Máximo de filmes convertidos nesta execução'
         required: false
         default: '3'
+      fresh:
+        description: 'Reanalisar todos os filmes, ignorando decisões anteriores'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -50,6 +55,7 @@ jobs:
         env:
           AUDIO_ROBOT_FILE_ID: ${{ inputs.file_id }}
           AUDIO_ROBOT_MAX: ${{ inputs.max || '3' }}
+          AUDIO_ROBOT_FRESH: ${{ inputs.fresh && '1' || '' }}
         run: node scripts/audio-robot.mjs
       - name: Salvar decisões do robô
         if: always()
