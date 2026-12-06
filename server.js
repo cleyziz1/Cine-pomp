@@ -1,4 +1,5 @@
 const { filmSyncPolicy } = require('./src/film-room.mjs');
+const { driveWatchAddress, isRetiredPwaPath, socketOriginAllowed, validDriveWebhook } = require('./src/shared/backend-security.mjs');
 const { applyCatalogTmdbBackfill, lookupCatalogTmdb, tmdbVote, verifyCatalogSelection } = require('./src/shared/catalog-tmdb.mjs');
 const { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } = require('./src/shared/catalog-artwork.mjs');
 const { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
@@ -82,8 +83,19 @@ try {
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: { origin: '*' }
+  cors: {
+    origin: (origin, done) => done(null, socketOriginAllowed(origin, { allowed: process.env.ALLOWED_ORIGINS }))
+  },
+  allowRequest: (req, done) =>
+    done(null, socketOriginAllowed(req.headers.origin, { host: req.headers.host, allowed: process.env.ALLOWED_ORIGINS }))
 });
+
+// Só confia em X-Forwarded-For quando TRUST_PROXY for configurado (ex.: "1" atrás de um proxy reverso).
+// Sem isso, qualquer cliente podia trocar o IP do rate limit de login enviando o cabeçalho.
+if (process.env.TRUST_PROXY) {
+  const trust = /^\d+$/.test(process.env.TRUST_PROXY) ? Number(process.env.TRUST_PROXY) : process.env.TRUST_PROXY;
+  app.set('trust proxy', trust);
+}
 
 app.disable('x-powered-by');
 app.use(express.json({ limit: '1mb' }));
@@ -121,6 +133,12 @@ app.use((req, res, next) => {
 app.get('/drive_catalog.json', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.json({ folders: driveCatalog.folders, movies: driveCatalog.movies.map(publicCatalogMovie) });
+});
+app.use((req, res, next) => {
+  if ((req.method === 'GET' || req.method === 'HEAD') && isRetiredPwaPath(req.path)) {
+    return res.status(404).type('text/plain').send('Not Found');
+  }
+  next();
 });
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -292,10 +310,7 @@ app.post('/api/auth/login', (req, res) => {
       code: 'admin_not_configured'
     });
   }
-  const clientIp =
-    (req.headers['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0].trim() : '') ||
-    req.socket.remoteAddress ||
-    'unknown';
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
   const now = Date.now();
   const rec = localLoginAttemptsByIp.get(clientIp);
   if (rec && now - rec.firstAt <= LOCAL_LOGIN_RATE_LIMIT_WINDOW_MS && rec.count >= LOCAL_LOGIN_RATE_LIMIT_MAX) {
@@ -1752,6 +1767,9 @@ app.get('/api/drive/sync-status', (req, res) => {
 
 // Receptor de Webhooks Push Notifications do Google Drive (changes.watch) — FASE 3.3
 app.post('/api/drive/webhook', (req, res) => {
+  if (!validDriveWebhook(process.env.GOOGLE_DRIVE_WEBHOOK_TOKEN, req.get('X-Goog-Channel-Token'))) {
+    return res.status(401).json({ error: 'Token do canal inválido.', code: 'invalid_channel_token' });
+  }
   const resourceState = req.headers['x-goog-resource-state'] || 'change';
   const channelId = req.headers['x-goog-channel-id'] || 'unknown';
   const resourceId = req.headers['x-goog-resource-id'] || 'unknown';
@@ -1773,9 +1791,14 @@ app.post('/api/drive/webhook', (req, res) => {
 // Registro/renovação de canal Push Notification (changes.watch) na Google Drive API v3
 app.post('/api/drive/watch', requireAdmin, async (req, res) => {
   const googleOAuthToken = (process.env.GOOGLE_OAUTH_ACCESS_TOKEN || '').trim();
-  const webhookAddress = String((req.body && req.body.webhookUrl) || process.env.GOOGLE_DRIVE_WEBHOOK_URL || '').trim();
+  const webhookAddress = driveWatchAddress(process.env.GOOGLE_DRIVE_WEBHOOK_URL);
+  const webhookToken = String(process.env.GOOGLE_DRIVE_WEBHOOK_TOKEN || '').trim();
 
-  if (!googleOAuthToken || !webhookAddress) {
+  if (req.body && req.body.webhookUrl && driveWatchAddress(req.body.webhookUrl) !== webhookAddress) {
+    return res.status(400).json({ error: 'Use a URL de webhook configurada no servidor.', code: 'webhook_url_mismatch' });
+  }
+
+  if (!googleOAuthToken || !webhookAddress || !webhookToken) {
     return res.status(200).json({
       success: true,
       mode: 'polling_scheduler_active',
@@ -1784,7 +1807,7 @@ app.post('/api/drive/watch', requireAdmin, async (req, res) => {
       message:
         'Sincronização automática periódica ativa a cada ' +
         Math.round(DRIVE_SYNC_INTERVAL_MS / 1000) +
-        's. Para webhooks push (changes.watch), defina GOOGLE_OAUTH_ACCESS_TOKEN e GOOGLE_DRIVE_WEBHOOK_URL HTTPS.'
+        's. Para webhooks push (changes.watch), defina GOOGLE_OAUTH_ACCESS_TOKEN, GOOGLE_DRIVE_WEBHOOK_URL (HTTPS) e GOOGLE_DRIVE_WEBHOOK_TOKEN.'
     });
   }
 
@@ -1810,6 +1833,7 @@ app.post('/api/drive/watch', requireAdmin, async (req, res) => {
       id: `cine-pompeia-watch-${Date.now()}`,
       type: 'web_hook',
       address: webhookAddress,
+      token: webhookToken,
       expiration: String(Date.now() + 7 * 24 * 3600 * 1000)
     };
 
@@ -5184,3 +5208,4 @@ if (!process.env.VERCEL) {
 }
 
 module.exports = app;
+module.exports.httpServer = server;

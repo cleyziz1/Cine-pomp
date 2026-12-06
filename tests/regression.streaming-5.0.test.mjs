@@ -571,7 +571,9 @@ test('Pompeia2gether 6.0: Pompeia visual identity, favicon/logo assets, experien
   // 1. Visual identity assets exist
   assert.equal(fs.existsSync(path.join(ROOT, 'public', 'favicon.svg')), true);
   assert.equal(fs.existsSync(path.join(ROOT, 'public', 'assets', 'pompeia-logo.svg')), true);
-  assert.equal(fs.existsSync(path.join(ROOT, 'public', 'manifest.webmanifest')), true);
+  // PWA removido em 2026-11-24 (docs/DECISIONS.md): o manifesto não pode voltar a ser publicado.
+  assert.equal(fs.existsSync(path.join(ROOT, 'public', 'manifest.webmanifest')), false);
+  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8'), /rel="manifest"/);
 
   const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
   assert.match(html, /<title>Pompeia — Streaming &amp; Sessões Sincronizadas<\/title>/);

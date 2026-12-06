@@ -28,3 +28,12 @@
 4. No Node, defina o mesmo secret no `.env` local ignorado pelo Git. Configure `GOOGLE_DRIVE_FOLDER_ID` com o ID da pasta de teste. Valide capacidade e lixeira antes de habilitar escrita em qualquer ambiente.
 
 A exclusão e a restauração no catálogo funcionam na Fase 1 sem configurar o Google. A escrita remota ainda requer liberação da Fase 2 e verificação na pasta isolada.
+
+## 4. Webhook push do Google Drive (opcional, 2026-12-06)
+
+Desde a revisão das entregas de 2026-12-06, `POST /api/drive/webhook` só aceita notificações com o token do canal (`X-Goog-Channel-Token`), no Node e no Worker. Sem o segredo configurado, o webhook responde 401 e o catálogo continua sincronizando pelo cron de 15 minutos, como já acontece hoje.
+
+Para ativar o push (não é obrigatório):
+1. Gere um valor aleatório longo e cadastre como secret: `npx wrangler secret put GOOGLE_DRIVE_WEBHOOK_TOKEN --name cine-pomp`.
+2. Cadastre `GOOGLE_DRIVE_WEBHOOK_URL` com a URL HTTPS exata terminando em `/api/drive/webhook`.
+3. Registre o canal pelo painel ou por `POST /api/drive/watch` no Node. O servidor envia o token ao Google; a URL vinda do corpo da requisição só é aceita se for igual à configurada.

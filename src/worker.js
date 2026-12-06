@@ -1,4 +1,6 @@
 import { FilmRoom } from './film-room.mjs';
+import { isRetiredPwaPath, isStrictStaticPath, validDriveWebhook } from './shared/backend-security.mjs';
+import { RELEASE } from './generated/release.mjs';
 import { applyCatalogTmdbBackfill, lookupCatalogTmdb, tmdbVote, verifyCatalogSelection } from './shared/catalog-tmdb.mjs';
 import { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } from './shared/catalog-artwork.mjs';
 import { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
@@ -299,12 +301,15 @@ function jsonResponse(data, status = 200, extraHeaders = {}) {
   });
 }
 
+function workerRelease(env) {
+  const sha = [env?.RELEASE_SHA, RELEASE.sha].find((value) => /^[a-f0-9]{40}$/.test(String(value || ''))) || null;
+  return { sha, branch: RELEASE.branch || null, builtAt: RELEASE.builtAt || null, source: RELEASE.source || null };
+}
+
 function getClientIp(request) {
-  return (
-    request.headers.get('cf-connecting-ip') ||
-    (request.headers.get('x-forwarded-for') || '').split(',')[0].trim() ||
-    'unknown'
-  );
+  // Na Cloudflare, cf-connecting-ip é definido pela borda e não pode ser forjado pelo cliente.
+  // X-Forwarded-For é controlado pelo cliente e não deve decidir o balde do rate limit de login.
+  return request.headers.get('cf-connecting-ip') || 'unknown';
 }
 
 function checkLoginRateLimit(ip) {
@@ -1971,12 +1976,31 @@ export default {
         adminConfigured: isAdminAuthConfigured(env),
         adminDriveWrite: adminDriveClient(env).mode !== 'none',
         trailerFinder,
-        releaseSha: /^[a-f0-9]{40}$/.test(env?.RELEASE_SHA || '') ? env.RELEASE_SHA : null,
+        releaseSha: workerRelease(env).sha,
         officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
         syncStatus: lastAutoSyncState.status,
         lastReconciledAt: lastAutoSyncState.lastCompletedAt,
         timestamp: new Date().toISOString()
       });
+    }
+
+    // Webhook push do Google Drive (changes.watch). Fail-closed: sem GOOGLE_DRIVE_WEBHOOK_TOKEN
+    // configurado, ou com token diferente em X-Goog-Channel-Token, responde 401 sem sincronizar.
+    if (path === '/api/drive/webhook' && request.method === 'POST') {
+      if (!validDriveWebhook(env?.GOOGLE_DRIVE_WEBHOOK_TOKEN, request.headers.get('X-Goog-Channel-Token'))) {
+        return jsonResponse({ error: 'Token do canal inválido.', code: 'invalid_channel_token' }, 401);
+      }
+      const resourceState = request.headers.get('X-Goog-Resource-State') || 'change';
+      if (resourceState !== 'sync') {
+        const sync = reconcileDriveFolderWorker(env, request.url, { trigger: `webhook:${resourceState}` }).catch(() => {});
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(sync);
+        else await sync;
+      }
+      return jsonResponse({ received: true, resourceState });
+    }
+
+    if (path === '/api/release' && request.method === 'GET') {
+      return jsonResponse({ ...workerRelease(env), environment: env?.ENVIRONMENT || 'production' });
     }
 
     // 0. Autenticação e RBAC (/api/auth/*) com rate limiting + comparação em tempo constante
@@ -3257,6 +3281,17 @@ export default {
     ) {
       const indexUrl = new URL('/index.html', request.url);
       return env.ASSETS.fetch(new Request(indexUrl.toString(), { method: 'GET' }));
+    }
+
+    // PWA removido e mídia ausente: 404 real em vez do index.html da SPA (not_found_handling).
+    if (isStrictStaticPath(path)) {
+      if (isRetiredPwaPath(path) || !env || !env.ASSETS) return new Response('Not Found', { status: 404 });
+      const assetRes = await env.ASSETS.fetch(request);
+      const type = assetRes.headers.get('content-type') || '';
+      if (assetRes.status === 200 && type.includes('text/html') && !/\.html?$/i.test(path)) {
+        return new Response('Not Found', { status: 404, headers: { 'Cache-Control': 'public, max-age=300' } });
+      }
+      return assetRes;
     }
 
     // Demais rotas estáticas servidas pelos ASSETS (./public)
