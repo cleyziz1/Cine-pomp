@@ -133,7 +133,7 @@ export function createDriveClient(env = {}, { fetcher = fetch, now = Date.now } 
 
   async function request(url, init, failure = 'Não foi possível concluir a operação no Google Drive.') {
     let response;
-    try { response = await fetcher(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(9000) }); }
+    try { response = await fetcher(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(9000) }); }
     catch { throw new DriveWriteError(503, 'drive_network_error', failure, true); }
     if (!response.ok) {
       // Guarda só o motivo curto do Google (ex.: accessNotConfigured, notFound) para diagnóstico no painel.
@@ -255,7 +255,7 @@ export function createDriveClient(env = {}, { fetcher = fetch, now = Date.now } 
       const auth = await token();
       let response;
       try {
-        response = await fetcher(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(9000), headers: {
+        response = await fetcher(url, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(9000), headers: {
           Authorization: 'Bearer ' + auth, 'Content-Type': 'application/json; charset=UTF-8',
           'X-Upload-Content-Type': type, 'X-Upload-Content-Length': String(size),
           // O Google libera CORS da URL de sessão apenas para a origem informada aqui.
@@ -412,7 +412,7 @@ export function createDriveClient(env = {}, { fetcher = fetch, now = Date.now } 
         const auth = await token();
         let response;
         try {
-          response = await fetcher(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(9000), headers: {
+          response = await fetcher(url, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(9000), headers: {
             Authorization: 'Bearer ' + auth, 'Content-Type': 'application/json; charset=UTF-8',
             'X-Upload-Content-Type': mimeType, 'X-Upload-Content-Length': String(Number(size)) },
           body: JSON.stringify({ name, mimeType, parents, appProperties }) });

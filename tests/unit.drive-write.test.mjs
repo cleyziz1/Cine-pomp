@@ -143,7 +143,7 @@ test('cover accepts bounded JPEG multipart and TMDB, rejects oversized and unsaf
     new Response(new Uint8Array(COVER_LIMIT + 1), { headers: { 'Content-Type': 'image/jpeg' } })), { status: 413 });
   const tmdb = await readDriveEdit(edit({ tmdbPosterPath: '/cover.jpg' }), {}, async (url, options) => {
     assert.equal(String(url), 'https://image.tmdb.org/t/p/w500/cover.jpg');
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     return new Response(jpeg, { headers: { 'Content-Type': 'image/jpeg' } });
   });
   assert.deepEqual(tmdb.cover, jpeg);

@@ -518,7 +518,7 @@ export async function resolveYouTubeQueueLink(parsed, { youtubeApiKey, fetchImpl
       });
       if (pageToken) endpoint.searchParams.set('pageToken', pageToken);
       const response = await fetchImpl(endpoint, {
-        headers: { 'X-Goog-Api-Key': youtubeApiKey }, signal: AbortSignal.timeout(6000), redirect: 'error'
+        headers: { 'X-Goog-Api-Key': youtubeApiKey }, signal: AbortSignal.timeout(6000), redirect: 'manual'
       });
       if (!response.ok) {
         if (response.status === 404) return failure(422, 'YOUTUBE_PLAYLIST_UNAVAILABLE', 'Playlist privada, removida ou indisponível.');

@@ -89,7 +89,7 @@ async function query(origin,params,fetchImpl,headers={}) {
   const url=new URL(origin);
   url.search=new URLSearchParams(params);
   const response=await fetchImpl(url,{headers:{'Api-User-Agent':'CinePompeiaGenreClassifier/1.0',...headers},
-    redirect:'error',signal:AbortSignal.timeout(4500)});
+    redirect:'manual',signal:AbortSignal.timeout(4500)});
   if(!response.ok) {await response.body?.cancel();return {};}
   return response.json();
 }

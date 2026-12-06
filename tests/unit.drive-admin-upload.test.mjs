@@ -105,3 +105,14 @@ test('Drive status explains why the catalog folder is inaccessible', async () =>
   assert.equal(status.googleReason, 'accessNotConfigured');
   assert.match(status.detail, /Google Drive API está desativada/);
 });
+
+test('Drive requests avoid redirect "error", which Cloudflare Workers reject', async () => {
+  const client = createDriveClient(oauth, { fetcher: async (input, init) => {
+    // Workers: TypeError Invalid redirect value, must be one of "follow" or "manual".
+    if (init.redirect === 'error') throw new TypeError('Invalid redirect value');
+    if (new URL(input).hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'fixture', expires_in: 3600 });
+    return Response.json({ id: folder, mimeType: folderType, capabilities: { canAddChildren: true } });
+  } });
+  const status = await client.status(allowed, true);
+  assert.equal(status.folderAccessible, true);
+});
