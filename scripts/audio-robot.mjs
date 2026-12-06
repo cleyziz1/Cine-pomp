@@ -63,6 +63,91 @@ export function driveDownloadUrl(fileId) {
   return `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`;
 }
 
+// Downloads go through the Worker (/stream?raw=1), which already authenticates with Drive.
+// The public Google link returns an HTML page instead of the video for many files.
+const CHUNK = 8 * 1024 * 1024;
+const workerStreamUrl = (fileId) => `${BACKEND}/api/videos/${encodeURIComponent(fileId)}/stream?raw=1`;
+
+async function fetchRange(fileId, start, end, attempt = 0) {
+  try {
+    const res = await fetch(workerStreamUrl(fileId), { headers: { Range: `bytes=${start}-${end}` } });
+    if (res.status !== 206 && !(res.status === 200 && start === 0)) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const total = Number((res.headers.get('content-range') || '').split('/')[1]) || Number(res.headers.get('content-length')) || 0;
+    return { bytes: Buffer.from(await res.arrayBuffer()), total };
+  } catch (error) {
+    if (attempt >= 4) throw new Error(`falha ao baixar bytes ${start}-${end}: ${error.message}`);
+    await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+    return fetchRange(fileId, start, end, attempt + 1);
+  }
+}
+
+/** Builds a sparse local copy holding only the first and last 8 MiB (enough for MKV headers and an MP4 moov at the end). */
+async function sparseHeadTail(fileId, target) {
+  const head = await fetchRange(fileId, 0, CHUNK - 1);
+  const total = head.total || head.bytes.length;
+  const fd = fs.openSync(target, 'w');
+  try {
+    fs.writeSync(fd, head.bytes, 0, head.bytes.length, 0);
+    if (total > head.bytes.length) {
+      const tailStart = Math.max(head.bytes.length, total - CHUNK);
+      let pos = tailStart;
+      while (pos < total) {
+        const part = await fetchRange(fileId, pos, Math.min(total - 1, pos + CHUNK - 1));
+        if (!part.bytes.length) break;
+        fs.writeSync(fd, part.bytes, 0, part.bytes.length, pos);
+        pos += part.bytes.length;
+      }
+      fs.ftruncateSync(fd, total);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return total;
+}
+
+async function downloadFull(fileId, target, total) {
+  const fd = fs.openSync(target, 'w');
+  try {
+    const starts = [];
+    for (let pos = 0; pos < total; pos += CHUNK) starts.push(pos);
+    let next = 0;
+    const worker = async () => {
+      while (next < starts.length) {
+        let pos = starts[next++];
+        const end = Math.min(total - 1, pos + CHUNK - 1);
+        while (pos <= end) {
+          const part = await fetchRange(fileId, pos, end);
+          if (!part.bytes.length) throw new Error(`resposta vazia em ${pos}`);
+          fs.writeSync(fd, part.bytes, 0, part.bytes.length, pos);
+          pos += part.bytes.length;
+        }
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// Decisions are cached between runs (actions/cache) so the same films are not re-read every 30 min.
+const STATE_PATH = process.env.AUDIO_ROBOT_STATE || path.join(process.cwd(), '.audio-robot-state.json');
+function loadState() {
+  try { return JSON.parse(fs.readFileSync(STATE_PATH, 'utf8')); } catch (_) { return {}; }
+}
+function saveState(state) {
+  try { fs.writeFileSync(STATE_PATH, JSON.stringify(state, null, 2)); } catch (_) {}
+}
+export function shouldSkipByState(entry, movie, now = Date.now()) {
+  if (!entry) return false;
+  if (movie.size && entry.size && Number(movie.size) !== Number(entry.size)) return false;
+  if (entry.decision === 'not_needed') return true;
+  if (entry.decision === 'probe_failed') return now - Number(entry.at || 0) < 6 * 60 * 60 * 1000;
+  return false;
+}
+
 export function streamLanguage(stream = {}) {
   const tag = String(stream.tags?.language || '').toLowerCase();
   const title = String(stream.tags?.title || '').toLowerCase();
@@ -124,22 +209,30 @@ async function ffprobeJson(target) {
 async function processMovie(movie, workDir) {
   const fileId = movie.driveFileId;
   const label = `${movie.title || movie.fileName || fileId} (${fileId})`;
-  const remoteProbe = await ffprobeJson(driveDownloadUrl(fileId)).catch((e) => {
+  const input = path.join(workDir, `${fileId}.src`);
+  const output = path.join(workDir, `${fileId}.m4a`);
+  let total = 0;
+  const remoteProbe = await (async () => {
+    total = await sparseHeadTail(fileId, input);
+    return ffprobeJson(input);
+  })().catch((e) => {
     warn(`Não consegui ler as faixas de ${label}: ${e.message}`);
     return null;
   });
-  if (!remoteProbe) return 'skipped';
+  if (!remoteProbe) return 'probe_failed';
+  const trackSummary = (remoteProbe.streams || []).filter((st) => st.codec_type === 'audio')
+    .map((st, i) => `${i}:${st.codec_name}/${st.tags?.language || '-'}${st.tags?.title ? `/"${st.tags.title}"` : ''}`).join(' ');
+  log(`Faixas de ${label}: ${trackSummary || 'nenhuma'}`);
   const plan = planConversion(remoteProbe, { container: movie.container || movie.fileName });
   if (!plan) {
+    fs.rmSync(input, { force: true });
     log(`OK, sem conversão necessária: ${label}`);
     return 'not_needed';
   }
   log(`Convertendo ${label}: faixa de áudio ${plan.audioIndex} (${plan.codec}, ${plan.language}) -> ${plan.copy ? 'cópia AAC' : 'AAC estéreo 192k'}`);
   if (DRY_RUN) return 'dry_run';
 
-  const input = path.join(workDir, `${fileId}.src`);
-  const output = path.join(workDir, `${fileId}.m4a`);
-  await run('curl', ['-L', '--fail', '--retry', '5', '--retry-delay', '10', '--silent', '--show-error', '-o', input, driveDownloadUrl(fileId)]);
+  await downloadFull(fileId, input, total);
   const codecArgs = plan.copy ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '192k', '-ac', '2'];
   await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', input, '-map', `0:a:${plan.audioIndex}`,
     '-vn', '-sn', '-dn', ...codecArgs, '-movflags', '+faststart', output]);
@@ -180,18 +273,29 @@ async function main() {
   log(`${candidates.length} filme(s) para inspecionar.`);
 
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cine-audio-'));
+  const state = loadState();
   const summary = {};
   let converted = 0;
   for (const movie of candidates) {
     if (converted >= MAX_PER_RUN) break;
+    if (!ONLY_FILE && shouldSkipByState(state[movie.driveFileId], movie)) {
+      summary.cached = (summary.cached || 0) + 1;
+      continue;
+    }
     try {
       const result = await processMovie(movie, workDir);
       summary[result] = (summary[result] || 0) + 1;
       if (result === 'converted') converted += 1;
+      if (result === 'not_needed' || result === 'probe_failed') {
+        state[movie.driveFileId] = { decision: result, size: Number(movie.size) || null, at: Date.now() };
+        saveState(state);
+      }
     } catch (error) {
       summary.failed = (summary.failed || 0) + 1;
       warn(`Falha em ${movie.title || movie.driveFileId}: ${error.message}`);
       if (/drive_not_configured|catalog_folder_missing|oidc_/.test(error.message)) break;
+    } finally {
+      for (const f of fs.readdirSync(workDir)) fs.rmSync(path.join(workDir, f), { force: true });
     }
   }
   fs.rmSync(workDir, { recursive: true, force: true });

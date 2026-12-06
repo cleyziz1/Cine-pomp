@@ -11,7 +11,7 @@ import {
   verifyAudioRobotToken, applyPreparedAudioToDiagnostics, handleAudioRobotUploadSession,
   handlePreparedAudioStream, findPreparedAudio, forgetPreparedAudio, _resetJwksCacheForTests, AUDIO_ROBOT_AUDIENCE
 } from '../src/shared/prepared-audio.mjs';
-import { planConversion, needsInspection, streamLanguage } from '../scripts/audio-robot.mjs';
+import { planConversion, needsInspection, streamLanguage, shouldSkipByState } from '../scripts/audio-robot.mjs';
 import { createDriveClient } from '../src/shared/drive-write.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -209,4 +209,13 @@ test('robô: converte PT Dolby, copia PT AAC fora de ordem no MP4 e ignora o que
   assert.equal(needsInspection({ portugueseStatus: 'prepared', preparedAudio: {} }), false);
   assert.equal(needsInspection({ requiresSidecarAudio: true, hasSidecarAudio0: true, sidecarAudioComplete: true }), false);
   assert.equal(needsInspection({ container: 'mp4', audioTracks: [] }), true, 'MP4 sem faixas conhecidas: o robô inspeciona');
+});
+
+test('robô: não relê filmes já analisados, mas reavalia se o arquivo mudou', () => {
+  const now = Date.now();
+  assert.equal(shouldSkipByState({ decision: 'not_needed', size: 10 }, { size: 10 }, now), true);
+  assert.equal(shouldSkipByState({ decision: 'not_needed', size: 10 }, { size: 11 }, now), false);
+  assert.equal(shouldSkipByState({ decision: 'probe_failed', at: now - 60_000 }, {}, now), true);
+  assert.equal(shouldSkipByState({ decision: 'probe_failed', at: now - 7 * 3600_000 }, {}, now), false);
+  assert.equal(shouldSkipByState(undefined, {}, now), false);
 });
