@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
-import { installFixture } from './media.mjs';
+import { installFixture, stopOrigin } from './media.mjs';
 import { summarize, writeReport } from './report.mjs';
 
 const { values: args } = parseArgs({ options: {
@@ -15,7 +15,11 @@ const { values: args } = parseArgs({ options: {
   fixture: { type: 'boolean' },
   continuous: { type: 'boolean' },
   'normal-network': { type: 'boolean' },
-  'max-drift': { type: 'string' }
+  'max-drift': { type: 'string' },
+  'host-map': { type: 'string' },
+  'origin-latency': { type: 'string', default: '0' },
+  bitrate: { type: 'string', default: '96k' },
+  profiles: { type: 'string' }
 } });
 const url = new URL(args.url);
 const count = Number(args.bots);
@@ -46,8 +50,14 @@ const profiles = {
   'Fast 3G': { latency: 150, downloadThroughput: 1_600_000 / 8, uploadThroughput: 750_000 / 8, connectionType: 'cellular3g' },
   'Slow 3G': { latency: 400, downloadThroughput: 500_000 / 8, uploadThroughput: 500_000 / 8, connectionType: 'cellular3g' }
 };
+// Perfis extras em Mbps, por exemplo --profiles=normal,10mbps,5mbps,4mbps
+const mbps = name => /^(\d+(?:\.\d+)?)mbps$/.exec(name);
+const profileOf = name => profiles[name] ?? (mbps(name) ? { latency: 40, downloadThroughput: Number(mbps(name)[1]) * 125_000,
+  uploadThroughput: 1_000_000 / 8, connectionType: 'wifi' } : profiles.normal);
+const customProfiles = args.profiles ? args.profiles.split(',') : null;
 const transition = () => { countGraceUntil = Date.now() + 1500; };
-const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required',
+const hostMap = args['host-map'] ? ['--host-resolver-rules=MAP ' + args['host-map'] + ' 127.0.0.1', '--proxy-server=direct://'] : [];
+const browser = await chromium.launch({ args: [...hostMap, '--autoplay-policy=no-user-gesture-required',
   '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'] });
 const target = new URL('/filmes', url);
 target.searchParams.set('room', room);
@@ -55,7 +65,7 @@ if (args.backend) target.searchParams.set('api', new URL(args.backend).origin);
 const native = page => page.locator('#nativeVideo');
 
 async function network(bot, offline = false) {
-  await bot.cdp.send('Network.emulateNetworkConditions', { offline, ...profiles[bot.profile === 'offline 10s' ? 'normal' : bot.profile] });
+  await bot.cdp.send('Network.emulateNetworkConditions', { offline, ...profileOf(bot.profile === 'offline 10s' ? 'normal' : bot.profile) });
 }
 
 function watchTransport(bot, page) {
@@ -72,8 +82,37 @@ function watchTransport(bot, page) {
   });
 }
 
+let socketIoClient;
 async function loadPage(bot, page) {
   watchTransport(bot, page);
+  // Sem acesso à CDN, o cliente Socket.IO vem do próprio servidor Express local.
+  if (['localhost', '127.0.0.1'].includes(url.hostname)) {
+    await page.route(/cdn\.socket\.io\//, async route => {
+      socketIoClient ??= await fetch(new URL('/socket.io/socket.io.min.js', url)).then(res => res.text());
+      return route.fulfill({ contentType: 'application/javascript', body: socketIoClient });
+    });
+  }
+  if (args['host-map']) await page.addInitScript(origin => { window.__CINE_TEST_API_URL__ = origin; }, url.origin);
+  if (process.env.SYNC_DEBUG) {
+    await page.addInitScript(() => { window.__CINE_SYNC_DEBUG__ = true; });
+    page.on('console', msg => { if (msg.text().startsWith('[sync]')) console.log('  ' + bot.name + ' ' + msg.text()); });
+  }
+  await page.addInitScript(() => {
+    const lab = window.syncLabStalls = { count: 0, ms: 0, since: 0, armed: false };
+    const isVideo = e => e.target && e.target.id === 'nativeVideo';
+    document.addEventListener('playing', e => {
+      if (!isVideo(e)) return;
+      lab.armed = true;
+      if (lab.since) { lab.ms += performance.now() - lab.since; lab.since = 0; }
+    }, true);
+    document.addEventListener('waiting', e => {
+      if (!isVideo(e) || !lab.armed || e.target.paused || e.target.seeking || lab.since) return;
+      lab.count += 1; lab.since = performance.now();
+    }, true);
+    document.addEventListener('pause', e => {
+      if (isVideo(e) && lab.since) { lab.ms += performance.now() - lab.since; lab.since = 0; }
+    }, true);
+  });
   await page.addInitScript(() => {
     const BrowserSocket = window.WebSocket;
     window.WebSocket = class extends BrowserSocket {
@@ -103,10 +142,12 @@ async function loadPage(bot, page) {
 }
 
 async function open(id) {
-  const profile = args.continuous || args['normal-network'] || id === 1 ? 'normal' : ['Fast 3G', 'Slow 3G', 'offline 10s', 'normal'][(id - 2) % 4];
+  const profile = customProfiles ? customProfiles[(id - 1) % customProfiles.length] :
+    args.continuous || args['normal-network'] || id === 1 ? 'normal' : ['Fast 3G', 'Slow 3G', 'offline 10s', 'normal'][(id - 2) % 4];
   const bot = { id, name: 'Bot ' + id, profile, context: await browser.newContext({ reducedMotion: 'reduce' }) };
   if (!report.bots.some(entry => entry.id === id)) report.bots.push({ id, name: bot.name, profile });
-  if (args.fixture) await installFixture(bot.context, Math.ceil(durationMs / 1000) + 120);
+  if (args.fixture) await installFixture(bot.context, Math.ceil(durationMs / 1000) + 120,
+    { bitrate: args.bitrate, latencyMs: Number(args['origin-latency']) || 0 });
   bot.page = await bot.context.newPage();
   bot.cdp = await bot.context.newCDPSession(bot.page);
   await network(bot);
@@ -133,7 +174,9 @@ async function read(bot) {
       return { at: performance.timeOrigin + performance.now(), time: video.currentTime, state,
         rate: video.playbackRate, ready: video.readyState, frames: video.getVideoPlaybackQuality().totalVideoFrames,
         width: video.videoWidth, indicator: document.getElementById('syncModeIndicator')?.textContent?.trim(),
-        count: parseInt(document.getElementById('onlineFriendsCount')?.textContent, 10) };
+        count: parseInt(document.getElementById('onlineFriendsCount')?.textContent, 10),
+        stalls: window.syncLabStalls?.count ?? 0,
+        stallMs: Math.round((window.syncLabStalls?.ms ?? 0) + (window.syncLabStalls?.since ? performance.now() - window.syncLabStalls.since : 0)) };
     });
     return result && { ...result, id: bot.id, rttMs: Date.now() - sentAt };
   } catch { return null; }
@@ -202,19 +245,26 @@ async function snapshot(second) {
   return sample;
 }
 
+// Usa os mesmos botões da interface que o anfitrião usa (play/pause, -10 s, +10 s).
+const ui = (page, id) => page.evaluate(selector => document.getElementById(selector)?.click(), id);
+
 async function startHost(bot) {
   const deadline = Date.now() + 45_000;
+  let clickedAt = 0;
   while (Date.now() < deadline) {
     const before = await read(bot);
-    if (before?.ready >= 2 && before.width > 0) {
-      await native(bot.page).evaluate(video => {
-        if (video.paused) video.play().catch(() => {});
-      });
+    if (isPlaying(before)) {
       await sleep(900);
       const after = await read(bot);
-      if (isPlaying(after) && after.time > before.time && after.frames > before.frames) return;
+      if (isPlaying(after) && after.time > before.time && after.frames > before.frames) {
+        if (clickedAt) record('Play até a sala começar · ' + (Date.now() - clickedAt - 900) + ' ms');
+        return;
+      }
+    } else if (before?.ready >= 1 && Date.now() - clickedAt > 15_000) {
+      clickedAt = Date.now();
+      await ui(bot.page, 'nativePlayPauseBtn');
     } else {
-      await sleep(400);
+      await sleep(250);
     }
   }
   throw new Error('O anfitrião não conseguiu iniciar a reprodução do catálogo');
@@ -226,12 +276,13 @@ async function waitCount(n) {
 }
 
 async function align(ids, label, { paused = false, timeout = 5000 } = {}) {
-  const deadline = Date.now() + timeout;
+  const began = Date.now();
+  const deadline = began + timeout;
   while (Date.now() < deadline) {
     const [host, ...guests] = await Promise.all([read(bots.get(1)), ...ids.map(id => read(bots.get(id)))]);
     if (host && guests.every(row => row && row.width > 0 && row.frames > 0 &&
       row.state === (paused ? 'pause' : 'play') && Math.abs(atEpoch(row, row.at) - atEpoch(host, row.at)) < 0.3)) {
-      record(label + ' · alinhado');
+      record(label + ' · alinhado em ' + (Date.now() - began) + ' ms');
       return;
     }
     await sleep(125);
@@ -315,15 +366,16 @@ async function scenarios() {
     offline.offline = false;
     await oldSocket.dispose();
   }
-  for (const [action, value] of [['seek', 25], ['seek', -20], ['pause', 2], ['play', 0], ['pause', 8], ['play', 0]]) {
+  for (const [action, value] of [['seek', 30], ['seek', -20], ['seek', 10], ['seek', -10], ['pause', 2], ['play', 0], ['pause', 8], ['play', 0]]) {
     phase = action;
-    await native(host.page).evaluate((video, [type, position]) => {
-      if (type === 'seek') video.currentTime = Math.max(0, Math.min(video.currentTime + position, video.duration - 1));
-      else if (type === 'pause') video.pause();
-      else video.play().catch(() => {});
-    }, [action, value]);
+    if (action === 'seek') {
+      for (let click = 0; click < Math.abs(value) / 10; click++) await ui(host.page, value > 0 ? 'nativeForwardBtn' : 'nativeRewindBtn');
+    } else {
+      await ui(host.page, 'nativePlayPauseBtn');
+    }
     record('Anfitrião · ' + action + (value ? ' ' + value + ' s' : ''));
-    await align(baseGuests(), 'Propagação ' + action, { paused: action === 'pause' });
+    await align([1, ...baseGuests()].filter((id, i, all) => all.indexOf(id) === i && id !== 1), 'Propagação ' + action,
+      { paused: action === 'pause', timeout: action === 'seek' || action === 'play' ? 12000 : 5000 });
     if (action === 'pause') await sleep(value * 1000);
   }
   phase = 'steady';
@@ -379,7 +431,11 @@ try {
   if (!report.samples.length) await snapshot(0);
 } finally {
   report.summary ??= summarize(report);
+  const finalRows = (await Promise.all([...bots.values()].map(read))).filter(Boolean);
+  report.stalls = finalRows.map(row => ({ id: row.id, stalls: row.stalls, stallMs: row.stallMs }));
+  console.table(report.stalls);
   await browser.close();
+  await stopOrigin();
   const output = await writeReport(report);
   console.table(report.summary);
   console.log(report.failures.length ? 'FALHOU' : 'PASSOU', output);

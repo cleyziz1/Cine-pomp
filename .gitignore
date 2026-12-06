@@ -8,3 +8,7 @@ prepared_media/
 public/dist/
 .env.local
 *.trailer-quota.json
+
+# Wrangler local
+.dev.vars
+.wrangler/
