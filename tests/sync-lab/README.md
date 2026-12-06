@@ -29,3 +29,13 @@ Para medir cinco minutos contínuos de filme real com quatro bots em rede normal
 O processo sai com código 1 se houver falhas. Os relatórios HTML e JSON ficam em `tests/sync-lab/reports/`. O modo completo mede a diferença para o anfitrião em regime normal, cobra desvio inferior a 0,3 s em até cinco segundos depois dos eventos e registra o indicador que o player mostrou. Para compensar a coleta, as posições de players em reprodução são projetadas para o instante da leitura mais recente usando a velocidade de cada player. O tempo de ida e volta da consulta fica registrado no JSON. Quadros decodificados e dimensões do vídeo são a evidência de que a entrada tardia saiu do estado sem vídeo.
 
 A contagem divergente é registrada inclusive nos 1,5 s de propagação de uma entrada ou saída. Divergências fora dessa janela falham. O relatório compara a média absoluta do primeiro e do último minuto em regime normal, com tolerância de crescimento de 0,05 s para ruído da medição. A coluna de tempo fora de sincronia conta amostras acima do limite de 0,3 s, aproximadamente uma por segundo. O laboratório não enumera participantes de salas reais. Use as salas descartáveis para reprodução dos testes de presença.
+
+## Rede e origem realistas
+
+- `--bitrate=3M` gera a mídia sintética em 640x360 com taxa constante, parecida com um filme do Drive.
+- `--origin-latency=600` serve a mídia de uma origem HTTP local com primeiro byte atrasado e respostas de até 8 MB, como o proxy do Worker. Assim a limitação de banda do Chromium também vale para o vídeo.
+- `--profiles=normal,10mbps,5mbps,4mbps` define a internet de cada bot, em ordem.
+- `--host-map=cine.test` com `--url=http://cine.test:8787` aponta o nome para 127.0.0.1 e usa o Worker local (`npx wrangler dev --port 8787`, com `ALLOWED_ORIGINS=http://cine.test:8787` em `.dev.vars`), que é o mesmo transporte de produção (Durable Object).
+- `SYNC_DEBUG=1` mostra no terminal os eventos da barreira de prontidão de cada bot.
+
+O relatório agora traz o tempo até a sala alinhar depois de cada play/seek e a quantidade de travadas por bot. Os seeks e o play usam os botões reais do anfitrião.
