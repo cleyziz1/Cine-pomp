@@ -8882,6 +8882,13 @@
           diag.requiresSidecarAudio ||
           audioTrackList.some((t) => t && (t.streamUrl || (t.delivery && t.delivery.url)))
       );
+      if (diag.portugueseStatus === 'needs_conversion' && !diag.requiresSidecarAudio) {
+        // Português em AC-3/E-AC-3 ainda não convertido pelo robô de áudio: avisa em vez de fingir que é PT.
+        showAudioDiagBanner(
+          '🔄 <strong>O áudio em português deste filme ainda está sendo preparado.</strong> Enquanto isso, toca a faixa compatível. Volte em alguns minutos.',
+          false
+        );
+      }
       if (allTracksUnsupported && !hasAnyCompatFallback) {
         showAudioDiagBanner(
           '🔇 <strong>Este filme não tem áudio compatível com seu navegador.</strong> Tente outro navegador ou aguarde a transcodificação AAC.',

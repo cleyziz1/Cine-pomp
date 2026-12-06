@@ -30,6 +30,8 @@ import { CatalogError, catalogRevision, normalizeTombstones, hiddenDriveIds,
   listTombstones, addDriveMovie } from './shared/catalog-tombstones.mjs';
 import { createDriveClient, driveFolders, DriveWriteError } from './shared/drive-write.mjs';
 import { driveCatalogOperations } from './shared/drive-catalog-ops.mjs';
+import { parseMkvTracks, planMkvAudio } from './shared/mkv-tracks.mjs';
+import { applyPreparedAudioToDiagnostics, findPreparedAudio, handleAudioRobotUploadSession, handlePreparedAudioStream } from './shared/prepared-audio.mjs';
 import { readUploadRequest, uploadFolder, uploadMovieBody, replaceMovieFile, addUploadedFileFields } from './shared/drive-upload.mjs';
 import { DriveOAuthError, driveOAuthAvailable, driveEnv, allowedReturnOrigin, signOAuthState, verifyOAuthState,
   consentUrl, exchangeOAuthCode } from './shared/drive-oauth.mjs';
@@ -830,6 +832,54 @@ async function getDriveFileMetadata(fileId, env, options = {}) {
   }
 }
 
+// Lê as faixas reais do MKV (idioma/codec) e descreve o que o player vai tocar.
+// O stream (/api/videos/:id/stream) esconde as outras faixas pelo mesmo plano (mkv-tracks.mjs).
+function describeMkvAudioFromHeader(ascii, fileId) {
+  if (!ascii || !ascii.startsWith('\x1a\x45\xdf\xa3')) return null;
+  const bytes = new Uint8Array(ascii.length);
+  for (let i = 0; i < ascii.length; i += 1) bytes[i] = ascii.charCodeAt(i) & 0xff;
+  const parsed = parseMkvTracks(bytes);
+  if (!parsed.ok) return null;
+  const plan = planMkvAudio(parsed.tracks);
+  if (plan.audioTracks.length === 0) return null;
+  const audioTracks = plan.audioTracks.map((t) => ({
+    trackIndex: t.ordinal,
+    language: t.language,
+    languageLabel: t.languageLabel,
+    languageEvidence: t.languageEvidence,
+    rawTitle: t.name,
+    codec: t.codec,
+    channels: t.channels,
+    browserSupported: t.browserSupported,
+    delivery: t.ordinal === plan.playingOrdinal
+      ? { mode: 'native', url: `/api/videos/${fileId}/stream` }
+      : { mode: 'unavailable', reason: t.browserSupported ? 'hidden_for_portuguese' : 'codec_not_supported_by_browser' }
+  }));
+  const codecLabels = { aac: 'AAC', ac3: 'AC-3 (Dolby Digital 5.1)', eac3: 'E-AC-3 (Dolby Digital Plus)', dts: 'DTS', opus: 'Opus', vorbis: 'Vorbis', mp3: 'MP3', flac: 'FLAC' };
+  const audioCodecs = [...new Set(plan.audioTracks.map((t) => codecLabels[t.codec] || t.codec.toUpperCase()))];
+  const playing = plan.playingOrdinal !== null ? plan.audioTracks[plan.playingOrdinal] : null;
+  const reasons = {
+    native: 'Faixa em português tocando direto no navegador.',
+    needs_conversion: 'O português deste arquivo está em ' + (plan.audioTracks.find((t) => /^pt/.test(t.language))?.codec || '').toUpperCase() +
+      ', que o navegador não toca. O robô de áudio vai convertê-lo; até lá toca a faixa compatível.',
+    absent: 'Este arquivo não tem faixa em português.',
+    unknown: 'Idioma das faixas não informado no arquivo.'
+  };
+  return {
+    audioCodecs,
+    audioTrackCount: audioTracks.length,
+    isDualAudio: audioTracks.length > 1,
+    audioTracks,
+    languages: plan.audioTracks.map((t) => ({ code: t.language, label: t.languageLabel })),
+    audioSelection: { version: 1, preferredAudioTrackIndex: plan.playingOrdinal ?? plan.preferredOrdinal, reason: 'mkv_tracks_' + plan.portugueseStatus },
+    portugueseStatus: plan.portugueseStatus,
+    playingAudioTrackIndex: plan.playingOrdinal,
+    browserAudioSupported: Boolean(playing),
+    isEbmlRemappableDual: plan.maskedOrdinals.length > 0,
+    diagnosticReason: reasons[plan.portugueseStatus] || 'Stream ativo no Player Personalizado.'
+  };
+}
+
 async function probeMediaCodecsWorker(fileId, env, requestUrl) {
   if (codecProbeCache.has(fileId)) return codecProbeCache.get(fileId);
 
@@ -941,6 +991,23 @@ async function probeMediaCodecsWorker(fileId, env, requestUrl) {
   if (audioCodecs.length === 0) audioCodecs.push('AAC');
 
   const isEbmlDual = container === 'mkv' && (ac3Pos !== -1 || eac3Pos !== -1) && aacPos !== -1;
+  const mkvAudio = describeMkvAudioFromHeader(ascii, fileId);
+  if (mkvAudio) {
+    const diag = {
+      fileId,
+      fileName,
+      size: meta.size,
+      duration: 0,
+      container,
+      videoCodecs,
+      browserVideoSupported: container !== 'avi',
+      requiresAudioFallbackOrRemux: false,
+      recommendedCustomPlayerUrl: `/api/videos/${fileId}/stream`,
+      ...mkvAudio
+    };
+    codecProbeCache.set(fileId, diag);
+    return diag;
+  }
   const diag = {
     fileId,
     fileName,
@@ -1149,7 +1216,7 @@ async function handleStream(request, env, fileId) {
   const shouldPatchEbml =
     !isRaw &&
     start === 0 &&
-    ((regEntry && regEntry.isEbmlRemappableDual) || /\.mkv$/i.test(meta.name || ''));
+    ((regEntry && regEntry.isEbmlRemappableDual) || /\.(mkv|webm)$/i.test(meta.name || ''));
 
   if (shouldPatchEbml && upstream.body) {
     const reader = upstream.body.getReader();
@@ -1176,7 +1243,8 @@ async function handleStream(request, env, fileId) {
               merged.set(value, accum.byteLength);
               accum = merged;
             }
-            if (accum.byteLength >= 32768) {
+            // 128 KiB cobre o elemento Tracks inteiro na prática (lido por src/shared/mkv-tracks.mjs).
+            if (accum.byteLength >= 131072) {
               headerAdjusted = true;
               controller.enqueue(patchEbmlHeaderForDualAudioMkv(accum));
               accum = new Uint8Array(0);
@@ -2019,7 +2087,11 @@ export default {
   async _handleRequest(request, env, ctx, requestId) {
     const url = new URL(request.url);
     const path = url.pathname;
-    if (path.startsWith('/api/admin/') || path.startsWith('/api/drive/')) await loadStoredDriveToken(env);
+    if (path.startsWith('/api/admin/') || path.startsWith('/api/drive/') || path.startsWith('/api/audio-robot/') ||
+        /^\/api\/videos\/[a-zA-Z0-9_-]+\/(diagnostics|audio-pt\.m4a)$/.test(path)) {
+      // Rotas do áudio em português também usam a conta Google conectada no painel (cache de 60 s).
+      await loadStoredDriveToken(env);
+    }
 
     if (isTrailerRoute(path,request.method)) {
       if (path.startsWith('/api/admin/') && !(await verifyAdminRequest(request,env))) {
@@ -2202,7 +2274,28 @@ export default {
       }
       const diag = await probeMediaCodecsWorker(diagMatch[1], env, request.url);
       if (diag.errorStatus) return jsonResponse({ error: diag.error }, diag.errorStatus);
-      return jsonResponse(diag);
+      // Áudio em português convertido pelo robô (.m4a privado no Drive), quando existir.
+      const prepared = await findPreparedAudio(diagMatch[1], adminDriveClient(env));
+      return jsonResponse(prepared ? applyPreparedAudioToDiagnostics(diag, prepared) : diag);
+    }
+
+    // 2b-1. Áudio em português preparado pelo robô (/api/videos/:id/audio-pt.m4a)
+    const ptAudioMatch = path.match(/^\/api\/videos\/([a-zA-Z0-9_-]+)\/audio-pt\.m4a$/);
+    if (ptAudioMatch && (request.method === 'GET' || request.method === 'HEAD')) {
+      if (!isValidDriveFileId(ptAudioMatch[1])) return jsonResponse({ error: 'ID de arquivo inválido.' }, 400);
+      return handlePreparedAudioStream(request, ptAudioMatch[1], { client: adminDriveClient(env) });
+    }
+
+    // 2b-2. Robô de áudio (GitHub Actions, autenticado por OIDC) abre o upload do .m4a no Drive
+    const robotUploadMatch = path.match(/^\/api\/audio-robot\/([a-zA-Z0-9_-]+)\/upload-session$/);
+    if (robotUploadMatch && request.method === 'POST') {
+      const catalog = await getCatalog(env, request.url);
+      return handleAudioRobotUploadSession(request, robotUploadMatch[1], {
+        env,
+        client: adminDriveClient(env),
+        catalogFolderIds: driveFolders(catalog, env),
+        isCatalogMovie: async (id) => (catalog.movies || []).some((m) => m && m.driveFileId === id)
+      });
     }
 
     // 2c. Previews da linha do tempo no deploy (FASE 4: /thumbnails/meta, /thumbnails.vtt, /thumbnails/frame)

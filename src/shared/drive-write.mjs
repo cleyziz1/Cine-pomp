@@ -208,6 +208,16 @@ export function createDriveClient(env = {}, { fetcher = fetch, now = Date.now } 
     return rows;
   }
 
+  // Pasta onde o robô de áudio guarda as faixas convertidas (criada pelo próprio app).
+  async function ensureChildFolder(parent, name, marker) {
+    const found = await children(parent, "mimeType = '" + FOLDER_MIME + "' and name = '" + queryString(name) + "'", 'id,name,parents,mimeType,trashed,appProperties', 10);
+    const existing = found.find(row => row.mimeType === FOLDER_MIME && row.parents?.includes(parent) && !row.trashed);
+    if (existing) return validId(existing.id);
+    const created = await call('files', { method: 'POST', data: { name, mimeType: FOLDER_MIME, parents: [parent], appProperties: marker },
+      query: { fields: 'id,name,parents,mimeType' } });
+    return validId(created?.id);
+  }
+
   async function startUpload(folder, allowed, { fileName, mimeType, sizeBytes, origin }) {
     const name = uploadFileName(fileName);
     const type = uploadVideoType(fileName, mimeType);
@@ -370,6 +380,48 @@ export function createDriveClient(env = {}, { fetcher = fetch, now = Date.now } 
           data: { contentHints: { thumbnail: { image: base64url(cover), mimeType: 'image/jpeg' } } } });
       } catch {}
       return { status: 'updated', detail: 'Metadados e capa atualizados no Google Drive.' };
+    },
+    // --- Robô de áudio em português (thread do áudio) ---
+    ensureChildFolder,
+    /** Lista arquivos (de qualquer pasta) que satisfazem a consulta `q` do Drive. */
+    async findAppFiles(q, fields = 'id,name,mimeType,size,trashed,appProperties,modifiedTime', limit = 20) {
+      const result = await call('files', { query: { q, fields: 'files(' + fields + ')', pageSize: String(limit), includeItemsFromAllDrives: 'true' } });
+      return Array.isArray(result?.files) ? result.files.filter(row => isValidDriveFileId(row?.id) && !row.trashed) : [];
+    },
+    /** Abre uma sessão de upload resumable e devolve a URL (o envio dos bytes não passa pelo Worker). */
+    async createResumableUpload({ name, mimeType, parents, appProperties, size }) {
+      if (!Number.isFinite(Number(size)) || Number(size) <= 0) throw new DriveWriteError(400, 'invalid_upload_size', 'Tamanho do upload inválido.');
+      const url = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,name,size';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const auth = await token();
+        let response;
+        try {
+          response = await fetcher(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(9000), headers: {
+            Authorization: 'Bearer ' + auth, 'Content-Type': 'application/json; charset=UTF-8',
+            'X-Upload-Content-Type': mimeType, 'X-Upload-Content-Length': String(Number(size)) },
+          body: JSON.stringify({ name, mimeType, parents, appProperties }) });
+        } catch { throw new DriveWriteError(503, 'drive_network_error', 'Não foi possível abrir o upload no Google Drive.', true); }
+        if (response.status === 401 && attempt === 0) { if (cached?.token === auth) cached = null; continue; }
+        await response.body?.cancel().catch(() => {});
+        const location = response.headers.get('location');
+        if (!response.ok || !location || !location.startsWith('https://www.googleapis.com/upload/drive/')) {
+          throw new DriveWriteError(response.ok ? 502 : response.status, 'drive_upload_session_failed', 'Não foi possível abrir o upload no Google Drive.', response.status >= 500);
+        }
+        return location;
+      }
+      throw new DriveWriteError(401, 'drive_credentials_invalid', 'Credencial do Google recusada.');
+    },
+    /** Baixa (em streaming) o conteúdo de um arquivo do Drive, repassando o Range. Devolve a Response crua. */
+    async fetchMedia(id, range) {
+      validId(id);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const auth = await token();
+        const headers = { Authorization: 'Bearer ' + auth };
+        if (range) headers.Range = range;
+        const response = await fetcher(GOOGLE_API + 'files/' + id + '?alt=media&supportsAllDrives=true', { headers, redirect: 'follow' });
+        if (response.status === 401 && attempt === 0) { await response.body?.cancel().catch(() => {}); if (cached?.token === auth) cached = null; continue; }
+        return response;
+      }
     }
   };
 }
