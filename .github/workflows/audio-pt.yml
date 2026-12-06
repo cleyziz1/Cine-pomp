@@ -40,8 +40,20 @@ jobs:
           node-version: '22'
       - name: Instalar FFmpeg
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Restaurar decisões anteriores do robô
+        uses: actions/cache/restore@v4
+        with:
+          path: .audio-robot-state.json
+          key: audio-robot-state-${{ github.run_id }}
+          restore-keys: audio-robot-state-
       - name: Converter
         env:
           AUDIO_ROBOT_FILE_ID: ${{ inputs.file_id }}
           AUDIO_ROBOT_MAX: ${{ inputs.max || '3' }}
         run: node scripts/audio-robot.mjs
+      - name: Salvar decisões do robô
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .audio-robot-state.json
+          key: audio-robot-state-${{ github.run_id }}

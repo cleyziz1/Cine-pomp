@@ -9,3 +9,4 @@ public/dist/
 .env.local
 *.trailer-quota.json
 *.drive-oauth.json
+.audio-robot-state.json
