@@ -7,6 +7,9 @@
   "vars": {
     "ENVIRONMENT": "production"
   },
+  "build": {
+    "command": "node scripts/write-worker-release.mjs"
+  },
   "triggers": {
     "crons": ["*/15 * * * *", "0 3 * * *"]
   },
@@ -14,7 +17,7 @@
     "directory": "./public",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/drive_catalog.json", "/filmes", "/filmes/*", "/assistir-junto", "/assistir-junto/*"]
+    "run_worker_first": ["/api/*", "/drive_catalog.json", "/filmes", "/filmes/*", "/assistir-junto", "/assistir-junto/*", "/sw.js", "/service-worker.js", "/manifest.webmanifest", "/manifest.json", "/media_cache/*", "/posters/*"]
   },
   "durable_objects": {
     "bindings": [
@@ -49,7 +52,7 @@
         "directory": "./public",
         "binding": "ASSETS",
         "not_found_handling": "single-page-application",
-        "run_worker_first": ["/api/*", "/drive_catalog.json", "/filmes", "/filmes/*", "/assistir-junto", "/assistir-junto/*"]
+        "run_worker_first": ["/api/*", "/drive_catalog.json", "/filmes", "/filmes/*", "/assistir-junto", "/assistir-junto/*", "/sw.js", "/service-worker.js", "/manifest.webmanifest", "/manifest.json", "/media_cache/*", "/posters/*"]
       },
       "migrations": [
         { "tag": "v1", "new_sqlite_classes": ["WatchTogetherRoomDO"] }

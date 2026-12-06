@@ -150,7 +150,11 @@
             <span id="adminDriveStatusText">Verificando estado do Google Drive...</span>
             <a id="adminDriveRunbookLink" href="https://github.com/cleyziz1/Cine-pomp/blob/main/docs/ADMIN_DRIVE.md" target="_blank" rel="noopener noreferrer" class="admin-runbook-link">docs/ADMIN_DRIVE.md</a>
           </div>
-          <button type="button" id="refreshDriveStatusBtn" class="btn-secondary btn-xs">↻ Verificar Drive</button>
+          <div class="admin-filter-pills">
+            <button type="button" id="connectDriveBtn" class="btn-gold btn-xs hidden">🔗 Conectar Google Drive</button>
+            <button type="button" id="disconnectDriveBtn" class="btn-secondary btn-xs hidden">Desconectar</button>
+            <button type="button" id="refreshDriveStatusBtn" class="btn-secondary btn-xs">↻ Verificar Drive</button>
+          </div>
         </div>
 
         <div class="detail-actions-grid">
@@ -408,10 +412,11 @@
             <form id="adminResumableUploadForm" class="option-controls">
               <input type="hidden" id="uploadReplaceMovieIdInput" value="" />
               <div class="admin-category-year-grid">
-                <input type="text" id="uploadVideoTitleInput" class="detail-input" placeholder="Título do filme" required />
+                <input type="text" id="uploadVideoTitleInput" class="detail-input" placeholder="Título do filme (preenchido pelo nome do arquivo)" />
                 <input type="text" id="uploadVideoYearInput" class="detail-input" placeholder="Ano" />
               </div>
               <select id="uploadVideoCategorySelect" class="toolbar-select">
+                <option value="Auto" selected>✨ Gênero automático (TMDB)</option>
                 <option value="Lançamentos & Destaques">🍿 Lançamentos & Destaques</option>
                 <option value="Ação & Aventura">💥 Ação & Aventura</option>
                 <option value="Ficção & Fantasia">🚀 Ficção & Fantasia</option>

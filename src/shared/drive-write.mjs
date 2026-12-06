@@ -4,8 +4,10 @@ const GOOGLE_API = 'https://www.googleapis.com/drive/v3/';
 const GOOGLE_TOKEN = 'https://oauth2.googleapis.com/token';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const ARCHIVE_NAME = '_Removidos Cine Pompeia';
-const FILE_FIELDS = 'id,name,mimeType,parents,trashed,capabilities,ownedByMe,appProperties';
-const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const FILE_FIELDS = 'id,name,mimeType,parents,trashed,capabilities,ownedByMe,appProperties,driveId';
+// Escopo completo: a conta só enxerga o que foi compartilhado com ela (conta de serviço) ou o Drive do dono (OAuth),
+// e precisa ler/mover vídeos que não foram criados pelo próprio app.
+export const SCOPE = 'https://www.googleapis.com/auth/drive';
 const encoder = new TextEncoder();
 
 export class DriveWriteError extends Error {
@@ -17,6 +19,23 @@ export class DriveWriteError extends Error {
 
 const blocked = message => new DriveWriteError(403, 'drive_scope_denied', message);
 
+const VIDEO_TYPES = { mp4: 'video/mp4', m4v: 'video/x-m4v', mkv: 'video/x-matroska', webm: 'video/webm',
+  mov: 'video/quicktime', avi: 'video/x-msvideo', ts: 'video/mp2t' };
+export const UPLOAD_CHUNK_BYTES = 32 * 1024 * 1024; // múltiplo de 256 KiB exigido pelo Drive
+export const UPLOAD_MAX_BYTES = 200 * 1024 ** 3;
+
+export function uploadVideoType(fileName, mimeType) {
+  const extension = /\.([a-z0-9]{2,4})$/i.exec(String(fileName || ''))?.[1]?.toLowerCase();
+  if (typeof mimeType === 'string' && /^video\/[\w.+-]{1,60}$/.test(mimeType)) return mimeType;
+  return VIDEO_TYPES[extension] || null;
+}
+
+export function uploadFileName(fileName) {
+  const name = String(fileName || '').replace(/[\x00-\x1f/\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240);
+  if (!name) throw new DriveWriteError(400, 'invalid_drive_name', 'Nome do arquivo inválido.');
+  return name;
+}
+
 function settings(env) {
   let account;
   try {
@@ -25,11 +44,12 @@ function settings(env) {
         /^[^\s@]+@[^\s@]+\.gserviceaccount\.com$/.test(parsed.client_email) &&
         typeof parsed.private_key === 'string' && /^-----BEGIN PRIVATE KEY-----/.test(parsed.private_key)) account = parsed;
   } catch { /* Malformed credentials never reach logs. */ }
-  if (account) return { mode: 'service_account', account };
+  // A conta do dono (OAuth) vem primeiro: só ela tem cota para receber filmes enviados pelo painel.
   if (env.GOOGLE_OAUTH_CLIENT_ID && env.GOOGLE_OAUTH_CLIENT_SECRET && env.GOOGLE_OAUTH_REFRESH_TOKEN) {
     return { mode: 'oauth', clientId: env.GOOGLE_OAUTH_CLIENT_ID, clientSecret: env.GOOGLE_OAUTH_CLIENT_SECRET,
       refreshToken: env.GOOGLE_OAUTH_REFRESH_TOKEN };
   }
+  if (account) return { mode: 'service_account', account };
   return { mode: 'none' };
 }
 
@@ -188,27 +208,87 @@ export function createDriveClient(env = {}, { fetcher = fetch, now = Date.now } 
     return rows;
   }
 
+  // Pasta onde o robô de áudio guarda as faixas convertidas (criada pelo próprio app).
+  async function ensureChildFolder(parent, name, marker) {
+    const found = await children(parent, "mimeType = '" + FOLDER_MIME + "' and name = '" + queryString(name) + "'", 'id,name,parents,mimeType,trashed,appProperties', 10);
+    const existing = found.find(row => row.mimeType === FOLDER_MIME && row.parents?.includes(parent) && !row.trashed);
+    if (existing) return validId(existing.id);
+    const created = await call('files', { method: 'POST', data: { name, mimeType: FOLDER_MIME, parents: [parent], appProperties: marker },
+      query: { fields: 'id,name,parents,mimeType' } });
+    return validId(created?.id);
+  }
+
+  async function startUpload(folder, allowed, { fileName, mimeType, sizeBytes, origin }) {
+    const name = uploadFileName(fileName);
+    const type = uploadVideoType(fileName, mimeType);
+    const size = Number(sizeBytes);
+    if (!type) throw new DriveWriteError(400, 'invalid_upload_type', 'Envie um arquivo de vídeo (MP4, MKV, WebM, MOV...).');
+    if (!Number.isSafeInteger(size) || size < 1 || size > UPLOAD_MAX_BYTES) {
+      throw new DriveWriteError(400, 'invalid_upload_size', 'Tamanho do arquivo inválido.');
+    }
+    const target = await validateFolder(folder, allowed);
+    if (config.mode === 'service_account' && !target.driveId) {
+      throw new DriveWriteError(403, 'drive_upload_needs_oauth',
+        'Contas de serviço não têm espaço no Drive pessoal. Conecte a conta Google dona da pasta para enviar filmes.');
+    }
+    if (target.capabilities?.canAddChildren !== true) throw blocked('A pasta do catálogo não permite adicionar arquivos.');
+    const url = new URL('https://www.googleapis.com/upload/drive/v3/files');
+    for (const [key, value] of Object.entries({ uploadType: 'resumable', supportsAllDrives: 'true', fields: 'id,name,mimeType,parents,size' })) {
+      url.searchParams.set(key, value);
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const auth = await token();
+      let response;
+      try {
+        response = await fetcher(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(9000), headers: {
+          Authorization: 'Bearer ' + auth, 'Content-Type': 'application/json; charset=UTF-8',
+          'X-Upload-Content-Type': type, 'X-Upload-Content-Length': String(size),
+          // O Google libera CORS da URL de sessão apenas para a origem informada aqui.
+          ...(origin ? { Origin: origin } : {})
+        }, body: JSON.stringify({ name, mimeType: type, parents: [folder], appProperties: { cpUploadedBy: 'admin' } }) });
+      } catch { throw new DriveWriteError(503, 'drive_network_error', 'Não foi possível iniciar o envio no Google Drive.', true); }
+      await response.body?.cancel().catch(() => {});
+      if (response.status === 401 && attempt === 0) { if (cached?.token === auth) cached = null; continue; }
+      const location = response.headers.get('location');
+      if (!response.ok || !location?.startsWith('https://www.googleapis.com/upload/drive/')) {
+        throw new DriveWriteError(response.ok ? 502 : response.status, 'drive_upload_failed', 'O Google Drive recusou o início do envio.',
+          response.status === 429 || response.status >= 500);
+      }
+      return { uploadUrl: location, mimeType: type, name, chunkSizeBytes: UPLOAD_CHUNK_BYTES };
+    }
+  }
+
+  async function uploadedVideo(id, allowed) {
+    const { file } = await verifyVideo(id, allowed);
+    if (file.trashed) throw blocked('O vídeo enviado está na lixeira.');
+    return { id: file.id, name: file.name, mimeType: file.mimeType };
+  }
+
   return {
     mode: config.mode,
+    startUpload,
+    uploadedVideo,
     async status(allowed, writesEnabled = false) {
       const unconfigured = config.mode === 'none';
-      const base = { read: false, write: false, mode: config.mode, folderAccessible: false, canTrashSample: false };
+      const base = { read: false, write: false, upload: false, mode: config.mode, folderAccessible: false, canTrashSample: false };
       if (unconfigured || !allowed.size) return { ...base, detail: unconfigured ? 'Credencial do Google Drive ausente.' : 'Pasta do catálogo não configurada.' };
       let folderAccessible = false;
       for (const folder of allowed) {
         try {
-          await validateFolder(folder, allowed);
+          const info = await validateFolder(folder, allowed);
           folderAccessible = true;
+          if ((config.mode === 'oauth' || info.driveId) && info.capabilities?.canAddChildren === true && writesEnabled) base.upload = true;
           const sample = (await children(folder, "mimeType contains 'video/'", FILE_FIELDS, 10))
             .find(row => row.mimeType?.startsWith('video/') && !row.trashed);
           if (!sample) continue;
           const canTrashSample = sample.capabilities?.canTrash === true;
-          return { ...base, read: true, folderAccessible, canTrashSample,
+          return { ...base, read: true, folderAccessible, canTrashSample, 
             write: writesEnabled && (canTrashSample || sample.capabilities?.canEdit === true),
             detail: writesEnabled ? 'Capacidades consultadas em modo somente leitura.' : 'Rotas de escrita remota ainda desabilitadas.' };
         } catch { /* Try the next explicitly configured folder. */ }
       }
-      return { ...base, folderAccessible, read: folderAccessible, detail: 'Nenhum vídeo de amostra acessível para diagnóstico.' };
+      return { ...base, folderAccessible, read: folderAccessible, write: Boolean(base.upload),
+        detail: folderAccessible ? 'Pasta acessível; nenhum vídeo de amostra encontrado.' : 'Pasta do catálogo inacessível com esta credencial.' };
     },
     async listVideos(folder, allowed) {
       await validateFolder(folder, allowed);
@@ -300,6 +380,52 @@ export function createDriveClient(env = {}, { fetcher = fetch, now = Date.now } 
           data: { contentHints: { thumbnail: { image: base64url(cover), mimeType: 'image/jpeg' } } } });
       } catch {}
       return { status: 'updated', detail: 'Metadados e capa atualizados no Google Drive.' };
+    },
+    // --- Robô de áudio em português (thread do áudio) ---
+    ensureChildFolder,
+    /** Lista arquivos (de qualquer pasta) que satisfazem a consulta `q` do Drive. */
+    async findAppFiles(q, fields = 'id,name,mimeType,size,trashed,appProperties,modifiedTime', limit = 20) {
+      const result = await call('files', { query: { q, fields: 'files(' + fields + ')', pageSize: String(limit), includeItemsFromAllDrives: 'true' } });
+      return Array.isArray(result?.files) ? result.files.filter(row => isValidDriveFileId(row?.id) && !row.trashed) : [];
+    },
+    /** Abre uma sessão de upload resumable e devolve a URL (o envio dos bytes não passa pelo Worker). */
+    async createResumableUpload({ name, mimeType, parents, appProperties, size }) {
+      if (!Number.isFinite(Number(size)) || Number(size) <= 0) throw new DriveWriteError(400, 'invalid_upload_size', 'Tamanho do upload inválido.');
+      const url = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,name,size';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const auth = await token();
+        let response;
+        try {
+          response = await fetcher(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(9000), headers: {
+            Authorization: 'Bearer ' + auth, 'Content-Type': 'application/json; charset=UTF-8',
+            'X-Upload-Content-Type': mimeType, 'X-Upload-Content-Length': String(Number(size)) },
+          body: JSON.stringify({ name, mimeType, parents, appProperties }) });
+        } catch { throw new DriveWriteError(503, 'drive_network_error', 'Não foi possível abrir o upload no Google Drive.', true); }
+        if (response.status === 401 && attempt === 0) { if (cached?.token === auth) cached = null; continue; }
+        await response.body?.cancel().catch(() => {});
+        const location = response.headers.get('location');
+        if (!response.ok || !location || !location.startsWith('https://www.googleapis.com/upload/drive/')) {
+          throw new DriveWriteError(response.ok ? 502 : response.status, 'drive_upload_session_failed', 'Não foi possível abrir o upload no Google Drive.', response.status >= 500);
+        }
+        return location;
+      }
+      throw new DriveWriteError(401, 'drive_credentials_invalid', 'Credencial do Google recusada.');
+    },
+    /** Metadados para streaming (tamanho, nome, permissão de download). */
+    async mediaInfo(id) {
+      return call('files/' + validId(id), { query: { fields: 'id,name,mimeType,size,trashed,capabilities(canDownload)' } });
+    },
+    /** Baixa (em streaming) o conteúdo de um arquivo do Drive, repassando o Range. Devolve a Response crua. */
+    async fetchMedia(id, range) {
+      validId(id);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const auth = await token();
+        const headers = { Authorization: 'Bearer ' + auth };
+        if (range) headers.Range = range;
+        const response = await fetcher(GOOGLE_API + 'files/' + id + '?alt=media&supportsAllDrives=true', { headers, redirect: 'follow' });
+        if (response.status === 401 && attempt === 0) { await response.body?.cancel().catch(() => {}); if (cached?.token === auth) cached = null; continue; }
+        return response;
+      }
     }
   };
 }
