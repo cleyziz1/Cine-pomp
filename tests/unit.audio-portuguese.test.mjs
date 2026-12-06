@@ -219,3 +219,32 @@ test('robô: não relê filmes já analisados, mas reavalia se o arquivo mudou',
   assert.equal(shouldSkipByState({ decision: 'probe_failed', at: now - 7 * 3600_000 }, {}, now), false);
   assert.equal(shouldSkipByState(undefined, {}, now), false);
 });
+
+test('stream: quando o link público do Drive devolve HTML, usa a conta Google conectada', async () => {
+  const { default: worker } = await import('../src/worker.js');
+  const ID = '1sOZ4eAXNWvLH8xy76Y5PZqSvcYm9APAk';
+  const env = { ENVIRONMENT: 'test', GOOGLE_OAUTH_CLIENT_ID: 'a', GOOGLE_OAUTH_CLIENT_SECRET: 'b', GOOGLE_OAUTH_REFRESH_TOKEN: 'c',
+    ASSETS: { async fetch() { return new Response('Not Found', { status: 404 }); } } };
+  const orig = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    seen.push(u);
+    if (u.includes('oauth2.googleapis.com')) return new Response(JSON.stringify({ access_token: 'tok', expires_in: 3600 }), { status: 200 });
+    if (u.includes('drive.usercontent.google.com')) return new Response('<html>bloqueado</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+    if (u.includes(`/drive/v3/files/${ID}?alt=media`)) {
+      assert.equal(init.headers.Authorization, 'Bearer tok');
+      return new Response('abcd', { status: 206, headers: { 'content-type': 'video/mp4', 'content-range': 'bytes 0-3/100', 'content-length': '4' } });
+    }
+    if (u.includes(`/drive/v3/files/${ID}`)) return new Response(JSON.stringify({ id: ID, name: 'Bird Box.mp4', mimeType: 'video/mp4', size: '100', trashed: false, capabilities: { canDownload: true } }), { status: 200 });
+    return new Response('', { status: 404 });
+  };
+  try {
+    const res = await worker.fetch(new Request(`https://cine-pomp.workers.dev/api/videos/${ID}/stream`, { headers: { Range: 'bytes=0-3' } }), env, { waitUntil() {} });
+    assert.equal(res.status, 206);
+    assert.equal(await res.text(), 'abcd');
+    assert.ok(seen.some((u) => u.includes('alt=media')), 'usou a API autenticada');
+  } finally {
+    globalThis.fetch = orig;
+  }
+});

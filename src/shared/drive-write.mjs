@@ -411,6 +411,10 @@ export function createDriveClient(env = {}, { fetcher = fetch, now = Date.now } 
       }
       throw new DriveWriteError(401, 'drive_credentials_invalid', 'Credencial do Google recusada.');
     },
+    /** Metadados para streaming (tamanho, nome, permissão de download). */
+    async mediaInfo(id) {
+      return call('files/' + validId(id), { query: { fields: 'id,name,mimeType,size,trashed,capabilities(canDownload)' } });
+    },
     /** Baixa (em streaming) o conteúdo de um arquivo do Drive, repassando o Range. Devolve a Response crua. */
     async fetchMedia(id, range) {
       validId(id);

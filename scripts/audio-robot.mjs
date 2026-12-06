@@ -216,7 +216,8 @@ async function processMovie(movie, workDir) {
     total = await sparseHeadTail(fileId, input);
     return ffprobeJson(input);
   })().catch((e) => {
-    warn(`Não consegui ler as faixas de ${label}: ${e.message}`);
+    const hint = /HTTP 403/.test(e.message) ? ' (o Google bloqueou o link público; conecte a conta Google no painel admin para o site usar a API autenticada)' : '';
+    warn(`Não consegui ler as faixas de ${label}: ${e.message}${hint}`);
     return null;
   });
   if (!remoteProbe) return 'probe_failed';

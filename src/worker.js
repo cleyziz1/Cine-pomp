@@ -1049,7 +1049,19 @@ async function handleStream(request, env, fileId) {
     return env.ASSETS.fetch(new Request(compatAssetUrl.toString(), { headers: request.headers }));
   }
 
-  const meta = await getDriveFileMetadata(fileId, env, { requestUrl: request.url });
+  let meta = await getDriveFileMetadata(fileId, env, { requestUrl: request.url });
+  // O link público do Drive às vezes devolve uma página HTML (bloqueio/cota) para alguns IPs.
+  // Com a conta Google do painel conectada, usamos a API autenticada como plano B.
+  const oauthClient = adminDriveClient(env);
+  const canUseOAuth = oauthClient && oauthClient.mode !== 'none' && typeof oauthClient.mediaInfo === 'function';
+  if (meta.errorStatus === 403 && canUseOAuth) {
+    const info = await oauthClient.mediaInfo(fileId).catch(() => null);
+    if (info && !info.trashed && Number(info.size) > 0) {
+      meta = { id: info.id, name: info.name, mimeType: inferMimeType(info.name, info.mimeType), size: Number(info.size),
+        trashed: false, canDownload: info.capabilities?.canDownload !== false, source: 'drive_oauth' };
+      metaCache.set(fileId, { meta, cachedAt: Date.now() });
+    }
+  }
   if (meta.errorStatus) {
     return jsonResponse({ error: meta.error }, meta.errorStatus);
   }
@@ -1160,6 +1172,18 @@ async function handleStream(request, env, fileId) {
       lastFetchErr = err;
       if (attempt === 1) break;
       await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+    }
+  }
+
+  const publicFailed = !upstream || (!upstream.ok && upstream.status !== 206) ||
+    (upstream.headers.get('content-type') || '').includes('text/html');
+  if (publicFailed && canUseOAuth && !googleOAuthToken) {
+    const viaOAuth = await oauthClient.fetchMedia(fileId, `bytes=${start}-${end}`).catch(() => null);
+    if (viaOAuth && (viaOAuth.status === 206 || viaOAuth.status === 200)) {
+      await upstream?.body?.cancel().catch(() => {});
+      upstream = viaOAuth;
+    } else {
+      await viaOAuth?.body?.cancel().catch(() => {});
     }
   }
 
@@ -2088,7 +2112,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     if (path.startsWith('/api/admin/') || path.startsWith('/api/drive/') || path.startsWith('/api/audio-robot/') ||
-        /^\/api\/videos\/[a-zA-Z0-9_-]+\/(diagnostics|audio-pt\.m4a)$/.test(path)) {
+        /^\/api\/(videos\/[a-zA-Z0-9_-]+\/(diagnostics|audio-pt\.m4a|stream)|gdrive\/stream\/[a-zA-Z0-9_-]+)$/.test(path)) {
       // Rotas do áudio em português também usam a conta Google conectada no painel (cache de 60 s).
       await loadStoredDriveToken(env);
     }
