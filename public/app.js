@@ -4915,6 +4915,26 @@
 
   let coversStatusRouteSupported = null;
 
+  // Sem a chave do TMDB no Worker, filmes novos ficam com o quadro do vídeo como capa.
+  function renderTmdbConfigWarning(tmdbConfigured) {
+    if (!movieIdentKpis) return;
+    let box = document.getElementById('tmdbConfigWarning');
+    if (tmdbConfigured !== false) {
+      if (box) box.remove();
+      return;
+    }
+    if (!box) {
+      box = document.createElement('p');
+      box.id = 'tmdbConfigWarning';
+      box.setAttribute('role', 'alert');
+      box.style.cssText = 'font-size:0.78rem;line-height:1.4;padding:10px 12px;border-radius:8px;background:rgba(229,9,20,0.12);border:1px solid rgba(229,9,20,0.45);margin:0 0 12px;';
+      movieIdentKpis.parentNode.insertBefore(box, movieIdentKpis);
+    }
+    box.textContent = 'A chave do TMDB não chegou ao servidor, então as capas não são reconhecidas sozinhas. ' +
+      'Na Cloudflare, abra o Worker cine-pomp → Settings → Variables and Secrets (não a parte de Build) e adicione o segredo ' +
+      'TMDB_READ_ACCESS_TOKEN com o "Token de leitura da API" do TMDB.';
+  }
+
   async function loadMovieIdentificationSummary() {
     if (!movieIdentKpis || !isAdminUser()) return;
     try {
@@ -4954,6 +4974,7 @@
         movieIdentLastSyncText.textContent = `Última verificação: ${data.lastSyncAt ? new Date(data.lastSyncAt).toLocaleString('pt-BR') : 'Nesta sessão'}`;
       }
 
+      renderTmdbConfigWarning(data.tmdbConfigured);
       updateBatchProgressUi(data.activeJob);
       renderMovieIdentList();
 
