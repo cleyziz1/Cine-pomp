@@ -26,8 +26,11 @@ import {
 } from './shared/media-utils.mjs';
 import { CatalogError, catalogRevision, normalizeTombstones, hiddenDriveIds,
   listTombstones, addDriveMovie } from './shared/catalog-tombstones.mjs';
-import { createDriveClient, driveFolders } from './shared/drive-write.mjs';
+import { createDriveClient, driveFolders, DriveWriteError } from './shared/drive-write.mjs';
 import { driveCatalogOperations } from './shared/drive-catalog-ops.mjs';
+import { readUploadRequest, uploadFolder, uploadMovieBody, replaceMovieFile, addUploadedFileFields } from './shared/drive-upload.mjs';
+import { DriveOAuthError, driveOAuthAvailable, driveEnv, allowedReturnOrigin, signOAuthState, verifyOAuthState,
+  consentUrl, exchangeOAuthCode } from './shared/drive-oauth.mjs';
 import { COVER_LIMIT, coverHeaders, coverVersion, driveCoverPath, readDriveEdit } from './shared/drive-cover.mjs';
 import {
   computeFileVersionHash,
@@ -70,14 +73,30 @@ function getTmdbAuthEnv(env) {
 }
 
 const driveClients = new WeakMap();
+// Refresh token salvo pelo botão "Conectar Google Drive" do painel (armazenamento privado do DO).
+let storedDriveToken = { value: null, loadedAt: 0 };
+async function loadStoredDriveToken(env, force = false) {
+  if (!driveOAuthAvailable(env) || env.GOOGLE_OAUTH_REFRESH_TOKEN) return null;
+  if (!force && Date.now() - storedDriveToken.loadedAt < 60_000) return storedDriveToken.value;
+  const stub = getCatalogStateStub(env);
+  if (!stub) return null;
+  try {
+    const res = await stub.fetch('https://do.internal/internal/drive-oauth');
+    const data = res.ok ? await res.json() : null;
+    storedDriveToken = { value: typeof data?.refreshToken === 'string' ? data.refreshToken : null, loadedAt: Date.now() };
+  } catch { /* Mantém o último valor conhecido. */ }
+  return storedDriveToken.value;
+}
+
 function adminDriveClient(env) {
   if (!env) return createDriveClient();
-  let client = driveClients.get(env);
-  if (!client) {
-    client = createDriveClient(env);
-    driveClients.set(env, client);
+  const token = storedDriveToken.value || '';
+  let entry = driveClients.get(env);
+  if (!entry || entry.token !== token) {
+    entry = { token, client: createDriveClient(driveEnv(env, token || null)) };
+    driveClients.set(env, entry);
   }
-  return client;
+  return entry.client;
 }
 
 function workerDriveOperations(env, url) {
@@ -1802,6 +1821,74 @@ async function executeWorkerAudiovisualAudit(env, requestUrl, reason = 'periodic
   };
 }
 
+async function createWorkerDriveMovie(env, requestUrl, ctx, body) {
+  const genreInput = newMovieGenres(body);
+  if (!genreInput) return jsonResponse({ code: 'invalid_genres' }, 400);
+  const title = String((body && body.title) || '').trim();
+  const rawUrl = String((body && body.rawUrl) || '').trim();
+  if (!title || !rawUrl) {
+    return jsonResponse({ error: 'Informe o título e o link do Google Drive.' }, 400);
+  }
+  const driveFileId = extractDriveFileId(rawUrl);
+  if (!isValidDriveFileId(driveFileId)) return jsonResponse({ error: 'Informe um link válido do Google Drive.' }, 400);
+  const parsed = parseMovieFilename(title);
+  const manualPoster = String((body && body.poster) || '').trim();
+  const autoMeta = !manualPoster || resolveTmdbAuth(getTmdbAuthEnv(env)).hasAuth
+    ? await fetchMetadataByTitleWorker(parsed.title, body.year || parsed.year, driveFileId, env, title) : null;
+
+  const movieObj = {
+    id: (body && body.id) || (driveFileId ? `drive_${driveFileId}` : `drive_${Date.now()}`),
+    title: (autoMeta && autoMeta.title) || (body && body.title) || parsed.title,
+    originalTitle: (autoMeta && autoMeta.originalTitle) || '',
+    identifiedTitle: (autoMeta && autoMeta.identifiedTitle) || '',
+    year: String(autoMeta?.year || body.year || parsed.year || ''),
+    releaseDate: (autoMeta && autoMeta.releaseDate) || '',
+    runtimeMinutes: (autoMeta && autoMeta.runtimeMinutes) || null,
+    genres: autoMeta?.genres || [],
+    genresSource: autoMeta?.genresSource,
+    tmdbRatingCheckedAt: autoMeta?.tmdbRatingCheckedAt,
+    originalLanguage: (autoMeta && autoMeta.originalLanguage) || '',
+    tmdbId: (autoMeta && autoMeta.tmdbId) || null,
+    mediaType: (autoMeta && autoMeta.mediaType) || 'movie',
+    rating: autoMeta?.rating ?? null,
+    category: String((body && body.category && body.category !== 'Auto' ? body.category : '') || (autoMeta && autoMeta.category) || ''),
+    featured: Boolean(body && body.featured),
+    driveFileId,
+    rawUrl,
+    streamUrl: driveFileId ? `/api/gdrive/stream/${driveFileId}` : rawUrl,
+    poster:
+      manualPoster ||
+      (autoMeta && autoMeta.poster) ||
+      (driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : ''),
+    backdrop:
+      (body && body.backdrop) ||
+      (autoMeta && autoMeta.backdrop) ||
+      manualPoster ||
+      (autoMeta && autoMeta.poster) ||
+      '',
+    overview: (body && body.overview) || (autoMeta && autoMeta.overview) || '',
+    metadataSource: manualPoster ? 'manual_custom' : (autoMeta && autoMeta.metadataSource) || 'pending_review',
+    posterSource: manualPoster ? 'manual_custom' : (autoMeta && autoMeta.posterSource) || 'ffmpeg_frame_fallback',
+    matchScore: manualPoster ? 1.0 : (autoMeta && autoMeta.matchScore) || 0,
+    matchConfidence: manualPoster ? 1.0 : (autoMeta && autoMeta.matchConfidence) || 0,
+    identificationStatus: manualPoster
+      ? IDENTIFICATION_STATUS.MANUAL_LOCKED
+      : (autoMeta && autoMeta.identificationStatus) || IDENTIFICATION_STATUS.PENDING,
+    matchCandidates: Array.isArray(autoMeta && autoMeta.matchCandidates) ? autoMeta.matchCandidates : [],
+    needsReview: manualPoster ? false : Boolean(autoMeta && autoMeta.needsReview),
+    manualOverride: Boolean(manualPoster),
+    posterLocked: Boolean(manualPoster),
+    lastMetadataUpdatedAt: new Date().toISOString(),
+    posterFallbackUrl: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
+    addedAt: Date.now()
+  };
+  const cat = await getCatalog(env, requestUrl);
+  const added = addDriveMovie(cat, queueTrailer(canonicalGenreRecord({ ...movieObj, ...genreInput })));
+  await persistCatalogToDO(env, added.catalog);
+  scheduleWorkerGenres(env, requestUrl, ctx);
+  return jsonResponse({ success: true, movie: publicCatalogMovie(added.movie) });
+}
+
 export default {
   async scheduled(event, env, ctx) {
     if (env?.ENVIRONMENT==='preview') return;
@@ -1813,6 +1900,7 @@ export default {
         const movies = persisted.movies.map(applyCatalogTmdbBackfill);
         await persistCatalogToDO(env, { ...persisted, movies }).catch(() => {});
       }
+      await loadStoredDriveToken(env);
       await workerDriveOperations(env, baseUrl).drain().catch(() => {});
       await reconcileDriveFolderWorker(env, baseUrl, {
         trigger: `cron:${cronExpr}`
@@ -1883,8 +1971,8 @@ export default {
           return '';
         }
       })();
-      if (err instanceof CatalogError) {
-        res = jsonResponse({ success: false, code: err.code, error: err.message, requestId }, err.status);
+      if (err instanceof CatalogError || err instanceof DriveWriteError) {
+        res = jsonResponse({ success: false, code: err.code, error: err.message, requestId }, err.status >= 400 && err.status < 600 ? err.status : 502);
       } else if (urlPath.startsWith('/api/')) {
         res = jsonResponse(
           {
@@ -1926,6 +2014,7 @@ export default {
   async _handleRequest(request, env, ctx, requestId) {
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path.startsWith('/api/admin/') || path.startsWith('/api/drive/')) await loadStoredDriveToken(env);
 
     if (isTrailerRoute(path,request.method)) {
       if (path.startsWith('/api/admin/') && !(await verifyAdminRequest(request,env))) {
@@ -2473,7 +2562,100 @@ export default {
         return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized' }, 401);
       }
       const cat = await getCatalog(env, request.url);
-      return jsonResponse(await adminDriveClient(env).status(driveFolders(cat, env), true), 200, { 'Cache-Control': 'no-store' });
+      const status = await adminDriveClient(env).status(driveFolders(cat, env), true);
+      return jsonResponse({ ...status, oauth: {
+        available: driveOAuthAvailable(env),
+        connected: Boolean(env.GOOGLE_OAUTH_REFRESH_TOKEN || storedDriveToken.value),
+        source: env.GOOGLE_OAUTH_REFRESH_TOKEN ? 'env' : storedDriveToken.value ? 'painel' : null
+      } }, 200, { 'Cache-Control': 'no-store' });
+    }
+
+    if (path === '/api/admin/drive/oauth/start' && request.method === 'POST') {
+      if (!(await verifyAdminRequest(request, env))) return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized' }, 401);
+      try {
+        const redirectUri = env.GOOGLE_OAUTH_REDIRECT_URI || new URL('/api/drive/oauth/callback', request.url).toString();
+        const state = await signOAuthState(getAdminSecret(env), {
+          returnOrigin: allowedReturnOrigin(request.headers.get('origin')), redirectUri });
+        return jsonResponse({ success: true, url: consentUrl(env, redirectUri, state) });
+      } catch (error) {
+        if (error instanceof DriveOAuthError) return jsonResponse({ error: error.message, code: error.code }, error.status);
+        throw error;
+      }
+    }
+
+    if (path === '/api/drive/oauth/callback' && request.method === 'GET') {
+      const state = await verifyOAuthState(getAdminSecret(env), url.searchParams.get('state'));
+      const back = (result) => {
+        const target = new URL('/filmes', state?.returnOrigin || 'https://cine-pomp.vercel.app');
+        target.searchParams.set('drive', result);
+        return Response.redirect(target.toString(), 302);
+      };
+      if (!state) return jsonResponse({ error: 'Link de autorização expirado ou inválido. Tente conectar de novo pelo painel.' }, 400);
+      if (url.searchParams.get('error')) return back('cancelado');
+      try {
+        const refreshToken = await exchangeOAuthCode(env, url.searchParams.get('code'), state.redirectUri);
+        const stub = getCatalogStateStub(env);
+        const saved = await stub?.fetch('https://do.internal/internal/drive-oauth', { method: 'PUT',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshToken }) });
+        if (!saved?.ok) return back('erro');
+        await loadStoredDriveToken(env, true);
+        return back('conectado');
+      } catch (error) {
+        if (error instanceof DriveOAuthError) return back(error.code === 'drive_scope_denied' ? 'sem-permissao' : 'erro');
+        throw error;
+      }
+    }
+
+    if (path === '/api/admin/drive/oauth/disconnect' && request.method === 'POST') {
+      if (!(await verifyAdminRequest(request, env))) return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized' }, 401);
+      await getCatalogStateStub(env)?.fetch('https://do.internal/internal/drive-oauth', { method: 'DELETE' });
+      await loadStoredDriveToken(env, true);
+      return jsonResponse({ success: true });
+    }
+
+    if (path === '/api/admin/drive/uploads/session' && request.method === 'POST') {
+      if (!(await verifyAdminRequest(request, env))) return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized' }, 401);
+      const upload = readUploadRequest(await request.json().catch(() => null));
+      const client = adminDriveClient(env);
+      if (client.mode === 'none') {
+        return jsonResponse({ error: 'Conecte o Google Drive no painel antes de enviar filmes.', code: 'drive_not_configured' }, 503);
+      }
+      const cat = await getCatalog(env, request.url);
+      if (upload.replaceMovieId && !cat.movies.some(movie => movie.id === upload.replaceMovieId)) {
+        return jsonResponse({ error: 'Filme a substituir não encontrado.', code: 'movie_not_found' }, 404);
+      }
+      const allowed = driveFolders(cat, env);
+      const session = await client.startUpload(uploadFolder(allowed), allowed, { ...upload,
+        origin: allowedReturnOrigin(request.headers.get('origin')) });
+      return jsonResponse({ success: true, sessionId: crypto.randomUUID(), ...session });
+    }
+
+    if (path === '/api/admin/drive/uploads/complete' && request.method === 'POST') {
+      if (!(await verifyAdminRequest(request, env))) return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized' }, 401);
+      const upload = readUploadRequest(await request.json().catch(() => null));
+      if (!upload.driveFileId) return jsonResponse({ error: 'O Google não informou o arquivo enviado.', code: 'invalid_drive_id' }, 400);
+      const client = adminDriveClient(env);
+      const cat = await getCatalog(env, request.url);
+      const allowed = driveFolders(cat, env);
+      const file = await client.uploadedVideo(upload.driveFileId, allowed);
+      const folder = uploadFolder(allowed);
+      if (upload.replaceMovieId) {
+        const replaced = replaceMovieFile(cat, upload.replaceMovieId, file, folder);
+        await persistCatalogToDO(env, replaced.catalog);
+        let oldFile = null;
+        if (replaced.oldFileId && replaced.oldFileId !== file.id && isValidDriveFileId(replaced.oldFileId)) {
+          oldFile = await client.remove(replaced.oldFileId, allowed).catch(() => ({ status: 'failed', detail: 'Arquivo antigo mantido no Drive.' }));
+          metaCache.delete(replaced.oldFileId);
+          if (env?.MEDIA) await env.MEDIA.delete('prepared/' + replaced.oldFileId + '.mp4').catch(() => {});
+        }
+        return jsonResponse({ success: true, movie: publicCatalogMovie(replaced.movie), oldFile });
+      }
+      const created = await createWorkerDriveMovie(env, request.url, ctx, uploadMovieBody(upload, file));
+      if (created.ok) {
+        const withFile = addUploadedFileFields(await getCatalog(env, request.url), file, folder);
+        if (withFile) await persistCatalogToDO(env, withFile).catch(() => {});
+      }
+      return created;
     }
 
     if (path === '/api/admin/actions' && request.method === 'GET') {
@@ -2515,71 +2697,7 @@ export default {
         return jsonResponse({ error: 'Autenticação de administrador necessária.', code: 'unauthorized', roleRequired: 'admin' }, 401);
       }
       const body = await request.json();
-      const genreInput = newMovieGenres(body);
-      if (!genreInput) return jsonResponse({ code: 'invalid_genres' }, 400);
-      const title = String((body && body.title) || '').trim();
-      const rawUrl = String((body && body.rawUrl) || '').trim();
-      if (!title || !rawUrl) {
-        return jsonResponse({ error: 'Informe o título e o link do Google Drive.' }, 400);
-      }
-      const driveFileId = extractDriveFileId(rawUrl);
-      if (!isValidDriveFileId(driveFileId)) return jsonResponse({ error: 'Informe um link válido do Google Drive.' }, 400);
-      const parsed = parseMovieFilename(title);
-      const manualPoster = String((body && body.poster) || '').trim();
-      const autoMeta = !manualPoster || resolveTmdbAuth(getTmdbAuthEnv(env)).hasAuth
-        ? await fetchMetadataByTitleWorker(parsed.title, body.year || parsed.year, driveFileId, env, title) : null;
-
-      const movieObj = {
-        id: (body && body.id) || (driveFileId ? `drive_${driveFileId}` : `drive_${Date.now()}`),
-        title: (autoMeta && autoMeta.title) || (body && body.title) || parsed.title,
-        originalTitle: (autoMeta && autoMeta.originalTitle) || '',
-        identifiedTitle: (autoMeta && autoMeta.identifiedTitle) || '',
-        year: String(autoMeta?.year || body.year || parsed.year || ''),
-        releaseDate: (autoMeta && autoMeta.releaseDate) || '',
-        runtimeMinutes: (autoMeta && autoMeta.runtimeMinutes) || null,
-        genres: autoMeta?.genres || [],
-        genresSource: autoMeta?.genresSource,
-        tmdbRatingCheckedAt: autoMeta?.tmdbRatingCheckedAt,
-        originalLanguage: (autoMeta && autoMeta.originalLanguage) || '',
-        tmdbId: (autoMeta && autoMeta.tmdbId) || null,
-        mediaType: (autoMeta && autoMeta.mediaType) || 'movie',
-        rating: autoMeta?.rating ?? null,
-        category: String((body && body.category && body.category !== 'Auto' ? body.category : '') || (autoMeta && autoMeta.category) || ''),
-        featured: Boolean(body && body.featured),
-        driveFileId,
-        rawUrl,
-        streamUrl: driveFileId ? `/api/gdrive/stream/${driveFileId}` : rawUrl,
-        poster:
-          manualPoster ||
-          (autoMeta && autoMeta.poster) ||
-          (driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : ''),
-        backdrop:
-          (body && body.backdrop) ||
-          (autoMeta && autoMeta.backdrop) ||
-          manualPoster ||
-          (autoMeta && autoMeta.poster) ||
-          '',
-        overview: (body && body.overview) || (autoMeta && autoMeta.overview) || '',
-        metadataSource: manualPoster ? 'manual_custom' : (autoMeta && autoMeta.metadataSource) || 'pending_review',
-        posterSource: manualPoster ? 'manual_custom' : (autoMeta && autoMeta.posterSource) || 'ffmpeg_frame_fallback',
-        matchScore: manualPoster ? 1.0 : (autoMeta && autoMeta.matchScore) || 0,
-        matchConfidence: manualPoster ? 1.0 : (autoMeta && autoMeta.matchConfidence) || 0,
-        identificationStatus: manualPoster
-          ? IDENTIFICATION_STATUS.MANUAL_LOCKED
-          : (autoMeta && autoMeta.identificationStatus) || IDENTIFICATION_STATUS.PENDING,
-        matchCandidates: Array.isArray(autoMeta && autoMeta.matchCandidates) ? autoMeta.matchCandidates : [],
-        needsReview: manualPoster ? false : Boolean(autoMeta && autoMeta.needsReview),
-        manualOverride: Boolean(manualPoster),
-        posterLocked: Boolean(manualPoster),
-        lastMetadataUpdatedAt: new Date().toISOString(),
-        posterFallbackUrl: driveFileId ? `/media_cache/${driveFileId}/poster_fallback.jpg` : '',
-        addedAt: Date.now()
-      };
-      const cat = await getCatalog(env, request.url);
-      const added = addDriveMovie(cat, queueTrailer(canonicalGenreRecord({ ...movieObj, ...genreInput })));
-      await persistCatalogToDO(env, added.catalog);
-      scheduleWorkerGenres(env, request.url, ctx);
-      return jsonResponse({ success: true, movie: publicCatalogMovie(added.movie) });
+      return createWorkerDriveMovie(env, request.url, ctx, body);
     }
 
     const movieItemMatch = path.match(/^\/api\/drive\/movies\/([^/]+)$/);
@@ -3540,6 +3658,24 @@ export class WatchTogetherRoomDO {
     }
 
     // REST interno do Durable Object
+    if (path === '/internal/drive-oauth') {
+      if (request.method === 'GET') {
+        const saved = await this.state.storage.get('drive_oauth');
+        return jsonResponse({ ok: true, refreshToken: saved?.refreshToken || null, connectedAt: saved?.connectedAt || null });
+      }
+      if (request.method === 'PUT') {
+        const body = await request.json().catch(() => null);
+        if (typeof body?.refreshToken !== 'string' || !body.refreshToken || body.refreshToken.length > 2048) {
+          return jsonResponse({ ok: false }, 400);
+        }
+        await this.state.storage.put('drive_oauth', { refreshToken: body.refreshToken, connectedAt: new Date().toISOString() });
+        return jsonResponse({ ok: true });
+      }
+      if (request.method === 'DELETE') {
+        await this.state.storage.delete('drive_oauth');
+        return jsonResponse({ ok: true });
+      }
+    }
     const cover = /^\/internal\/catalog-poster\/([a-f0-9]{64})$/.exec(path);
     if (cover && request.method === 'PUT') {
       const bytes = await request.arrayBuffer();
