@@ -48,7 +48,7 @@ test('validates ID and oEmbed, never fetching the input URL or following a redir
   }
   for(const expected of ['ok','embed_blocked','not_found']) assert.equal((await finder.verify(id)).status,expected);
   assert.equal(calls.length,3);
-  assert.ok(calls.every(call=>call.url.hostname==='www.youtube.com' && call.init.redirect==='error'));
+  assert.ok(calls.every(call=>call.url.hostname==='www.youtube.com' && call.init.redirect==='manual'));
 });
 
 test('quota is tracked separately for search, pauses on quotaExceeded, and resets at Pacific midnight',async()=>{

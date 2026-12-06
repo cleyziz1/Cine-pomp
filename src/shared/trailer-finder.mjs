@@ -163,7 +163,7 @@ export function createTrailerFinder(config = {}, options = {}) {
   const channels = config.TRAILER_CHANNELS ? DEFAULT_CHANNELS.concat(config.TRAILER_CHANNELS.split(',')) : DEFAULT_CHANNELS;
   let htmlPausedUntil = 0;
   let nextHtmlAt = 0;
-  const request = (url, init = {}) => fetchImpl(url, { redirect:'error', ...init, signal:AbortSignal.timeout(6500) });
+  const request = (url, init = {}) => fetchImpl(url, { redirect:'manual', ...init, signal:AbortSignal.timeout(6500) });
   async function verify(id) {
     if (!YOUTUBE_ID.test(id || '')) return { status:'not_found' };
     const url = endpoint('https://www.youtube.com/oembed',{ url:'https://www.youtube.com/watch?v='+id,format:'json' });
