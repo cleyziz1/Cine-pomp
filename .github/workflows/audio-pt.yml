@@ -1,0 +1,47 @@
+name: Robô de áudio em português
+
+# Converte a faixa em português (AC-3/E-AC-3/DTS) dos filmes do catálogo para AAC
+# e guarda o .m4a no Google Drive do dono, para o site tocar PT automaticamente.
+# Não usa segredos: o Worker confere o token OIDC deste workflow (branch main).
+
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+    inputs:
+      file_id:
+        description: 'ID do arquivo no Drive (vazio = todos os pendentes)'
+        required: false
+        default: ''
+      max:
+        description: 'Máximo de filmes convertidos nesta execução'
+        required: false
+        default: '3'
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: audio-pt-robot
+  cancel-in-progress: false
+
+jobs:
+  convert:
+    name: Converter áudio PT pendente
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Instalar FFmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Converter
+        env:
+          AUDIO_ROBOT_FILE_ID: ${{ inputs.file_id }}
+          AUDIO_ROBOT_MAX: ${{ inputs.max || '3' }}
+        run: node scripts/audio-robot.mjs

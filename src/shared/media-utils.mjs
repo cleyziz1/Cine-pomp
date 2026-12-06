@@ -3,6 +3,8 @@
 // Compartilhado entre src/worker.js (Cloudflare Workers) e server.js (Node.js)
 // ============================================================================
 
+import { patchMkvHeaderForPreferredAudio } from './mkv-tracks.mjs';
+
 export const SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'SAMEORIGIN',
@@ -162,6 +164,12 @@ export function patchEbmlHeaderForUnsupportedAudio(inputBytes) {
     return inputBytes;
   }
 
+  // Caminho principal: lê o elemento Tracks de verdade e deixa visível só a faixa
+  // em português quando ela é tocável no navegador (senão, só esconde as incompatíveis).
+  const planned = patchMkvHeaderForPreferredAudio(inputBytes);
+  if (planned) return planned.bytes;
+
+  // Fallback (cabeçalho truncado/atípico): heurística antiga por texto.
   const scanLen = Math.min(view.byteLength, 32768);
   let headerAscii = '';
   for (let i = 0; i < scanLen; i += 4096) {
