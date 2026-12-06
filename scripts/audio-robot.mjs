@@ -32,6 +32,7 @@ const argValue = (name) => {
 const ONLY_FILE = argValue('--file') || process.env.AUDIO_ROBOT_FILE_ID || '';
 const MAX_PER_RUN = Math.max(1, Number(argValue('--max') || process.env.AUDIO_ROBOT_MAX || 3));
 const DRY_RUN = args.includes('--dry-run');
+const FRESH = args.includes('--fresh') || process.env.AUDIO_ROBOT_FRESH === '1';
 
 const log = (...m) => console.log('[audio-robot]', ...m);
 const warn = (msg) => console.log(`::warning::${msg}`);
@@ -279,7 +280,7 @@ async function main() {
   let converted = 0;
   for (const movie of candidates) {
     if (converted >= MAX_PER_RUN) break;
-    if (!ONLY_FILE && shouldSkipByState(state[movie.driveFileId], movie)) {
+    if (!ONLY_FILE && !FRESH && shouldSkipByState(state[movie.driveFileId], movie)) {
       summary.cached = (summary.cached || 0) + 1;
       continue;
     }
