@@ -94,7 +94,7 @@ test('verified service-account JWT is RS256 and tokens are cached across calls',
       exchanges++;
       const [header, claims, sig] = init.body.get('assertion').split('.');
       assert.equal(JSON.parse(Buffer.from(header, 'base64url')).alg, 'RS256');
-      assert.equal(JSON.parse(Buffer.from(claims, 'base64url')).scope, 'https://www.googleapis.com/auth/drive.file');
+      assert.equal(JSON.parse(Buffer.from(claims, 'base64url')).scope, 'https://www.googleapis.com/auth/drive');
       assert.ok(await crypto.subtle.verify('RSASSA-PKCS1-v1_5', keys.publicKey, Buffer.from(sig, 'base64url'), Buffer.from(header + '.' + claims)));
       return Response.json({ access_token: 'fixture', expires_in: 3600 });
     }

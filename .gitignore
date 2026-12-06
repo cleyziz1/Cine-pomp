@@ -8,3 +8,4 @@ prepared_media/
 public/dist/
 .env.local
 *.trailer-quota.json
+*.drive-oauth.json

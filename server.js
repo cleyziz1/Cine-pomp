@@ -15,7 +15,10 @@ const { Readable } = require('stream');
 const { Server } = require('socket.io');
 const { canonicalGenreRecord, catalogGenrePayload, catalogRows, editMovieGenres, enrichMovieGenres, nextGenreMovie, planGenreMutation, newMovieGenres } = require('./src/shared/genre-catalog.mjs');
 const { genreView, normalizeGenres } = require('./src/shared/genre-engine.mjs');
-const { createDriveClient, driveFolders } = require('./src/shared/drive-write.mjs');
+const { createDriveClient, driveFolders, DriveWriteError } = require('./src/shared/drive-write.mjs');
+const { DriveOAuthError, driveOAuthAvailable, driveEnv, allowedReturnOrigin, signOAuthState, verifyOAuthState,
+  consentUrl, exchangeOAuthCode } = require('./src/shared/drive-oauth.mjs');
+const { readUploadRequest, uploadFolder, uploadMovieBody, replaceMovieFile, addUploadedFileFields } = require('./src/shared/drive-upload.mjs');
 const { driveCatalogOperations } = require('./src/shared/drive-catalog-ops.mjs');
 const { readDriveEdit, coverVersion, driveCoverPath, coverHeaders, EDIT_LIMIT } = require('./src/shared/drive-cover.mjs');
 const { CatalogError, catalogRevision, normalizeTombstones, hiddenDriveIds,
@@ -522,7 +525,19 @@ function saveDriveCatalog(catalog) {
 }
 
 let driveCatalog = loadDriveCatalog();
-const adminDrive = createDriveClient(process.env);
+// Refresh token salvo pelo botão "Conectar Google Drive" (arquivo privado ao lado do catálogo, fora de public/).
+const DRIVE_OAUTH_FILE = DRIVE_CATALOG_FILE + '.drive-oauth.json';
+function readStoredDriveToken() {
+  try { return JSON.parse(fs.readFileSync(DRIVE_OAUTH_FILE, 'utf8')).refreshToken || null; } catch { return null; }
+}
+let storedDriveToken = readStoredDriveToken();
+let currentDriveClient = createDriveClient(driveEnv(process.env, storedDriveToken));
+function refreshDriveClient(token) {
+  storedDriveToken = token;
+  currentDriveClient = createDriveClient(driveEnv(process.env, token));
+}
+// Proxy estável: as operações do catálogo enxergam a conta conectada sem reiniciar o servidor.
+const adminDrive = new Proxy({}, { get: (_target, key) => currentDriveClient[key] });
 const localDriveOperations = driveCatalogOperations({
   read: () => driveCatalog,
   change: apply => {
@@ -545,7 +560,91 @@ const localDriveOperations = driveCatalogOperations({
 
 app.get('/api/admin/drive/status', requireAdmin, async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json(await adminDrive.status(driveFolders(driveCatalog, process.env), true));
+  const status = await adminDrive.status(driveFolders(driveCatalog, process.env), true);
+  res.json({ ...status, oauth: {
+    available: driveOAuthAvailable(process.env),
+    connected: Boolean(process.env.GOOGLE_OAUTH_REFRESH_TOKEN || storedDriveToken),
+    source: process.env.GOOGLE_OAUTH_REFRESH_TOKEN ? 'env' : storedDriveToken ? 'painel' : null
+  } });
+});
+
+const driveRouteError = (res, error) => {
+  const known = error instanceof CatalogError || error instanceof DriveWriteError || error instanceof DriveOAuthError;
+  if (!known) console.error('[DRIVE] Falha inesperada:', error && error.message);
+  res.status(known ? error.status : 500).json({ success: false, code: known ? error.code : 'internal_error',
+    error: known ? error.message : 'Erro interno ao falar com o Google Drive.' });
+};
+
+app.post('/api/admin/drive/oauth/start', requireAdmin, async (req, res) => {
+  try {
+    const redirectUri = process.env.GOOGLE_OAUTH_REDIRECT_URI || `${req.protocol}://${req.get('host')}/api/drive/oauth/callback`;
+    const state = await signOAuthState(ADMIN_TOKEN_SECRET, { returnOrigin: allowedReturnOrigin(req.get('origin')), redirectUri });
+    res.json({ success: true, url: consentUrl(process.env, redirectUri, state) });
+  } catch (error) { driveRouteError(res, error); }
+});
+
+app.get('/api/drive/oauth/callback', async (req, res) => {
+  const state = await verifyOAuthState(ADMIN_TOKEN_SECRET, req.query.state);
+  if (!state) return res.status(400).json({ error: 'Link de autorização expirado ou inválido. Tente conectar de novo pelo painel.' });
+  const back = result => res.redirect(302, `${state.returnOrigin || ''}/filmes?drive=${result}`);
+  if (req.query.error) return back('cancelado');
+  try {
+    const refreshToken = await exchangeOAuthCode(process.env, String(req.query.code || ''), state.redirectUri);
+    fs.writeFileSync(DRIVE_OAUTH_FILE, JSON.stringify({ refreshToken, connectedAt: new Date().toISOString() }), { mode: 0o600 });
+    refreshDriveClient(refreshToken);
+    back('conectado');
+  } catch (error) {
+    back(error && error.code === 'drive_scope_denied' ? 'sem-permissao' : 'erro');
+  }
+});
+
+app.post('/api/admin/drive/oauth/disconnect', requireAdmin, (_req, res) => {
+  fs.rmSync(DRIVE_OAUTH_FILE, { force: true });
+  refreshDriveClient(null);
+  res.json({ success: true });
+});
+
+app.post('/api/admin/drive/uploads/session', requireAdmin, async (req, res) => {
+  try {
+    const upload = readUploadRequest(req.body);
+    if (adminDrive.mode === 'none') {
+      return res.status(503).json({ error: 'Conecte o Google Drive no painel antes de enviar filmes.', code: 'drive_not_configured' });
+    }
+    if (upload.replaceMovieId && !driveCatalog.movies.some(movie => movie.id === upload.replaceMovieId)) {
+      return res.status(404).json({ error: 'Filme a substituir não encontrado.', code: 'movie_not_found' });
+    }
+    const allowed = driveFolders(driveCatalog, process.env);
+    const session = await adminDrive.startUpload(uploadFolder(allowed), allowed, { ...upload, origin: allowedReturnOrigin(req.get('origin')) });
+    res.json({ success: true, sessionId: crypto.randomUUID(), ...session });
+  } catch (error) { driveRouteError(res, error); }
+});
+
+app.post('/api/admin/drive/uploads/complete', requireAdmin, async (req, res) => {
+  try {
+    const upload = readUploadRequest(req.body);
+    if (!upload.driveFileId) return res.status(400).json({ error: 'O Google não informou o arquivo enviado.', code: 'invalid_drive_id' });
+    const allowed = driveFolders(driveCatalog, process.env);
+    const file = await adminDrive.uploadedVideo(upload.driveFileId, allowed);
+    const folder = uploadFolder(allowed);
+    if (upload.replaceMovieId) {
+      const replaced = replaceMovieFile(driveCatalog, upload.replaceMovieId, file, folder);
+      saveDriveCatalog(replaced.catalog);
+      driveCatalog = replaced.catalog;
+      let oldFile = null;
+      if (replaced.oldFileId && replaced.oldFileId !== file.id && isValidDriveFileId(replaced.oldFileId)) {
+        oldFile = await adminDrive.remove(replaced.oldFileId, allowed).catch(() => ({ status: 'failed', detail: 'Arquivo antigo mantido no Drive.' }));
+        cleanupRemovedMovieMediaCache(replaced.oldFileId);
+      }
+      io.emit('catalog_synced', { movies: driveCatalog.movies.map(publicCatalogMovie) });
+      return res.json({ success: true, movie: publicCatalogMovie(replaced.movie), oldFile });
+    }
+    const created = await runAddDriveMovie(uploadMovieBody(upload, file));
+    if (created.status === 200) {
+      const withFile = addUploadedFileFields(driveCatalog, file, folder);
+      if (withFile) { saveDriveCatalog(withFile); driveCatalog = withFile; }
+    }
+    res.status(created.status).json(created.data);
+  } catch (error) { driveRouteError(res, error); }
 });
 app.get('/api/admin/actions', requireAdmin, (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -1032,7 +1131,7 @@ app.get('/api/drive/autofill', async (req, res) => {
 });
 
 // Adicionar ou editar um Filme do Google Drive (PROTEGIDO POR RBAC: APENAS ADMINISTRADOR)
-app.post('/api/drive/movies', requireAdmin, async (req, res) => {
+async function addDriveMovieRoute(req, res) {
   try {
     const genreInput = newMovieGenres(req.body);
     if (!genreInput) return res.status(400).json({ code: 'invalid_genres' });
@@ -1142,7 +1241,17 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
   } catch (err) {
     res.status(err instanceof CatalogError ? err.status : 500).json({ error: err.message, code: err.code });
   }
-});
+}
+app.post('/api/drive/movies', requireAdmin, addDriveMovieRoute);
+
+// Executa a rota de adição internamente (usada ao concluir um envio pelo painel).
+function runAddDriveMovie(body) {
+  return new Promise((resolve, reject) => {
+    const fake = { statusCode: 200, status(code) { this.statusCode = code; return this; },
+      json(data) { resolve({ status: this.statusCode, data }); return this; } };
+    Promise.resolve(addDriveMovieRoute({ body }, fake)).catch(reject);
+  });
+}
 
 const drivePosterRoot = process.env.CINE_CATALOG_FILE
   ? path.join(path.dirname(DRIVE_CATALOG_FILE), 'posters')

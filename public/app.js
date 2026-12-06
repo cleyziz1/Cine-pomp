@@ -5037,6 +5037,8 @@
   const adminDriveStatusBanner = document.getElementById('adminDriveStatusBanner');
   const adminDriveStatusText = document.getElementById('adminDriveStatusText');
   const adminDriveRunbookLink = document.getElementById('adminDriveRunbookLink');
+  const connectDriveBtn = document.getElementById('connectDriveBtn');
+  const disconnectDriveBtn = document.getElementById('disconnectDriveBtn');
   const refreshDriveStatusBtn = document.getElementById('refreshDriveStatusBtn');
   const adminTabActiveBtn = document.getElementById('adminTabActiveBtn');
   const adminTabRemovedBtn = document.getElementById('adminTabRemovedBtn');
@@ -5190,12 +5192,24 @@
         checked: true
       };
       adminDriveStatusBanner.classList.remove('writable', 'readonly', 'error');
+      const oauth = data.oauth || {};
+      adminDriveState.canUpload = data.upload === true;
+      if (connectDriveBtn) connectDriveBtn.classList.toggle('hidden', !oauth.available || (oauth.connected && isWritable));
+      if (connectDriveBtn) connectDriveBtn.textContent = oauth.connected ? '🔗 Reconectar Google Drive' : '🔗 Conectar Google Drive';
+      if (disconnectDriveBtn) disconnectDriveBtn.classList.toggle('hidden', oauth.source !== 'painel');
       if (isWritable) {
         adminDriveStatusBanner.classList.add('writable');
-        adminDriveStatusText.textContent = 'Drive: escrita liberada ✅';
+        adminDriveStatusText.textContent = data.upload === true
+          ? 'Drive conectado ✅ Envie e remova filmes por aqui.'
+          : 'Drive: remoção liberada ✅ (envio de filmes exige conectar a conta dona da pasta)';
+      } else if (oauth.available && !oauth.connected) {
+        adminDriveStatusBanner.classList.add('readonly');
+        adminDriveStatusText.textContent = 'Drive não conectado: clique em "Conectar Google Drive" para enviar e remover filmes por aqui.';
       } else {
         adminDriveStatusBanner.classList.add('readonly');
-        adminDriveStatusText.textContent = 'Somente leitura ⚠️: configurar conta de serviço (veja docs/ADMIN_DRIVE.md)';
+        adminDriveStatusText.textContent = oauth.connected
+          ? `Drive conectado, mas sem acesso à pasta do catálogo. ${data.detail || ''}`.trim()
+          : 'Somente leitura ⚠️: falta configurar o login do Google no servidor (veja docs/ADMIN_DRIVE.md)';
       }
     } catch (_) {
       adminDriveState = { writable: false, mode: 'error', checked: true };
@@ -5210,6 +5224,51 @@
   if (refreshDriveStatusBtn) {
     refreshDriveStatusBtn.addEventListener('click', () => loadAdminDriveStatus());
   }
+
+  if (connectDriveBtn) {
+    connectDriveBtn.addEventListener('click', async () => {
+      connectDriveBtn.disabled = true;
+      try {
+        const res = await fetch('/api/admin/drive/oauth/start', { method: 'POST', headers: getAdminAuthHeaders() });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || typeof data.url !== 'string' || !data.url.startsWith('https://accounts.google.com/')) {
+          adminDriveStatusText.textContent = `⚠ ${translateAdminDriveError(res.status, data)}`;
+          return;
+        }
+        window.location.assign(data.url);
+      } catch (_) {
+        adminDriveStatusText.textContent = '⚠ Não foi possível falar com o servidor.';
+      } finally {
+        connectDriveBtn.disabled = false;
+      }
+    });
+  }
+
+  if (disconnectDriveBtn) {
+    disconnectDriveBtn.addEventListener('click', async () => {
+      if (!window.confirm('Desconectar a conta Google do Cine Pompeia? Envio e remoção no Drive param até conectar de novo.')) return;
+      await fetch('/api/admin/drive/oauth/disconnect', { method: 'POST', headers: getAdminAuthHeaders() }).catch(() => null);
+      loadAdminDriveStatus();
+    });
+  }
+
+  // Retorno do consentimento do Google (/filmes?drive=conectado|erro|cancelado|sem-permissao).
+  (() => {
+    const params = new URLSearchParams(window.location.search);
+    const result = params.get('drive');
+    if (!result) return;
+    params.delete('drive');
+    const clean = window.location.pathname + (params.toString() ? `?${params}` : '') + window.location.hash;
+    window.history.replaceState(null, '', clean);
+    const messages = {
+      conectado: '✔ Google Drive conectado! Agora você pode enviar e remover filmes pelo painel.',
+      cancelado: 'Conexão com o Google Drive cancelada.',
+      'sem-permissao': '⚠ Marque a permissão de acesso ao Google Drive na tela do Google e tente de novo.',
+      erro: '⚠ Não foi possível conectar o Google Drive. Tente de novo.'
+    };
+    const text = messages[result];
+    if (text) window.setTimeout(() => window.alert(text), 300);
+  })();
 
   async function loadAdminRemovedMovies() {
     if (!isAdminUser()) return;
@@ -6162,7 +6221,7 @@
         });
         if (putRes.status === 308 || (putRes.status >= 200 && putRes.status < 300)) {
           const previousOffset = session.offset;
-          await applyResumableUploadResponse(session, putRes);
+          await applyResumableUploadResponse(session, putRes, end);
           if (session.offset <= previousOffset) throw new Error('O Drive não confirmou o bloco enviado.');
           const pct = Math.min(100, Math.round((session.offset / total) * 100));
           if (uploadProgressBarFill) uploadProgressBarFill.style.width = `${pct}%`;
@@ -6250,6 +6309,19 @@
     }
   }
 
+  // Preenche título e ano a partir do nome do arquivo (ex.: "Duna.Parte.Dois.2024.1080p.mkv").
+  if (uploadVideoFileInput) {
+    uploadVideoFileInput.addEventListener('change', () => {
+      const file = uploadVideoFileInput.files && uploadVideoFileInput.files[0];
+      if (!file || (uploadReplaceMovieIdInput && uploadReplaceMovieIdInput.value)) return;
+      const base = file.name.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/[._]+/g, ' ');
+      const year = /\b(19\d{2}|20\d{2})\b/.exec(base);
+      const title = (year ? base.slice(0, year.index) : base).replace(/\b(1080p|720p|2160p|4k|dublado|legendado|bluray|web-?dl)\b.*$/i, '').trim();
+      if (uploadVideoTitleInput && !uploadVideoTitleInput.value.trim()) uploadVideoTitleInput.value = title || base;
+      if (uploadVideoYearInput && !uploadVideoYearInput.value.trim() && year) uploadVideoYearInput.value = year[1];
+    });
+  }
+
   if (adminResumableUploadForm) {
     adminResumableUploadForm.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -6257,7 +6329,7 @@
       const file = uploadVideoFileInput && uploadVideoFileInput.files && uploadVideoFileInput.files[0];
       if (!file) return;
       const replaceMovieId = uploadReplaceMovieIdInput ? uploadReplaceMovieIdInput.value.trim() : '';
-      const title = uploadVideoTitleInput ? uploadVideoTitleInput.value.trim() : file.name;
+      const title = (uploadVideoTitleInput && uploadVideoTitleInput.value.trim()) || file.name.replace(/\.[a-z0-9]{2,4}$/i, '');
       const year = uploadVideoYearInput ? uploadVideoYearInput.value.trim() : '';
       const category = uploadVideoCategorySelect ? uploadVideoCategorySelect.value : 'Filmes do Google Drive';
 
@@ -6337,7 +6409,7 @@
     });
   }
 
-  async function applyResumableUploadResponse(session, response) {
+  async function applyResumableUploadResponse(session, response, sentEnd = 0) {
     if (response.ok) {
       const data = await response.json().catch(() => ({}));
       session.uploadedDriveFileId = data.id || session.uploadedDriveFileId;
@@ -6346,6 +6418,8 @@
     }
     if (response.status !== 308) throw new Error('Não foi possível confirmar o progresso no Drive.');
     const range = response.headers.get('Range');
+    // Se o navegador não expuser o cabeçalho Range, o 308 após um bloco completo confirma o bloco.
+    if (!range && sentEnd > session.offset) { session.offset = sentEnd; return; }
     const match = range && /^bytes=0-(\d+)$/i.exec(range.trim());
     const offset = match ? Number(match[1]) + 1 : 0;
     if ((range && !match) || offset >= session.file.size) throw new Error('Posição de envio inválida no Drive.');
