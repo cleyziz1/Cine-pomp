@@ -32,6 +32,7 @@ const argValue = (name) => {
 const ONLY_FILE = argValue('--file') || process.env.AUDIO_ROBOT_FILE_ID || '';
 const MAX_PER_RUN = Math.max(1, Number(argValue('--max') || process.env.AUDIO_ROBOT_MAX || 3));
 const DRY_RUN = args.includes('--dry-run');
+let lastProbeError = '';
 const FRESH = args.includes('--fresh') || process.env.AUDIO_ROBOT_FRESH === '1';
 
 const log = (...m) => console.log('[audio-robot]', ...m);
@@ -217,6 +218,7 @@ async function processMovie(movie, workDir) {
     total = await sparseHeadTail(fileId, input);
     return ffprobeJson(input);
   })().catch((e) => {
+    lastProbeError = e.message;
     const hint = /HTTP 403/.test(e.message) ? ' (o Google bloqueou o link público; conecte a conta Google no painel admin para o site usar a API autenticada)' : '';
     warn(`Não consegui ler as faixas de ${label}: ${e.message}${hint}`);
     return null;
@@ -278,8 +280,14 @@ async function main() {
   const state = loadState();
   const summary = {};
   let converted = 0;
+  let blockedInARow = 0;
   for (const movie of candidates) {
     if (converted >= MAX_PER_RUN) break;
+    if (blockedInARow >= 3) {
+      // Não insistir: cada tentativa gasta a cota de download do Drive que os espectadores também usam.
+      warn('O Drive recusou 3 filmes seguidos; parando esta execução para não gastar a cota de download.');
+      break;
+    }
     if (!ONLY_FILE && !FRESH && shouldSkipByState(state[movie.driveFileId], movie)) {
       summary.cached = (summary.cached || 0) + 1;
       continue;
@@ -288,6 +296,7 @@ async function main() {
       const result = await processMovie(movie, workDir);
       summary[result] = (summary[result] || 0) + 1;
       if (result === 'converted') converted += 1;
+      blockedInARow = result === 'probe_failed' && lastProbeError.includes('HTTP 403') ? blockedInARow + 1 : 0;
       if (result === 'not_needed' || result === 'probe_failed') {
         state[movie.driveFileId] = { decision: result, size: Number(movie.size) || null, at: Date.now() };
         saveState(state);
