@@ -97,6 +97,17 @@ export function driveAppProperties(movie) {
   }));
 }
 
+function folderProblem(error) {
+  const reason = error?.reason || '';
+  if (/accessNotConfigured|SERVICE_DISABLED/i.test(reason)) {
+    return 'A Google Drive API está desativada no projeto do Google Cloud. Ative em APIs e serviços → Biblioteca → Google Drive API.';
+  }
+  if (error?.status === 404 || /notFound/i.test(reason)) return 'A conta conectada não enxerga a pasta do catálogo. Conecte a conta dona da pasta ou compartilhe a pasta com ela como Editor.';
+  if (/insufficient|scope/i.test(reason)) return 'A conta foi conectada sem permissão do Drive. Clique em Reconectar e marque o acesso ao Google Drive.';
+  if (error?.status === 401 || /invalid_grant/i.test(reason)) return 'A conexão com o Google expirou. Clique em Reconectar Google Drive.';
+  return 'Pasta do catálogo inacessível com esta credencial' + (error?.status ? ` (Google ${error.status}${reason ? ' ' + reason : ''}).` : '.');
+}
+
 export function createDriveClient(env = {}, { fetcher = fetch, now = Date.now } = {}) {
   const config = settings(env);
   let cached, refreshing;
@@ -125,8 +136,12 @@ export function createDriveClient(env = {}, { fetcher = fetch, now = Date.now } 
     try { response = await fetcher(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(9000) }); }
     catch { throw new DriveWriteError(503, 'drive_network_error', failure, true); }
     if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      throw new DriveWriteError(response.status, 'drive_request_failed', failure, response.status === 429 || response.status >= 500);
+      // Guarda só o motivo curto do Google (ex.: accessNotConfigured, notFound) para diagnóstico no painel.
+      const reason = await response.json().then(body => body?.error?.errors?.[0]?.reason || body?.error?.status || body?.error)
+        .catch(() => null);
+      const error = new DriveWriteError(response.status, 'drive_request_failed', failure, response.status === 429 || response.status >= 500);
+      if (typeof reason === 'string' && /^[\w.-]{1,60}$/.test(reason)) error.reason = reason;
+      throw error;
     }
     if (response.status === 204) return null;
     try { return await response.json(); }
@@ -272,7 +287,7 @@ export function createDriveClient(env = {}, { fetcher = fetch, now = Date.now } 
       const unconfigured = config.mode === 'none';
       const base = { read: false, write: false, upload: false, mode: config.mode, folderAccessible: false, canTrashSample: false };
       if (unconfigured || !allowed.size) return { ...base, detail: unconfigured ? 'Credencial do Google Drive ausente.' : 'Pasta do catálogo não configurada.' };
-      let folderAccessible = false;
+      let folderAccessible = false, lastError = null;
       for (const folder of allowed) {
         try {
           const info = await validateFolder(folder, allowed);
@@ -285,10 +300,11 @@ export function createDriveClient(env = {}, { fetcher = fetch, now = Date.now } 
           return { ...base, read: true, folderAccessible, canTrashSample, 
             write: writesEnabled && (canTrashSample || sample.capabilities?.canEdit === true),
             detail: writesEnabled ? 'Capacidades consultadas em modo somente leitura.' : 'Rotas de escrita remota ainda desabilitadas.' };
-        } catch { /* Try the next explicitly configured folder. */ }
+        } catch (error) { lastError = error; /* Try the next explicitly configured folder. */ }
       }
       return { ...base, folderAccessible, read: folderAccessible, write: Boolean(base.upload),
-        detail: folderAccessible ? 'Pasta acessível; nenhum vídeo de amostra encontrado.' : 'Pasta do catálogo inacessível com esta credencial.' };
+        ...(lastError && !folderAccessible ? { googleStatus: lastError.status || null, googleReason: lastError.reason || lastError.code || null } : {}),
+        detail: folderAccessible ? 'Pasta acessível; nenhum vídeo de amostra encontrado.' : folderProblem(lastError) };
     },
     async listVideos(folder, allowed) {
       await validateFolder(folder, allowed);

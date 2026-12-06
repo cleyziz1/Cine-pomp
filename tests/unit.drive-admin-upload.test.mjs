@@ -94,3 +94,14 @@ test('replacing a movie file keeps title, poster and id but drops old file data'
   assert.deepEqual(uploadMovieBody(request, { id: video, name: 'Duna.mkv' }),
     { title: 'Duna.mkv', year: '2024', rawUrl: `https://drive.google.com/file/d/${video}/view` });
 });
+
+test('Drive status explains why the catalog folder is inaccessible', async () => {
+  const client = createDriveClient(oauth, { fetcher: async input => {
+    if (new URL(input).hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'fixture', expires_in: 3600 });
+    return Response.json({ error: { errors: [{ reason: 'accessNotConfigured' }] } }, { status: 403 });
+  } });
+  const status = await client.status(allowed, true);
+  assert.equal(status.googleStatus, 403);
+  assert.equal(status.googleReason, 'accessNotConfigured');
+  assert.match(status.detail, /Google Drive API está desativada/);
+});
