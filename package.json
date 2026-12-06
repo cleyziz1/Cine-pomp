@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "lint": "node -c server.js && node -c src/worker.js && node -c src/shared/media-utils.mjs && node -c src/shared/audio-track-utils.mjs && node -c src/shared/mkv-tracks.mjs && node -c src/shared/prepared-audio.mjs && node -c scripts/audio-robot.mjs && node -c src/shared/tmdb-catalog-engine.mjs && node -c src/shared/watch-together-providers.mjs && node -c src/shared/watch-together-engine.mjs && node -c public/app.js && node -c public/watch-together.js && node -c scripts/prepare-vercel.js && node -c scripts/verify-deploy-sync.mjs && node -c scripts/update-public-domains.mjs && node -c scripts/preflight-secrets.mjs && node -c scripts/setup-admin.mjs",
+    "lint": "node -c server.js && node -c src/worker.js && node -c src/shared/media-utils.mjs && node -c src/shared/backend-security.mjs && node -c scripts/write-worker-release.mjs && node -c src/shared/audio-track-utils.mjs && node -c src/shared/mkv-tracks.mjs && node -c src/shared/prepared-audio.mjs && node -c scripts/audio-robot.mjs && node -c src/shared/tmdb-catalog-engine.mjs && node -c src/shared/watch-together-providers.mjs && node -c src/shared/watch-together-engine.mjs && node -c public/app.js && node -c public/watch-together.js && node -c scripts/prepare-vercel.js && node -c scripts/verify-deploy-sync.mjs && node -c scripts/update-public-domains.mjs && node -c scripts/preflight-secrets.mjs && node -c scripts/setup-admin.mjs",
     "setup:admin": "node scripts/setup-admin.mjs",
     "preflight:secrets": "node scripts/preflight-secrets.mjs",
     "deploy:worker": "node scripts/preflight-secrets.mjs && npx wrangler deploy",

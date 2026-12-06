@@ -29,10 +29,11 @@ function failed(error) {
 }
 
 export function driveCatalogOperations({ read, change, client, env, cleanup = async () => {}, now = Date.now }) {
-  const enabled = client.mode !== 'none';
+  // Calculado a cada uso: a conta do Google pode ser conectada pelo painel com o servidor rodando.
+  const isEnabled = () => client.mode !== 'none';
 
   async function run(id) {
-    if (!enabled) return null;
+    if (!isEnabled()) return null;
     const claimed = await change(catalog => {
       const item = find(catalog, id), plan = item?.operation;
       const stamp = now();
@@ -101,10 +102,10 @@ export function driveCatalogOperations({ read, change, client, env, cleanup = as
       if (!result.changed) return { value: item };
       const stamp = now();
       limit(catalog, stamp);
-      if (body?.permanent === true && (!enabled || !item.title || body.confirm !== item.title)) {
+      if (body?.permanent === true && (!isEnabled() || !item.title || body.confirm !== item.title)) {
         throw new CatalogError(400, 'drive_confirmation_required', 'Exclusão permanente exige credencial e confirmação do título exato.');
       }
-      if (enabled) {
+      if (isEnabled()) {
         item.drive = queue('Operação aguardando o Google Drive.');
         item.operation = job('delete', stamp, body.permanent === true);
         const index = result.catalog.tombstones.findIndex(row => row.driveFileId === item.driveFileId);
@@ -127,11 +128,11 @@ export function driveCatalogOperations({ read, change, client, env, cleanup = as
       }
       if (item.drive.status === 'deleted_permanently') throw new CatalogError(409, 'drive_permanently_deleted', 'O vídeo foi excluído permanentemente.');
       if (item.operation?.leaseUntil > stamp) throw new CatalogError(409, 'drive_operation_in_progress', 'Outra operação ainda está em andamento.');
-      if (!enabled && (item.driveResult || item.operation || item.drive.status === 'failed')) {
+      if (!isEnabled() && (item.driveResult || item.operation || item.drive.status === 'failed')) {
         throw new CatalogError(409, 'drive_credentials_required', 'A restauração precisa verificar o vídeo no Google Drive.');
       }
       limit(catalog, stamp);
-      if (!enabled || (item.drive.status === 'skipped_no_credentials' && !item.operation)) {
+      if (!isEnabled() || (item.drive.status === 'skipped_no_credentials' && !item.operation)) {
         const restored = restoreDriveMovie(catalog, id);
         log(restored.catalog, item, 'restore', 'skipped_no_credentials', stamp);
         return { catalog: restored.catalog, value: { success: true, movie: restored.movie, drive: catalogOnlyDrive() } };
@@ -160,7 +161,7 @@ export function driveCatalogOperations({ read, change, client, env, cleanup = as
 
   async function reflect(movie, options) {
     let result = catalogOnlyDrive();
-    if (enabled) {
+    if (isEnabled()) {
       try {
         const folders = driveFolders(await read(), env);
         result = await client.reflect(movie.driveFileId, folders, movie, options);
@@ -193,7 +194,7 @@ export function driveCatalogOperations({ read, change, client, env, cleanup = as
   }
 
   async function drain() {
-    if (!enabled) return;
+    if (!isEnabled()) return;
     const catalog = await read();
     const stamp = now();
     for (const item of normalizeTombstones(catalog).tombstones.filter(row =>

@@ -3,7 +3,7 @@
 **Data:** 2026-11-24  
 **Escopo:** Sala de Filmes (20 poltronas, identidade persistente, sincronia, avisos, remoção de PWA e E2E).
 
-## 1. Remoção completa de `manifest.webmanifest` (Tarefa 7 / AC8)
+## 1. Remoção completa de `manifest.webmanifest` (Tarefa 7 / AC8) — ✅ atendido em 2026-12-06
 - `public/index.html` já removeu `<link rel="manifest">` e `public/sw.js` foi removido, além de desregistro ativo de SW + limpeza de `caches` em `public/app.js`.
 - Para permitir excluir `public/manifest.webmanifest` do disco e responder **HTTP 404** em `/manifest.webmanifest` e `/manifest.json` sem quebrar build/testes:
   1. Remover `'manifest.webmanifest'` de `requiredFiles` em `scripts/prepare-vercel.js:27`.
