@@ -1,6 +1,7 @@
 import { FilmRoom } from './film-room.mjs';
 import { isRetiredPwaPath, isStrictStaticPath, validDriveWebhook } from './shared/backend-security.mjs';
 import { RELEASE } from './generated/release.mjs';
+import { getTmdbAuthEnv, withTmdbEnv } from './shared/tmdb-env.mjs';
 import { applyCatalogTmdbBackfill, lookupCatalogTmdb, tmdbVote, verifyCatalogSelection } from './shared/catalog-tmdb.mjs';
 import { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } from './shared/catalog-artwork.mjs';
 import { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
@@ -69,12 +70,6 @@ import {
   hasIncompleteMetadata
 } from './shared/tmdb-catalog-engine.mjs';
 
-function getTmdbAuthEnv(env) {
-  return {
-    TMDB_READ_ACCESS_TOKEN: env && env.TMDB_READ_ACCESS_TOKEN ? String(env.TMDB_READ_ACCESS_TOKEN).trim() : '',
-    TMDB_API_KEY: env && env.TMDB_API_KEY ? String(env.TMDB_API_KEY).trim() : ''
-  };
-}
 
 const driveClients = new WeakMap();
 // Refresh token salvo pelo botão "Conectar Google Drive" do painel (armazenamento privado do DO).
@@ -534,7 +529,7 @@ function runWorkerGenres(env, url) {
     const movie = nextGenreMovie(cat.movies);
     if (!movie) return;
     const fields = await enrichMovieGenres(movie, {
-      allowTmdb: env?.CINE_GENRES_TMDB === '1', tmdbToken: env?.TMDB_READ_ACCESS_TOKEN
+      allowTmdb: env?.CINE_GENRES_TMDB === '1', tmdbToken: getTmdbAuthEnv(env).TMDB_READ_ACCESS_TOKEN
     });
     await persistCatalogToDO(env, { ...cat, movies: cat.movies.map(item =>
       item === movie ? { ...item, ...fields } : item) });
@@ -2160,6 +2155,7 @@ export default {
         environment: (env && env.ENVIRONMENT) || 'production',
         adminConfigured: isAdminAuthConfigured(env),
         adminDriveWrite: adminDriveClient(env).mode !== 'none',
+        tmdbConfigured: resolveTmdbAuth(getTmdbAuthEnv(env)).hasAuth,
         trailerFinder,
         releaseSha: workerRelease(env).sha,
         officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
@@ -2926,7 +2922,7 @@ export default {
         activeJob: workerIdentificationManager.activeJob,
         history: workerIdentificationManager.history
       });
-      return jsonResponse(summary);
+      return jsonResponse({ ...summary, tmdbConfigured: resolveTmdbAuth(getTmdbAuthEnv(env)).hasAuth });
     }
 
     if (path === '/api/admin/movie-identification/status' && request.method === 'GET') {
@@ -3545,7 +3541,7 @@ export default {
  */
 function catalogTrailerContext(object) {
   const storage = object.state.storage;
-  if (!object.trailerFinder) object.trailerFinder = makeTrailers(object.env,
+  if (!object.trailerFinder) object.trailerFinder = makeTrailers(withTmdbEnv(object.env),
     update => storage.transaction(async tx=>{
       const next = update(await tx.get('trailer_quota'));
       if (next) await tx.put('trailer_quota',next);
