@@ -1,4 +1,4 @@
-const { filmSyncPolicy } = require('./src/film-room.mjs');
+const { filmSyncPolicy, clockTarget, beginHold, clearHold, noteBufferState, settleHold, acceptsHostHeartbeat } = require('./src/film-room.mjs');
 const { driveWatchAddress, isRetiredPwaPath, socketOriginAllowed, validDriveWebhook } = require('./src/shared/backend-security.mjs');
 const { applyCatalogTmdbBackfill, lookupCatalogTmdb, tmdbVote, verifyCatalogSelection } = require('./src/shared/catalog-tmdb.mjs');
 const { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } = require('./src/shared/catalog-artwork.mjs');
@@ -4572,8 +4572,8 @@ function createDefaultRoom(roomId, roomName, password, hostSocketId) {
 }
 
 function getEffectiveCurrentTime(playback) {
-  if (playback.status === 'playing' && !playback.isBuffering) {
-    const elapsedSec = (Date.now() - playback.updatedAt) / 1000;
+  if (playback.status === 'playing' && !playback.isBuffering && !playback.hold) {
+    const elapsedSec = Math.max(0, Date.now() - playback.updatedAt) / 1000;
     return Math.max(0, playback.currentTime + elapsedSec * (playback.playbackRate || 1));
   }
   return playback.currentTime;
@@ -4595,16 +4595,46 @@ function serializeRoom(room) {
     participantCount: [...room.participants.values()].filter(person => !person.disconnected).length,
     maxSeats: MAX_SEATS,
     media: room.media,
-    playback: {
-      status: room.playback.status,
-      isBuffering: Boolean(room.playback.isBuffering),
-      sampledAt: room.playback.updatedAt,
-      currentTime: getEffectiveCurrentTime(room.playback),
-      playbackRate: room.playback.playbackRate,
-      serverTimestamp: Date.now()
-    },
+    playback: filmPlaybackView(room),
     chatHistory: room.chatHistory.slice(-50)
   };
+}
+
+// Barreira de prontidão (mesma lógica do Durable Object em src/film-room.mjs).
+function roomClock(room) {
+  const { updatedAt, ...rest } = room.playback;
+  return { ...rest, serverTimestamp: updatedAt };
+}
+
+function storeRoomClock(room, clock) {
+  const { serverTimestamp, ...rest } = clock;
+  room.playback = { ...rest, updatedAt: serverTimestamp };
+}
+
+function activeFilmMembers(room) {
+  return [...room.participants.entries()].filter(([, person]) => !person.disconnected).map(([id]) => id);
+}
+
+function filmPlaybackView(room, now = Date.now()) {
+  const names = new Map([...room.participants.entries()].map(([id, person]) => [id, person.name]));
+  return clockTarget(roomClock(room), now, id => names.get(id));
+}
+
+function settleFilmHold(room, now = Date.now()) {
+  const clock = roomClock(room);
+  if (!clock.hold || !settleHold(clock, activeFilmMembers(room), now)) return false;
+  storeRoomClock(room, clock);
+  clearTimeout(room.holdTimer);
+  io.to(room.id).emit('playback_sync', { action: 'play', ...filmPlaybackView(room, now) });
+  return true;
+}
+
+function armFilmHold(room) {
+  clearTimeout(room.holdTimer);
+  const hold = room.playback.hold;
+  if (!hold) return;
+  room.holdTimer = setTimeout(() => settleFilmHold(room), Math.max(0, hold.deadline - Date.now()) + 50);
+  room.holdTimer.unref?.();
 }
 
 function canControlRoom(room, socketId) {
@@ -4670,6 +4700,7 @@ io.on('connection', (socket) => {
       }, SEAT_RECONNECT_MS);
       participant.releaseTimer.unref();
       currentRoomId = null;
+      settleFilmHold(room);
       io.to(roomId).emit('room_state', serializeRoom(room));
       return;
     }
@@ -4693,6 +4724,7 @@ io.on('connection', (socket) => {
           addSystemMessage(room, `👑 ${promoted.name} assumiu o controle como novo Anfitrião.`);
         }
       }
+      settleFilmHold(room);
       io.to(room.id).emit('room_state', serializeRoom(room));
     }
     currentRoomId = null;
@@ -4868,6 +4900,23 @@ io.on('connection', (socket) => {
         ? Math.max(0, currentTime)
         : getEffectiveCurrentTime(room.playback);
 
+    // Play, ou seek com o filme rodando: a sala espera todos carregarem o trecho e começa junta.
+    if (action === 'play' || (action === 'seek' && room.playback.status === 'playing')) {
+      const clock = roomClock(room);
+      if (typeof playbackRate === 'number' && playbackRate > 0 && playbackRate <= 16) clock.playbackRate = playbackRate;
+      beginHold(clock, now, { position: numericTime, waitingFor: activeFilmMembers(room), reason: action });
+      storeRoomClock(room, clock);
+      armFilmHold(room);
+      io.to(room.id).emit('playback_sync', {
+        action, ...filmPlaybackView(room, now), actorName: participant ? participant.name : 'Anfitrião'
+      });
+      return;
+    }
+    clearTimeout(room.holdTimer);
+    const cleared = roomClock(room);
+    clearHold(cleared);
+    storeRoomClock(room, cleared);
+
     if (action === 'play') {
       room.playback.status = 'playing';
       room.playback.currentTime = numericTime;
@@ -4896,6 +4945,25 @@ io.on('connection', (socket) => {
     });
   });
 
+  socket.on('buffer_state', (report = {}) => {
+    const room = rooms.get(currentRoomId);
+    if (!room?.participants.has(socket.id)) return;
+    renewPresence();
+    const now = Date.now();
+    const clock = roomClock(room);
+    const wasHolding = Boolean(clock.hold);
+    room.stalls ||= new Map();
+    if (!noteBufferState(clock, socket.id, report, now, { stalls: room.stalls })) return;
+    storeRoomClock(room, clock);
+    if (settleFilmHold(room, now)) return;
+    if (!wasHolding) {
+      armFilmHold(room);
+      io.to(room.id).emit('playback_sync', { action: 'hold', ...filmPlaybackView(room, now) });
+    } else {
+      io.to(room.id).emit('playback_heartbeat', filmPlaybackView(room, now));
+    }
+  });
+
   socket.on('clock_ping', (_payload, callback) => {
     if (typeof callback === 'function') callback({ serverNow: Date.now() });
   });
@@ -4911,6 +4979,7 @@ io.on('connection', (socket) => {
     const room = rooms.get(currentRoomId);
     if (!room || room.hostSocketId !== socket.id || !Number.isFinite(sample.currentTime)) return;
     const now = Date.now();
+    if (!acceptsHostHeartbeat(roomClock(room), now)) return;
     room.playback = {
       currentTime: Math.max(0, sample.currentTime),
       status: ['playing', 'seeking'].includes(sample.status) ? sample.status : 'paused',

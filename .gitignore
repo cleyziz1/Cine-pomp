@@ -10,3 +10,7 @@ public/dist/
 *.trailer-quota.json
 *.drive-oauth.json
 .audio-robot-state.json
+
+# Wrangler local
+.dev.vars
+.wrangler/

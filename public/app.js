@@ -164,6 +164,16 @@
   const P2P_STALE_TIMEOUT_MS = 18000;
   const ROOM_DRIFT_TOLERANCE_SEC = SYNC_DRIFT_DEADBAND_SEC;
   let isCorrectionSeeking = false;
+  // Barreira de prontidão (servidor anuncia syncPolicy.readyBarrier): play/seek esperam todos carregarem.
+  let barrierStartTimer = null;
+  let readinessTimer = null;
+  let lastReadyReport = null;
+  let lastHoldKey = '';
+  let lastBarrierSeekTarget = -1;
+  let stallReportTimer = null;
+  let seekLatencyEstimateSec = 1.5;
+  let hostSeekSendTimer = null;
+  let lastHostSeekIntent = { target: -1, at: 0 };
   let roomState = null;
   let selectedAvatar = getSavedUserIdentity().avatar || '🍿';
   let currentCategory = 'all';
@@ -1099,7 +1109,8 @@
       if (hasCalibratedClock && serverTs > 0) {
         elapsedSec = Math.max(0, (nowServer() - serverTs) / 1000);
       } else if (typeof playback.receivedAtLocalMs === 'number' && playback.receivedAtLocalMs > 0) {
-        elapsedSec = Math.max(0, (Date.now() - playback.receivedAtLocalMs) / 1000);
+        const leadMs = Number(playback.startInMs) > 0 ? Number(playback.startInMs) : 0;
+        elapsedSec = Math.max(0, (Date.now() - playback.receivedAtLocalMs - leadMs) / 1000);
       } else if (serverTs > 0) {
         elapsedSec = Math.max(0, (Date.now() - serverTs) / 1000);
       }
@@ -2117,9 +2128,14 @@
         serverTimestamp: typeof data.serverTimestamp === 'number' ? data.serverTimestamp : (typeof data.timestamp === 'number' ? data.timestamp : nowServer()),
         sampledAt: data.sampledAt,
         stateVersion: data.stateVersion,
+        isBuffering: Boolean(data.isBuffering),
+        hold: data.hold || null,
+        startAt: data.startAt,
+        startInMs: data.startInMs,
         receivedAtLocalMs: Date.now()
       });
-      if (!amIHost(roomState) || data.forceApplyOnHost) {
+      if (!data.hold) stopReadinessReporting();
+      if (!amIHost(roomState) || data.forceApplyOnHost || (roomUsesReadyBarrier() && (data.hold || data.startAt))) {
         applyAuthoritativePlaybackToGuest(roomState.playback, {
           forceImmediateSeek: true
         });
@@ -2143,8 +2159,15 @@
         sampledAt: data.sampledAt,
         isBuffering: Boolean(data.isBuffering),
         stateVersion: data.stateVersion,
+        hold: data.hold || null,
+        startAt: data.startAt,
+        startInMs: data.startInMs,
         receivedAtLocalMs: Date.now()
       });
+      if (roomUsesReadyBarrier() && data.hold) {
+        applyHeldOrScheduledStart(roomState.playback);
+        return;
+      }
       const liveDrift = measureRealDriftSec(roomState.playback);
       updateSyncStatusUi(liveDrift);
       if (!amIHost(roomState) && !isLoadSequenceActive && nativeVideo.readyState >= 1) {
@@ -8581,7 +8604,12 @@
       nativeVideo.playbackRate = targetRate;
 
       const expected1 = computeExpectedMediaTime(pb1);
-      if (expected1 > 0.05) {
+      // Entrada tardia com a sala rodando: pula direto para o seek antecipado (sem perseguir o relógio).
+      const goPredictive = !preserveCurrentTime && roomUsesReadyBarrier() && pb1 && pb1.status === 'playing' &&
+        !pb1.hold && !pb1.isBuffering && !isScheduledStart(pb1) && !amIHost(roomState);
+      if (goPredictive) {
+        // nada: predictiveAlignAndPlay faz o seek no final
+      } else if (expected1 > 0.05) {
         await seekAndWaitReady(expected1, loadToken, { forceSeek: true });
       } else if (nativeVideo.readyState < 3) {
         await waitMediaEventOnce(nativeVideo, 'canplay', loadToken, 12000);
@@ -8590,10 +8618,12 @@
 
       const pb2 = getActiveTargetPlayback();
       const expected2 = computeExpectedMediaTime(pb2);
-      if (Math.abs((nativeVideo.currentTime || 0) - expected2) >= SYNC_DRIFT_DEADBAND_SEC) {
+      const predictiveLater = !preserveCurrentTime && roomUsesReadyBarrier() && pb2 && pb2.status === 'playing' &&
+        !pb2.hold && !pb2.isBuffering && !amIHost(roomState);
+      if (!predictiveLater && Math.abs((nativeVideo.currentTime || 0) - expected2) >= SYNC_DRIFT_DEADBAND_SEC) {
         await seekAndWaitReady(expected2, loadToken, { forceSeek: true });
       }
-      if (nativeVideo.readyState < 2) {
+      if (nativeVideo.readyState < 2 && !goPredictive) {
         await waitMediaEventOnce(nativeVideo, 'loadeddata', loadToken, 5000);
       }
       if (loadToken !== activeLoadSeq) return;
@@ -8610,7 +8640,14 @@
       }
 
       const finalPb = getActiveTargetPlayback();
-      if (finalPb && finalPb.status === 'playing') {
+      if (!preserveCurrentTime && roomUsesReadyBarrier() && finalPb && (finalPb.hold || isScheduledStart(finalPb))) {
+        applyHeldOrScheduledStart(finalPb);
+      } else if (!preserveCurrentTime && roomUsesReadyBarrier() && finalPb && finalPb.status === 'playing' &&
+        !finalPb.isBuffering && !amIHost(roomState)) {
+        // Entrada tardia: seek antecipado + pequeno buffer, e começa alinhado em vez de perseguir.
+        isCorrectionSeeking = true;
+        predictiveAlignAndPlay(loadToken, { prebufferSec: 1.5 }).finally(() => { isCorrectionSeeking = false; });
+      } else if (finalPb && finalPb.status === 'playing') {
         attemptSynchronizedVideoPlay();
       } else {
         try {
@@ -9217,6 +9254,20 @@
   }
 
   function updateSyncStatusUi(driftSec) {
+    const pbNow = roomState && roomState.playback;
+    if (roomUsesReadyBarrier() && (isCorrectionSeeking || (pbNow && (pbNow.hold || isScheduledStart(pbNow))))) {
+      const label = pbNow && pbNow.hold ? '⏳ Carregando para todos' : isCorrectionSeeking ? '⏳ Alinhando com a sala' : '⏳ Começando juntos';
+      if (syncDelaySecondsBadge) {
+        syncDelaySecondsBadge.textContent = '—';
+        syncDelaySecondsBadge.classList.remove('warn');
+      }
+      if (syncModeIndicator) {
+        syncModeIndicator.textContent = label;
+        syncModeIndicator.classList.add('is-syncing');
+        syncModeIndicator.classList.remove('is-synced');
+      }
+      return;
+    }
     const measured = Number.isFinite(driftSec) && hasFreshFilmClock(roomState?.playback) && nativeVideo.readyState >= 2;
     const effectiveDrift = driftSec;
     const absVal = Math.abs(effectiveDrift);
@@ -9245,9 +9296,245 @@
     updateSyncStatusUi(driftSec);
   }
 
+  function syncDebug(...parts) {
+    if (window.__CINE_SYNC_DEBUG__) console.log('[sync]', Math.round(performance.now()), ...parts);
+  }
+
+  function roomUsesReadyBarrier() {
+    return Boolean(roomState && roomState.syncPolicy && roomState.syncPolicy.readyBarrier) && !useServerlessP2P;
+  }
+
+  function barrierPrebufferSec(playback = roomState && roomState.playback) {
+    const perHold = Number(playback && playback.hold && playback.hold.prebufferSec);
+    if (perHold > 0) return perHold;
+    const sec = Number(roomState && roomState.syncPolicy && roomState.syncPolicy.prebufferSec);
+    return sec > 0 ? sec : 5;
+  }
+
+  function isScheduledStart(playback) {
+    return Boolean(playback && !playback.hold && playback.status === 'playing' &&
+      Number(playback.startAt) > 0 && Number(playback.startAt) > nowServer());
+  }
+
+  // Segundos já baixados à frente de t (intervalo contínuo do buffer do <video>).
+  function bufferedAheadSec(t = nativeVideo.currentTime || 0) {
+    const ranges = nativeVideo.buffered;
+    for (let i = 0; ranges && i < ranges.length; i++) {
+      if (ranges.start(i) <= t + 0.25 && ranges.end(i) > t) return ranges.end(i) - t;
+    }
+    return 0;
+  }
+
+  function neededBufferSec(t, wanted) {
+    const dur = getEffectiveDuration();
+    return dur > 0 ? Math.min(wanted, Math.max(0, dur - t - 0.5)) : wanted;
+  }
+
+  function isLocallyReadyAt(position) {
+    const cur = nativeVideo.currentTime || 0;
+    if (nativeVideo.seeking || nativeVideo.readyState < 1 || Math.abs(cur - position) >= 1) return false;
+    const need = neededBufferSec(cur, barrierPrebufferSec());
+    const ahead = bufferedAheadSec(cur);
+    // Depois de um seek pausado o Chrome pode demorar ~1 s para subir o readyState mesmo com o trecho
+    // já baixado; com folga de buffer isso não segura a sala.
+    return ahead >= need && (nativeVideo.readyState >= 3 || ahead >= need + 2);
+  }
+
+  function waitForBufferAhead(sec, token, timeoutMs) {
+    return new Promise((resolve) => {
+      const deadline = Date.now() + timeoutMs;
+      const check = () => {
+        if (token !== activeLoadSeq) return resolve(false);
+        const cur = nativeVideo.currentTime || 0;
+        if (!nativeVideo.seeking && nativeVideo.readyState >= 3 && bufferedAheadSec(cur) >= neededBufferSec(cur, sec)) return resolve(true);
+        if (Date.now() >= deadline) return resolve(false);
+        setTimeout(check, 100);
+      };
+      check();
+    });
+  }
+
+  function reportBufferState(extra = {}) {
+    sendRoomAction('buffer_state', {
+      position: nativeVideo.currentTime || 0,
+      bufferedAhead: Number(bufferedAheadSec().toFixed(2)),
+      ...extra
+    });
+  }
+
+  function stopReadinessReporting() {
+    if (readinessTimer) clearInterval(readinessTimer);
+    readinessTimer = null;
+  }
+
+  function startReadinessReporting() {
+    const tick = readinessTick;
+    tick();
+    if (!readinessTimer) readinessTimer = setInterval(tick, 250);
+  }
+
+  function readinessTick() {
+    const pb = roomState && roomState.playback;
+    if (!pb || !pb.hold || !roomUsesReadyBarrier()) {
+      stopReadinessReporting();
+      return;
+    }
+    const ready = isLocallyReadyAt(Number(pb.currentTime) || 0);
+    const now = Date.now();
+    if (!lastReadyReport || lastReadyReport.ready !== ready || now - lastReadyReport.at > 1000) {
+      lastReadyReport = { ready, at: now };
+      syncDebug('ready', ready, (nativeVideo.currentTime || 0).toFixed(2), bufferedAheadSec().toFixed(2), nativeVideo.readyState);
+      reportBufferState({ ready });
+    }
+  }
+
+  // Responde assim que o trecho termina de carregar, sem esperar o próximo tique.
+  ['seeked', 'canplay', 'canplaythrough', 'progress'].forEach((evt) => {
+    nativeVideo.addEventListener(evt, () => {
+      if (readinessTimer) readinessTick();
+    });
+  });
+
+  function describeHold(hold) {
+    const names = Array.isArray(hold && hold.waiting) ? hold.waiting.filter(Boolean) : [];
+    const who = names.length ? ` · aguardando ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` e mais ${names.length - 3}` : ''}` : '';
+    return hold && hold.reason === 'stall' ? `⏳ Esperando a conexão de alguém${who}` : `⏳ Carregando para todos começarem juntos${who}`;
+  }
+
+  // Pausa na posição combinada e carrega; quando a sala libera, todos começam no mesmo instante.
+  function applyHeldOrScheduledStart(playback) {
+    if (barrierStartTimer) clearTimeout(barrierStartTimer);
+    barrierStartTimer = null;
+    syncDebug('apply', playback.hold ? 'hold' : 'start', Number(playback.currentTime).toFixed(2), playback.startInMs);
+    if (nativeVideo.readyState < 1 || isLoadSequenceActive) return;
+    const rate = Number(playback.playbackRate) > 0 ? Number(playback.playbackRate) : 1;
+    const position = Math.max(0, Number(playback.currentTime) || 0);
+    isApplyingRemoteSync = true;
+    if (Math.abs(nativeVideo.playbackRate - rate) > 0.005) nativeVideo.playbackRate = rate;
+    if (!nativeVideo.paused) {
+      try { nativeVideo.pause(); } catch (_) {}
+    }
+    const alreadyGoing = nativeVideo.seeking && Math.abs(lastBarrierSeekTarget - position) < 0.12;
+    if (Math.abs((nativeVideo.currentTime || 0) - position) > 0.12 && !alreadyGoing) {
+      lastBarrierSeekTarget = position;
+      try { nativeVideo.currentTime = position; } catch (_) {}
+    }
+    setTimeout(() => { isApplyingRemoteSync = false; }, 200);
+    hideJoinSessionAutoplayOverlay();
+    if (playback.hold) {
+      const key = `${playback.hold.deadline}:${position.toFixed(2)}`;
+      if (key !== lastHoldKey) {
+        lastHoldKey = key;
+        lastReadyReport = null;
+      }
+      setPlayerState('buffering', describeHold(playback.hold));
+      startReadinessReporting();
+    } else {
+      stopReadinessReporting();
+      const startIn = Math.max(0, Number(playback.startAt) - nowServer());
+      barrierStartTimer = setTimeout(startAtBarrier, startIn);
+    }
+    updateCustomPlayerUi();
+    updateSyncStatusUi(NaN);
+  }
+
+  function startAtBarrier() {
+    barrierStartTimer = null;
+    const pb = roomState && roomState.playback;
+    if (!pb || pb.status !== 'playing' || pb.hold) return;
+    const expected = computeExpectedMediaTime(pb);
+    isApplyingRemoteSync = true;
+    if (Math.abs((nativeVideo.currentTime || 0) - expected) > 0.08) {
+      try { nativeVideo.currentTime = expected; } catch (_) {}
+    }
+    alignAfterPlaybackStarts = false;
+    syncDebug('play-at-barrier', expected.toFixed(2));
+    const p = nativeVideo.play();
+    if (p && typeof p.catch === 'function') p.catch(() => attemptSynchronizedVideoPlay());
+    setTimeout(() => { isApplyingRemoteSync = false; }, 300);
+  }
+
+  // Seek antecipado: vai um pouco à frente do relógio da sala, espera carregar e solta o play
+  // exatamente quando a sala alcança essa posição. Evita a perseguição seek → atrasou → seek.
+  async function predictiveAlignAndPlay(token, { prebufferSec = 2 } = {}) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const pb = roomState && roomState.playback;
+      if (token !== activeLoadSeq || !pb || pb.status !== 'playing' || pb.hold || pb.isBuffering) return false;
+      const rate = Number(pb.playbackRate) > 0 ? Number(pb.playbackRate) : 1;
+      const lead = Math.min(6, Math.max(0.3, seekLatencyEstimateSec));
+      const t0 = performance.now();
+      isApplyingRemoteSync = true;
+      if (!nativeVideo.paused) {
+        try { nativeVideo.pause(); } catch (_) {}
+      }
+      await seekAndWaitReady(computeExpectedMediaTime(pb) + lead * rate, token, { forceSeek: true });
+      if (prebufferSec > 0) await waitForBufferAhead(prebufferSec, token, 4000);
+      const took = (performance.now() - t0) / 1000;
+      seekLatencyEstimateSec = Math.min(6, Math.max(0.3, seekLatencyEstimateSec * 0.4 + (took + 0.15) * 0.6));
+      const pb2 = roomState && roomState.playback;
+      if (token !== activeLoadSeq || !pb2 || pb2.status !== 'playing' || pb2.hold) return false;
+      const ahead = (nativeVideo.currentTime || 0) - computeExpectedMediaTime(pb2);
+      if (ahead >= -0.06) {
+        if (ahead > 0.02) await new Promise((r) => setTimeout(r, Math.min(ahead, 8) * 1000 / rate));
+        const pb3 = roomState && roomState.playback;
+        if (token !== activeLoadSeq || !pb3 || pb3.status !== 'playing' || pb3.hold) return false;
+        alignAfterPlaybackStarts = false;
+        try { await nativeVideo.play(); } catch (_) { attemptSynchronizedVideoPlay(); }
+        setTimeout(() => { isApplyingRemoteSync = false; }, 200);
+        return true;
+      }
+    }
+    attemptSynchronizedVideoPlay();
+    setTimeout(() => { isApplyingRemoteSync = false; }, 200);
+    return false;
+  }
+
+  function sendHostPlaybackCommand(action, currentTime) {
+    sendRoomAction('playback_command', {
+      action,
+      currentTime: Math.max(0, Number(currentTime) || 0),
+      playbackRate: nativeVideo.playbackRate || 1
+    });
+  }
+
+  // Seeks do anfitrião (±10s, barra, teclado): aplica na hora e manda UM comando depois de 220 ms,
+  // somando cliques seguidos. Os convidados começam a buscar o trecho em paralelo.
+  function requestHostSeek(target) {
+    if (!iCanControl()) return;
+    const dur = getEffectiveDuration();
+    const clamped = Math.max(0, dur > 1 ? Math.min(target, dur - 0.5) : target);
+    lastHostSeekIntent = { target: clamped, at: Date.now() };
+    try { nativeVideo.currentTime = clamped; } catch (_) {}
+    if (!roomUsesReadyBarrier()) return;
+    if (!hostSeekSendTimer) {
+      // Primeiro clique sai na hora; cliques seguidos em 250 ms viram um único comando final.
+      sendHostPlaybackCommand('seek', clamped);
+      lastHostSeekIntent.sent = clamped;
+    } else {
+      clearTimeout(hostSeekSendTimer);
+    }
+    hostSeekSendTimer = setTimeout(() => {
+      hostSeekSendTimer = null;
+      if (lastHostSeekIntent.sent !== lastHostSeekIntent.target) sendHostPlaybackCommand('seek', lastHostSeekIntent.target);
+    }, 250);
+  }
+
+  function requestHostSeekBy(deltaSec) {
+    const pb = roomState && roomState.playback;
+    const base = pb && (pb.hold || isScheduledStart(pb)) && Date.now() - lastHostSeekIntent.at > 400
+      ? Number(pb.currentTime) || 0
+      : nativeVideo.currentTime || 0;
+    requestHostSeek(base + deltaSec);
+  }
+
   async function applyAuthoritativePlaybackToGuest(playback, { forceImmediateSeek = false } = {}) {
+    if (roomUsesReadyBarrier() && playback && (playback.hold || isScheduledStart(playback))) {
+      applyHeldOrScheduledStart(playback);
+      return;
+    }
     if (!hasFreshFilmClock(playback)) return;
     if (nativeVideo.readyState < 1 || isLoadSequenceActive) return;
+    if (isCorrectionSeeking) return;
 
     const baseRate = Number(playback.playbackRate) > 0 ? Number(playback.playbackRate) : 1;
     const expected = computeExpectedMediaTime(playback);
@@ -9286,6 +9573,10 @@
       const token = activeLoadSeq;
       isCorrectionSeeking = true;
       try {
+        if (roomUsesReadyBarrier()) {
+          await predictiveAlignAndPlay(token, { prebufferSec: 1.5 });
+          return;
+        }
         await seekAndWaitReady(expected, token, { forceSeek: true });
       } finally {
         isCorrectionSeeking = false;
@@ -9318,6 +9609,21 @@
       alert('Apenas o Anfitrião (👑) pode pausar ou iniciar o filme.');
       return;
     }
+    if (roomUsesReadyBarrier()) {
+      const pb = roomState && roomState.playback;
+      const waitingToStart = pb && pb.status === 'playing' && (pb.hold || isScheduledStart(pb));
+      if (waitingToStart || !nativeVideo.paused) {
+        sendHostPlaybackCommand('pause', waitingToStart ? Number(pb.currentTime) || 0 : nativeVideo.currentTime);
+        isApplyingRemoteSync = true;
+        try { nativeVideo.pause(); } catch (_) {}
+        setTimeout(() => { isApplyingRemoteSync = false; }, 200);
+      } else {
+        // Não toca sozinho: pede à sala, que espera todos carregarem e agenda o início comum.
+        sendHostPlaybackCommand('play', nativeVideo.currentTime);
+        setPlayerState('buffering', '⏳ Carregando para todos começarem juntos');
+      }
+      return;
+    }
     if (nativeVideo.paused) {
       nativeVideo.play().catch(() => {});
     } else {
@@ -9331,20 +9637,19 @@
 
   nativeRewindBtn.addEventListener('click', () => {
     if (!iCanControl()) return;
-    nativeVideo.currentTime = Math.max(0, nativeVideo.currentTime - 10);
+    requestHostSeekBy(-10);
   });
 
   nativeForwardBtn.addEventListener('click', () => {
     if (!iCanControl()) return;
-    const dur = getEffectiveDuration() || 99999;
-    nativeVideo.currentTime = Math.min(dur, nativeVideo.currentTime + 10);
+    requestHostSeekBy(10);
   });
 
   nativeSeekBar.addEventListener('input', () => {
     if (!iCanControl()) return;
     const dur = getEffectiveDuration();
     if (dur && Number.isFinite(dur) && dur > 0) {
-      nativeVideo.currentTime = (Number(nativeSeekBar.value) / 100) * dur;
+      requestHostSeek((Number(nativeSeekBar.value) / 100) * dur);
     }
   });
 
@@ -9530,14 +9835,13 @@
     if (key === 'ArrowLeft' || lower === 'j') {
       if (!iCanControl()) return;
       e.preventDefault();
-      nativeVideo.currentTime = Math.max(0, (nativeVideo.currentTime || 0) - 10);
+      requestHostSeekBy(-10);
       return;
     }
     if (key === 'ArrowRight' || lower === 'l') {
       if (!iCanControl()) return;
       e.preventDefault();
-      const dur = getEffectiveDuration() || 99999;
-      nativeVideo.currentTime = Math.min(dur, (nativeVideo.currentTime || 0) + 10);
+      requestHostSeekBy(10);
       return;
     }
     if (key === 'ArrowUp') {
@@ -9829,10 +10133,25 @@
     }
   }
 
+  function clearStallReport() {
+    if (stallReportTimer) clearTimeout(stallReportTimer);
+    stallReportTimer = null;
+  }
+
   nativeVideo.addEventListener('waiting', () => {
     if (compatSidecarAudioActive) compatSidecarAudio.pause();
     isGuestBuffering = true;
     isHostBuffering = true;
+    // Travou no meio do filme: se continuar travado por 1,5 s, a sala espera esta pessoa (com limite).
+    if (roomUsesReadyBarrier() && !stallReportTimer && !nativeVideo.paused && !nativeVideo.seeking &&
+      !isLoadSequenceActive && !isCorrectionSeeking && roomState?.playback?.status === 'playing' && !roomState.playback.hold) {
+      stallReportTimer = setTimeout(() => {
+        stallReportTimer = null;
+        const pb = roomState && roomState.playback;
+        if (nativeVideo.paused || nativeVideo.readyState >= 3 || !pb || pb.hold || pb.status !== 'playing') return;
+        reportBufferState({ ready: false, stalled: true });
+      }, 1500);
+    }
     if (!nativeVideo.paused && nativeVideo.readyState < 3) {
       setPlayerState('buffering', '⏳ Buffering...');
       recordStallOrWaitingEvent();
@@ -9861,13 +10180,14 @@
   nativeVideo.addEventListener('progress', updateCustomPlayerUi);
   nativeVideo.addEventListener('durationchange', updateCustomPlayerUi);
   nativeVideo.addEventListener('canplay', () => {
+    clearStallReport();
     const wasBuffering = isGuestBuffering;
     isGuestBuffering = false;
     isHostBuffering = false;
     updateCustomPlayerUi();
     if (!isLoadSequenceActive) {
       setPlayerState(nativeVideo.paused ? 'paused' : 'playing');
-      if (wasBuffering && roomState && roomState.playback && !amIHost(roomState)) {
+      if (wasBuffering && !isCorrectionSeeking && roomState && roomState.playback && !amIHost(roomState)) {
         applyAuthoritativePlaybackToGuest(roomState.playback, { forceImmediateSeek: true });
       }
     }
@@ -9893,6 +10213,7 @@
         if (Math.abs(nativeVideo.currentTime - target) > 0.04) nativeVideo.currentTime = target;
       }
     }
+    clearStallReport();
     isGuestBuffering = false;
     isHostBuffering = false;
     stalledRecoveryCount = 0;
@@ -10041,6 +10362,13 @@
     syncCompatSidecarAudio(true);
     schedulePostSeekAudioVerification(nativeVideo.currentTime || 0, 0);
     if (isApplyingRemoteSync || !iCanControl()) return;
+    if (roomUsesReadyBarrier()) {
+      const cur = nativeVideo.currentTime || 0;
+      if (isCorrectionSeeking || Math.abs(cur - lastBarrierSeekTarget) < 0.3 ||
+        (Date.now() - lastHostSeekIntent.at < 15000 && Math.abs(cur - lastHostSeekIntent.target) < 0.5)) return;
+      const pb = roomState && roomState.playback;
+      if (pb && pb.hold && Math.abs(cur - (Number(pb.currentTime) || 0)) < 0.5) return;
+    }
     sendRoomAction('playback_command', {
       action: 'seek',
       currentTime: nativeVideo.currentTime,
