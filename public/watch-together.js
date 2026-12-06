@@ -10,8 +10,21 @@
   'use strict';
 
   const WT_STORAGE_KEY = 'cine_pompeia_wt_session_v1';
-  const DRIFT_TOLERANCE_SEC = 1.25;
-  const DRIFT_CHECK_INTERVAL_MS = 2000;
+  const WT_CLASSIC_PLAYER_KEY = 'cine_pompeia_wt_classic_player';
+  const SYNC_DEADBAND_SEC = 0.25;
+  const SYNC_RELEASE_BAND_SEC = 0.1;
+  const SYNC_HARD_SEEK_SEC = 2.0;
+  const SYNC_OK_THRESHOLD_MS = 300;
+  const SYNC_WARN_THRESHOLD_MS = 800;
+  const SYNC_RED_PERSIST_MS = 3000;
+  const HARD_SEEK_COOLDOWN_MS = 5000;
+  const PLAY_PAUSE_DEBOUNCE_MS = 300;
+  const FS_HUD_AUTOHIDE_MS = 3000;
+  const DRIFT_TOLERANCE_SEC = SYNC_DEADBAND_SEC;
+  const DRIFT_CHECK_INTERVAL_MS = 400;
+  const HOST_SYNC_HEARTBEAT_MS = 1000;
+  const CLOCK_RECALIBRATION_INTERVAL_MS = 45000;
+  const READY_BARRIER_TIMEOUT_MS = 500;
   const HEARTBEAT_INTERVAL_MS = 12000;
   const POLL_FALLBACK_INTERVAL_MS = 1500;
   const REMOTE_GUARD_WINDOW_MS = 950;
@@ -378,12 +391,14 @@
       this.currentPlaylistIndex = 0;
       this.currentVideoId = '';
       this.lastState = 'unstarted';
+      this.customPlayerMode = false;
       this.pendingActions = [];
       this.destroyed = false;
     }
 
     async load(media, options = {}) {
       if (!media || (!media.videoId && !media.playlistId)) return;
+      const nextCustomMode = Boolean(options.customPlayerMode);
       const isPlaylist = Boolean(
         media.mediaKind === 'PLAYLIST' || media.contentType === 'playlist' || (media.playlistId && String(media.playlistId).trim())
       );
@@ -395,13 +410,17 @@
       const hasValid11CharVideoId = /^[A-Za-z0-9_-]{11}$/.test(videoId);
       const startSeconds = Math.max(0, Math.floor(Number(options.startSeconds) || 0));
 
-      // Se já temos um player pronto, só reutilizamos se o modo (VIDEO vs PLAYLIST) e a playlistId forem idênticos.
-      // Ao trocar PLAYLIST <-> VIDEO ou entre playlists diferentes, recriamos a instância para limpar a fila interna do YouTube.
+      // Se já temos um player pronto, só reutilizamos se o modo (VIDEO vs PLAYLIST), modo de controles e a playlistId forem idênticos.
+      // Ao trocar PLAYLIST <-> VIDEO, modo de controles ou entre playlists diferentes, recriamos a instância para limpar a fila interna do YouTube.
       if (this.player && this.ready) {
-        if (this.isPlaylistMode === isPlaylist && (!isPlaylist || this.currentPlaylistId === playlistId)) {
+        if (
+          this.customPlayerMode === nextCustomMode &&
+          this.isPlaylistMode === isPlaylist &&
+          (!isPlaylist || this.currentPlaylistId === playlistId)
+        ) {
           if (!isPlaylist) {
             if (this.currentVideoId === videoId) {
-              if (startSeconds > 0) this.seek(startSeconds);
+              if (startSeconds > 0 || options.forceSeek) this.seek(startSeconds);
               return;
             }
             this.currentVideoId = videoId;
@@ -436,6 +455,7 @@
       const YT = await loadYouTubeIframeApi();
       if (this.destroyed) return;
 
+      this.customPlayerMode = nextCustomMode;
       this.isPlaylistMode = isPlaylist;
       this.currentPlaylistId = playlistId;
       this.currentPlaylistIndex = playlistIndex;
@@ -450,9 +470,14 @@
         playsinline: 1,
         rel: 0,
         modestbranding: 1,
+        controls: nextCustomMode ? 0 : 1,
         fs: 1,
         start: startSeconds
       };
+      if (nextCustomMode) {
+        playerVars.disablekb = 1;
+        playerVars.iv_load_policy = 3;
+      }
       if (isPlaylist && playlistId) {
         playerVars.listType = 'playlist';
         playerVars.list = playlistId;
@@ -733,6 +758,38 @@
 
     getPlaybackState() {
       return this.lastState;
+    }
+
+    getAvailablePlaybackRates() {
+      if (!this.ready || !this.player || typeof this.player.getAvailablePlaybackRates !== 'function') {
+        return [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+      }
+      try {
+        const rates = this.player.getAvailablePlaybackRates();
+        return Array.isArray(rates) && rates.length > 0 ? rates : [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+      } catch (_) {
+        return [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+      }
+    }
+
+    getPlaybackRate() {
+      if (!this.ready || !this.player || typeof this.player.getPlaybackRate !== 'function') return 1;
+      try {
+        const r = Number(this.player.getPlaybackRate());
+        return Number.isFinite(r) && r > 0 ? r : 1;
+      } catch (_) {
+        return 1;
+      }
+    }
+
+    setPlaybackRate(rate) {
+      const target = Number(rate);
+      if (!Number.isFinite(target) || target <= 0) return;
+      this._runWhenReady(() => {
+        if (typeof this.player.setPlaybackRate === 'function') {
+          this.player.setPlaybackRate(target);
+        }
+      });
     }
 
     mute() {
@@ -1110,6 +1167,19 @@
     getPlaybackState() {
       return this.lastState;
     }
+    getAvailablePlaybackRates() {
+      return [0.95, 1, 1.05];
+    }
+    getPlaybackRate() {
+      return this.video && Number.isFinite(this.video.playbackRate) && this.video.playbackRate > 0 ? this.video.playbackRate : 1;
+    }
+    setPlaybackRate(rate) {
+      if (this.video && Number.isFinite(Number(rate)) && Number(rate) > 0) {
+        try {
+          this.video.playbackRate = Number(rate);
+        } catch (_) {}
+      }
+    }
     mute() {
       if (this.video) this.video.muted = true;
     }
@@ -1242,6 +1312,47 @@
     const playlistQueueList = document.getElementById('wtPlaylistQueueList');
     const playlistQueueHint = document.getElementById('wtPlaylistQueueHint');
 
+    // Preferência local do player e volume.
+    const customPlayerSwitchWrap = document.getElementById('wtCustomPlayerSwitchWrap');
+    const customPlayerToggle = document.getElementById('wtCustomPlayerToggle');
+    const customClickStage = document.getElementById('wtCustomClickStage');
+    const customCenterFeedback = document.getElementById('wtCustomCenterFeedback');
+    const controlsDock = document.getElementById('wtControlsDock');
+    const fsMiniProgressFill = document.getElementById('wtFsMiniProgressFill');
+    const moreMenuWrap = document.getElementById('wtMoreMenuWrap');
+    const moreMenuBtn = document.getElementById('wtMoreMenuBtn');
+    const moreMenuPopover = document.getElementById('wtMoreMenuPopover');
+    const closeRoomConfirmRow = document.getElementById('wtCloseRoomConfirmRow');
+    const closeRoomConfirmBtn = document.getElementById('wtCloseRoomConfirmBtn');
+    const closeRoomCancelBtn = document.getElementById('wtCloseRoomCancelBtn');
+    const playerVolume = document.getElementById('wtPlayerVolume');
+    const customMuteBtn = document.getElementById('wtCustomMuteBtn');
+    const customVolumeSlider = document.getElementById('wtCustomVolumeSlider');
+    let customClickTimer = null;
+    let customFeedbackTimer = null;
+    let fsHudHideTimer = null;
+    let isPointerOverFsControls = false;
+    let isVolumeDragging = false;
+    function resolveInitialClassicPlayerMode() {
+      try {
+        const qp = new URLSearchParams(window.location.search).get('player');
+        if (qp === 'classic' || qp === 'youtube') return true;
+        if (qp === 'cine' || qp === 'beta') return false;
+      } catch (_) {}
+      try {
+        return localStorage.getItem(WT_CLASSIC_PLAYER_KEY) === '1';
+      } catch (_) {}
+      return false;
+    }
+
+    let classicPlayerMode = resolveInitialClassicPlayerMode();
+    let navCommandInFlight = false;
+
+    if (customPlayerToggle) {
+      customPlayerToggle.checked = classicPlayerMode;
+      customPlayerToggle.setAttribute('aria-checked', String(classicPlayerMode));
+    }
+
     // Cache de títulos obtidos via YouTube oEmbed oficial (nunca inventa títulos!)
     const oembedTitleCache = new Map();
     const oembedAuthorCache = new Map();
@@ -1260,10 +1371,22 @@
     let wtWebSocket = null;
     let pollTimer = null;
     let heartbeatTimer = null;
+    let hostSyncTimer = null;
+    let clockRecalTimer = null;
+    let readyBarrierTimer = null;
     let driftTimer = null;
     let uiTickTimer = null;
     let reconnectTimer = null;
     let serverClockOffsetMs = 0;
+    let hasCalibratedWtClock = false;
+    let lastRealDriftMs = null;
+    let driftSamplesWindow = [];
+    let highDriftSinceMs = 0;
+    let lastHardSeekAt = 0;
+    let lastPlayPauseCmdAt = 0;
+    let lastBufferingEndedAt = 0;
+    let isNudgingPlaybackRate = false;
+    let wsClockSamples = [];
     let lastEstimatedSyncDelayMs = null;
     let lastSyncBadgeMode = 'reconnecting';
     let lastSyncBadgeBaseText = 'Conectando...';
@@ -1403,7 +1526,11 @@
             const shouldPlay = Boolean(roomState.playback && roomState.playback.status === 'playing');
             const expected = computeServerExpectedSec(roomState.playback);
             if (recoveryAttempts === 1 && adapter && adapter.ready) {
-              await adapter.load(roomState.media, { startSeconds: expected, autoplay: shouldPlay });
+              await adapter.load(roomState.media, {
+                startSeconds: expected,
+                autoplay: shouldPlay,
+                customPlayerMode: isCustomPlayerActiveForCurrentMedia(roomState)
+              });
               if (shouldPlay) attemptSynchronizedPlay();
             } else {
               destroyAdapter();
@@ -1480,8 +1607,93 @@
         playerState: adapter ? adapter.getPlaybackState() : 'none',
         serverClockOffsetMs: Math.round(serverClockOffsetMs),
         estimatedSyncDelayMs: lastEstimatedSyncDelayMs,
+        realDriftMs: lastRealDriftMs,
+        isSyncedWithin300ms: lastRealDriftMs !== null ? lastRealDriftMs <= SYNC_OK_THRESHOLD_MS : null,
+        playbackRate: adapter && typeof adapter.getPlaybackRate === 'function' ? adapter.getPlaybackRate() : 1,
+        customPlayerActive: Boolean(isCustomPlayerActiveForCurrentMedia()),
+        hasPrev: Boolean(playlistPrevBtn && !playlistPrevBtn.disabled),
+        hasNext: Boolean(playlistNextBtn && !playlistNextBtn.disabled),
         transport: wtSocket && wtSocket.connected ? 'socketio' : wtWebSocket && wtWebSocket.readyState === 1 ? 'websocket' : 'http_poll'
       };
+    }
+
+    function isPlaylistMedia(state) {
+      const media = state && state.media;
+      return Boolean(media && (media.mediaKind === 'PLAYLIST' || media.contentType === 'playlist' || media.playlistId));
+    }
+
+    function isCustomPlayerActiveForCurrentMedia(state = roomState) {
+      return Boolean(
+        !classicPlayerMode &&
+        state &&
+        !state.closed &&
+        state.media &&
+        state.media.provider === 'youtube'
+      );
+    }
+
+    function getNavigationAvailability(state, canCtrl, syncSupported) {
+      if (!state || state.closed || !syncSupported) {
+        return { hasPrev: false, hasNext: false };
+      }
+      const media = state.media;
+      const queueLen = Array.isArray(state.queue) ? state.queue.length : 0;
+      if (isPlaylistMedia(state)) {
+        if (!canCtrl) return { hasPrev: false, hasNext: false };
+        const curIdx = Math.max(0, Math.floor(Number(media.playlistIndex) || 0));
+        const items = Array.isArray(media.playlistItems) ? media.playlistItems : [];
+        const total = Math.max(items.length, Math.max(0, Math.floor(Number(media.playlistTotalItems) || 0)));
+        return {
+          hasPrev: curIdx > 0,
+          hasNext: (total > 0 ? curIdx < total - 1 : false) || queueLen > 0
+        };
+      }
+      // Na fila compartilhada do YouTube, next/prev é exclusivo do anfitrião (docs/player-eventos.md)
+      if (!iAmHost()) {
+        return { hasPrev: false, hasNext: false };
+      }
+      return {
+        hasPrev: media?.provider === 'youtube' && (state.hasPrev || computeServerExpectedSec(state.playback) > 5),
+        hasNext: Boolean(state.hasNext)
+      };
+    }
+
+    function syncCustomVolumeUi() {
+      if (!customMuteBtn || !customVolumeSlider) return;
+      let vol = savedPlayerVolume !== null ? savedPlayerVolume : 100;
+      let muted = savedPlayerMuted;
+      if (adapter && adapter.ready) {
+        if (typeof adapter.getVolume === 'function') {
+          const liveVol = adapter.getVolume();
+          if (liveVol !== null) vol = liveVol;
+        }
+        if (typeof adapter.isMuted === 'function') {
+          muted = Boolean(adapter.isMuted());
+        }
+      }
+      customVolumeSlider.value = String(muted ? 0 : Math.round(vol));
+      customMuteBtn.textContent = muted || vol === 0 ? '🔇' : vol < 50 ? '🔉' : '🔊';
+      customMuteBtn.setAttribute('aria-label', muted ? 'Ativar som' : 'Silenciar');
+    }
+
+    function updateCustomPlayerUiState(state = roomState) {
+      const isYoutube = Boolean(state && state.media && state.media.provider === 'youtube');
+      const active = isCustomPlayerActiveForCurrentMedia(state);
+      if (customPlayerSwitchWrap) {
+        customPlayerSwitchWrap.classList.toggle('hidden', Boolean(state && state.media && !isYoutube));
+      }
+      if (customPlayerToggle) {
+        customPlayerToggle.checked = classicPlayerMode;
+        customPlayerToggle.setAttribute('aria-checked', String(classicPlayerMode));
+      }
+      if (playerShell) {
+        playerShell.classList.toggle('wt-custom-player-active', active);
+      }
+      if (customClickStage) {
+        customClickStage.classList.toggle('hidden', !active);
+      }
+      playerVolume?.classList.toggle('hidden', !active);
+      syncCustomVolumeUi();
     }
 
     function setSyncBadge(mode, text) {
@@ -1491,11 +1703,187 @@
       syncStatusPill.classList.remove('reconnecting', 'error');
       if (mode === 'reconnecting') syncStatusPill.classList.add('reconnecting');
       if (mode === 'error') syncStatusPill.classList.add('error');
+      if (mode === 'connected' && Number.isFinite(lastRealDriftMs)) {
+        const ms = Math.max(0, Math.round(lastRealDriftMs));
+        if (ms > SYNC_WARN_THRESHOLD_MS) {
+          if (!highDriftSinceMs) highDriftSinceMs = Date.now();
+          if (Date.now() - highDriftSinceMs > SYNC_RED_PERSIST_MS) {
+            syncStatusPill.classList.add('error');
+            syncStatusText.textContent = `Dessincronizado • ~${ms} ms`;
+            return;
+          }
+          syncStatusPill.classList.add('reconnecting');
+          syncStatusText.textContent = `Ajustando • ~${ms} ms`;
+          return;
+        }
+        highDriftSinceMs = 0;
+        if (ms >= SYNC_OK_THRESHOLD_MS) {
+          syncStatusPill.classList.add('reconnecting');
+          syncStatusText.textContent = `Ajustando • ~${ms} ms`;
+          return;
+        }
+        syncStatusText.textContent = `${text} • ~${ms} ms`;
+        return;
+      }
       const delaySuffix =
         mode === 'connected' && Number.isFinite(lastEstimatedSyncDelayMs)
           ? ` • ~${Math.max(0, Math.round(lastEstimatedSyncDelayMs))} ms`
           : '';
       syncStatusText.textContent = `${text}${delaySuffix}`;
+    }
+
+    function measureRealDriftSec() {
+      if (!roomState || roomState.closed || !adapter || !adapter.ready) return NaN;
+      if (adapter.capabilities && adapter.capabilities.sync === false) return NaN;
+      const expected = computeServerExpectedSec(roomState.playback);
+      const actual = adapter.getCurrentTime();
+      if (!Number.isFinite(expected) || !Number.isFinite(actual)) return NaN;
+      return actual - expected;
+    }
+
+    function updateRealSyncIndicator() {
+      if (isSeekingSlider) return;
+      if (adapter && adapter.ready && adapter.getPlaybackState() === 'buffering') return;
+      const driftSec = measureRealDriftSec();
+      if (!Number.isFinite(driftSec)) {
+        lastRealDriftMs = null;
+        return;
+      }
+      const rawMs = Math.round(Math.abs(driftSec) * 1000);
+      driftSamplesWindow.push(rawMs);
+      if (driftSamplesWindow.length > 5) driftSamplesWindow.shift();
+      const sorted = driftSamplesWindow.slice().sort((a, b) => a - b);
+      lastRealDriftMs = sorted[Math.floor(sorted.length / 2)];
+      if (lastSyncBadgeMode === 'connected') {
+        setSyncBadge('connected', lastSyncBadgeBaseText);
+      }
+    }
+
+    function isFullscreenActive() {
+      return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    }
+
+    function scheduleFsHudAutoHide() {
+      if (fsHudHideTimer) {
+        clearTimeout(fsHudHideTimer);
+        fsHudHideTimer = null;
+      }
+      if (!playerShell || !isFullscreenActive()) {
+        if (playerShell) playerShell.classList.remove('wt-fs-hud-hidden');
+        return;
+      }
+      const isPlaying = Boolean(roomState && roomState.playback && roomState.playback.status === 'playing');
+      const menuOpen = Boolean(moreMenuPopover && !moreMenuPopover.classList.contains('hidden'));
+      if (!isPlaying || isPointerOverFsControls || isSeekingSlider || isVolumeDragging || menuOpen) {
+        playerShell.classList.remove('wt-fs-hud-hidden');
+        return;
+      }
+      fsHudHideTimer = setTimeout(() => {
+        if (!playerShell || !isFullscreenActive()) return;
+        const stillPlaying = Boolean(roomState && roomState.playback && roomState.playback.status === 'playing');
+        const stillMenuOpen = Boolean(moreMenuPopover && !moreMenuPopover.classList.contains('hidden'));
+        if (stillPlaying && !isPointerOverFsControls && !isSeekingSlider && !isVolumeDragging && !stillMenuOpen) {
+          playerShell.classList.add('wt-fs-hud-hidden');
+        }
+      }, FS_HUD_AUTOHIDE_MS);
+    }
+
+    function showFsHud() {
+      if (!playerShell) return;
+      playerShell.classList.remove('wt-fs-hud-hidden');
+      scheduleFsHudAutoHide();
+    }
+
+    function resetPlaybackRateToBase() {
+      const baseRate = Number(roomState && roomState.playback && roomState.playback.playbackRate) || 1;
+      if (adapter && adapter.ready && typeof adapter.setPlaybackRate === 'function') {
+        const curRate = typeof adapter.getPlaybackRate === 'function' ? adapter.getPlaybackRate() : 1;
+        if (Math.abs(curRate - baseRate) > 0.005) {
+          adapter.setPlaybackRate(baseRate);
+        }
+      }
+      isNudgingPlaybackRate = false;
+    }
+
+    function pickSmoothCorrectionRate(driftSec, baseRate = 1) {
+      // driftSec = actual - expected (negativo = atrasado -> acelerar; positivo = adiantado -> desacelerar)
+      const wantFaster = driftSec < 0;
+      const available =
+        adapter && typeof adapter.getAvailablePlaybackRates === 'function'
+          ? adapter.getAvailablePlaybackRates()
+          : [0.95, 1, 1.05];
+      if (available.includes(1.05) && available.includes(0.95)) {
+        return wantFaster ? Number((baseRate * 1.05).toFixed(3)) : Number((baseRate * 0.95).toFixed(3));
+      }
+      const candidates = available
+        .filter((r) => (wantFaster ? r > baseRate + 0.01 : r < baseRate - 0.01))
+        .sort((a, b) => Math.abs(a - baseRate) - Math.abs(b - baseRate));
+      return candidates.length > 0 ? candidates[0] : baseRate;
+    }
+
+    function scheduleReadyBarrierAlign() {
+      if (readyBarrierTimer) {
+        clearTimeout(readyBarrierTimer);
+        readyBarrierTimer = null;
+      }
+      const startedAt = Date.now();
+      const pollReady = () => {
+        if (!roomState || roomState.closed || roomClosedPermanently || !adapter || !adapter.ready) return;
+        if (roomState.playback.status !== 'playing') return;
+        const pState = adapter.getPlaybackState();
+        const elapsed = Date.now() - startedAt;
+        if (pState === 'playing' || elapsed >= READY_BARRIER_TIMEOUT_MS) {
+          const expected = computeServerExpectedSec(roomState.playback);
+          const actual = adapter.getCurrentTime();
+          if (Math.abs(actual - expected) > SYNC_DEADBAND_SEC) {
+            setRemoteGuard(900);
+            adapter.seek(expected);
+          }
+          if (pState !== 'playing') adapter.play();
+          updateRealSyncIndicator();
+          return;
+        }
+        readyBarrierTimer = setTimeout(pollReady, 90);
+      };
+      readyBarrierTimer = setTimeout(pollReady, 90);
+    }
+
+    function runClockCalibrationBurst(probes = 5) {
+      if (wtSocket && wtSocket.connected) {
+        const samples = [];
+        let done = 0;
+        const sendOne = () => {
+          if (!wtSocket || !wtSocket.connected) return;
+          const t0 = Date.now();
+          wtSocket.emit('wt_ping', { clientSentMs: t0 }, (pong) => {
+            const t1 = Date.now();
+            if (pong && pong.serverNowMs) {
+              const rtt = Math.max(0, t1 - t0);
+              samples.push({ rtt, offset: Number(pong.serverNowMs) - (t0 + rtt / 2) });
+              samples.sort((a, b) => a.rtt - b.rtt);
+              serverClockOffsetMs = samples[0].offset;
+              hasCalibratedWtClock = true;
+              recordSyncDelaySample(samples[0].rtt / 2);
+            }
+            done += 1;
+            if (done < probes) setTimeout(sendOne, 90);
+          });
+        };
+        sendOne();
+        return;
+      }
+      if (wtWebSocket && wtWebSocket.readyState === WebSocket.OPEN) {
+        wsClockSamples = [];
+        for (let i = 0; i < probes; i++) {
+          setTimeout(() => {
+            if (wtWebSocket && wtWebSocket.readyState === WebSocket.OPEN) {
+              try {
+                wtWebSocket.send(JSON.stringify({ type: 'wt_ping', clientSentMs: Date.now() }));
+              } catch (_) {}
+            }
+          }, i * 110);
+        }
+      }
     }
 
     function recordSyncDelaySample(delayMs) {
@@ -1594,6 +1982,18 @@
       if (heartbeatTimer) {
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
+      }
+      if (hostSyncTimer) {
+        clearInterval(hostSyncTimer);
+        hostSyncTimer = null;
+      }
+      if (clockRecalTimer) {
+        clearInterval(clockRecalTimer);
+        clockRecalTimer = null;
+      }
+      if (readyBarrierTimer) {
+        clearTimeout(readyBarrierTimer);
+        readyBarrierTimer = null;
       }
       if (driftTimer) {
         clearInterval(driftTimer);
@@ -1885,7 +2285,9 @@
         videoAuthorEl.textContent = `${author} • Anfitrião: ${state.hostName || 'Anfitrião'}`;
       }
       if (providerTagEl) {
-        providerTagEl.textContent = `${(state.media && state.media.providerLabel) || 'YouTube'} Oficial`;
+        providerTagEl.textContent = isCustomPlayerActiveForCurrentMedia(state)
+          ? 'Player Cine Pompeia'
+          : `${(state.media && state.media.providerLabel) || 'YouTube'} Oficial`;
       }
       if (ambientBackdrop && state.media && state.media.thumbnailUrl) {
         ambientBackdrop.style.backgroundImage = `url('${state.media.thumbnailUrl}')`;
@@ -1909,21 +2311,43 @@
 
       const canCtrl = iCanControl() && !state.closed;
       const isHost = iAmHost() && !state.closed;
+      const isPlaying = Boolean(state.playback && state.playback.status === 'playing');
+      const navAvail = getNavigationAvailability(state, canCtrl, syncSupported);
+
       if (playPauseBtn) {
-        playPauseBtn.textContent = state.playback && state.playback.status === 'playing' ? '⏸ Pausar' : '▶ Reproduzir';
+        playPauseBtn.textContent = isPlaying ? '⏸ Pausar' : '▶ Reproduzir';
         playPauseBtn.disabled = !canCtrl || !syncSupported;
       }
       if (rewindBtn) rewindBtn.disabled = !canCtrl || !syncSupported;
       if (forwardBtn) forwardBtn.disabled = !canCtrl || !syncSupported;
       if (seekBar) seekBar.disabled = !canCtrl || !syncSupported;
       if (resyncBtn) resyncBtn.disabled = Boolean(state.closed) || !syncSupported;
+      if (playlistPrevBtn) {
+        playlistPrevBtn.classList.remove('hidden');
+        playlistPrevBtn.disabled = !navAvail.hasPrev;
+      }
+      if (playlistNextBtn) {
+        playlistNextBtn.classList.remove('hidden');
+        playlistNextBtn.disabled = !navAvail.hasNext;
+      }
+      updateCustomPlayerUiState(state);
+
       if (changeVideoToggleBtn) changeVideoToggleBtn.classList.toggle('hidden', Boolean(state.closed));
       renderSharedQueue(state, canCtrl);
       if (controlModeBtn) {
         controlModeBtn.classList.toggle('hidden', !isHost);
-        controlModeBtn.textContent = state.controlMode === 'everyone' ? '🔓 Todos controlam' : '👑 Só anfitrião';
+        const ico = controlModeBtn.querySelector('.wt-btn-ico');
+        const lbl = controlModeBtn.querySelector('.wt-btn-label');
+        const isEveryone = state.controlMode === 'everyone';
+        if (ico && lbl) {
+          ico.textContent = isEveryone ? '🔓' : '👑';
+          lbl.textContent = isEveryone ? ' Todos controlam' : ' Só anfitrião';
+        } else {
+          controlModeBtn.textContent = isEveryone ? '🔓 Todos controlam' : '👑 Só anfitrião';
+        }
       }
       if (closeRoomBtn) closeRoomBtn.classList.toggle('hidden', !isHost);
+      scheduleFsHudAutoHide();
 
       renderPlaylistUi(state, canCtrl, syncSupported);
 
@@ -2140,11 +2564,9 @@
 
     function renderPlaylistUi(state, canCtrl, syncSupported) {
       const media = state && state.media;
-      const isPlaylist = Boolean(media && (media.mediaKind === 'PLAYLIST' || media.contentType === 'playlist' || media.playlistId));
+      const isPlaylist = isPlaylistMedia(state);
 
       if (playlistPanel) playlistPanel.classList.toggle('hidden', !isPlaylist);
-      if (playlistPrevBtn) playlistPrevBtn.classList.toggle('hidden', !isPlaylist);
-      if (playlistNextBtn) playlistNextBtn.classList.toggle('hidden', !isPlaylist);
 
       if (!isPlaylist || !media) return;
 
@@ -2198,9 +2620,9 @@
         playlistPrevBtn.disabled = !canCtrl || !syncSupported || curIdx <= 0;
       }
       if (playlistNextBtn) {
-        playlistNextBtn.disabled = !canCtrl || !syncSupported || (total > 0 && curIdx >= total - 1);
+        const hasQueueFallback = Array.isArray(state.queue) && state.queue.length > 0;
+        playlistNextBtn.disabled = !canCtrl || !syncSupported || (!hasQueueFallback && total > 0 && curIdx >= total - 1);
       }
-
       if (playlistQueueHint) {
         playlistQueueHint.textContent =
           total > 0
@@ -2389,13 +2811,15 @@
         }
 
         // Reutiliza o iframe YouTube pronto na troca de vídeo/fila (preserva Fullscreen e evita tela preta!)
+        const desiredCustomMode = isCustomPlayerActiveForCurrentMedia(state);
         if (
           adapter &&
           adapter.ready &&
           prevProvider === 'youtube' &&
           state.media.provider === 'youtube' &&
           prevMediaKind === 'VIDEO' &&
-          nextMediaKind === 'VIDEO'
+          nextMediaKind === 'VIDEO' &&
+          Boolean(adapter.customPlayerMode) === desiredCustomMode
         ) {
           try {
             const shouldPlay = Boolean(state.playback && state.playback.status === 'playing');
@@ -2405,7 +2829,9 @@
             }
             await adapter.load(state.media, {
               startSeconds: expectedSec,
-              autoplay: shouldPlay
+              autoplay: shouldPlay,
+              customPlayerMode: desiredCustomMode,
+              forceSeek: Boolean(switchedQueueItem || state.lastPlaybackAction === 'prev')
             });
             if (loadId !== mediaLoadSeq) return;
             if (shouldPlay) {
@@ -2435,6 +2861,7 @@
               if (savedPlayerMuted && typeof adapter.mute === 'function') {
                 adapter.mute();
               }
+              syncCustomVolumeUi();
               if (roomClosedPermanently || (roomState && roomState.closed)) {
                 if (adapter) adapter.pause();
                 return;
@@ -2546,7 +2973,8 @@
           await adapter.load(state.media, {
             startSeconds: expectedSec,
             playlistIndex: nextPlaylistIndex,
-            autoplay: state.playback && state.playback.status === 'playing'
+            autoplay: state.playback && state.playback.status === 'playing',
+            customPlayerMode: isCustomPlayerActiveForCurrentMedia(state)
           });
         } catch (err) {
           showPlayerError('Erro ao carregar player oficial', err.message || 'Falha ao inicializar reprodução.');
@@ -2601,6 +3029,7 @@
 
       if (playback.status === 'paused') {
         sessionState = 'PAUSED';
+        resetPlaybackRateToBase();
         // Cancela qualquer tentativa de autoplay pendente ANTES de mexer no player
         if (autoplayCheckTimer) {
           clearTimeout(autoplayCheckTimer);
@@ -2610,10 +3039,11 @@
         setRemoteGuard(2200);
         // Pausa primeiro; só faz seek se o desvio for relevante e reforça pause após seekTo()
         adapter.pause();
-        if ((forceSeek && drift >= 0.15) || drift >= DRIFT_TOLERANCE_SEC) {
+        if ((forceSeek && drift >= 0.15) || drift >= SYNC_DEADBAND_SEC) {
           adapter.seek(expectedSec);
         }
         schedulePauseEnforcement(2600);
+        updateRealSyncIndicator();
         return;
       }
 
@@ -2622,17 +3052,30 @@
         clearPauseReinforceTimers();
         enforcePausedUntil = 0;
         setRemoteGuard(REMOTE_GUARD_WINDOW_MS);
-        if (forceSeek || drift >= DRIFT_TOLERANCE_SEC) {
+        const signedDrift = currentSec - expectedSec;
+        if (forceSeek || drift > SYNC_HARD_SEEK_SEC) {
+          resetPlaybackRateToBase();
           adapter.seek(expectedSec);
+        } else if (drift > SYNC_DEADBAND_SEC && typeof adapter.setPlaybackRate === 'function') {
+          const baseRate = Number(playback.playbackRate) || 1;
+          adapter.setPlaybackRate(pickSmoothCorrectionRate(signedDrift, baseRate));
+          isNudgingPlaybackRate = true;
+        } else {
+          resetPlaybackRateToBase();
         }
         const playerState = adapter.getPlaybackState();
         if (playerState !== 'playing') {
           attemptSynchronizedPlay();
+          scheduleReadyBarrierAlign();
+        } else if (forceSeek) {
+          scheduleReadyBarrierAlign();
         }
+        updateRealSyncIndicator();
       }
     }
 
     function observeYouTubeSeek() {
+      if (!classicPlayerMode) return false;
       if (!roomState || roomState.closed || !adapter?.ready || roomState.media?.provider !== 'youtube' ||
           !iCanControl() || isUnderRemoteGuard() || isSeekingSlider || adapter.isPlayingAdHeuristic()) {
         lastYouTubeProgress = null;
@@ -2690,6 +3133,7 @@
       }
 
       if (nextState === 'buffering') {
+        lastBufferingEndedAt = Date.now() + 2500;
         if (sessionState !== 'CLOSED') sessionState = 'BUFFERING';
         return;
       }
@@ -2728,12 +3172,19 @@
         return;
       }
 
-      // Se o anfitrião pausar manualmente dentro do iframe mesmo durante a janela remoteGuard,
-      // respeitamos a pausa (nunca ignoramos uma pausa explícita enquanto estava tocando!).
-      const isManualHostPause =
-        nextState === 'paused' && iCanControl() && roomState.playback.status === 'playing' && Date.now() >= enforcePausedUntil;
+      // No Player Cine Pompeia (camada própria cobrindo o iframe), eventos internos do YouTube
+      // (buffering, stall, seekTo, foco de aba) JAMAIS são retransmitidos como play/pause à sala.
+      if (isCustomPlayerActiveForCurrentMedia()) {
+        if (nextState === 'playing' && roomState.playback.status === 'paused') {
+          setRemoteGuard(1000);
+          if (adapter && adapter.ready) adapter.pause();
+        }
+        return;
+      }
 
-      if (isUnderRemoteGuard() && !isManualHostPause) return;
+      // Modo Player clássico: respeita remoteGuard e janela pós-buffering para impedir pausas em cascata
+      if (isUnderRemoteGuard()) return;
+      if (nextState === 'paused' && Date.now() < lastBufferingEndedAt) return;
 
       if (!iCanControl()) {
         // Convidado sem permissão em sala "só anfitrião": se servidor está PAUSED e player tocou, re-pausa
@@ -2749,7 +3200,6 @@
 
       if (nextState === 'playing' && roomState.playback.status !== 'playing') {
         if (Date.now() < pendingLocalPauseUntil) {
-          // Ignora eco tardio de play logo após comando de pausa
           schedulePauseEnforcement(1600);
           return;
         }
@@ -2872,6 +3322,10 @@
         !(wtSocket && wtSocket.connected) &&
         action !== 'change_video' &&
         !action.startsWith('queue_') &&
+        action !== 'next' &&
+        action !== 'prev' &&
+        action !== 'playback_next' &&
+        action !== 'playback_prev' &&
         action !== 'playback_failed' &&
         action !== 'close_room'
       ) {
@@ -2939,10 +3393,12 @@
         if (adapter.capabilities && adapter.capabilities.sync === false) return;
         // GUARDA DE PAUSA: se a sala está PAUSED ou houve pausa local recente, JAMAIS dispara play/seek!
         if (roomState.playback.status !== 'playing' || sessionState !== 'PLAYING') {
+          resetPlaybackRateToBase();
           if (adapter.getPlaybackState() === 'playing' && roomState.playback.status === 'paused') {
             setRemoteGuard(900);
             adapter.pause();
           }
+          updateRealSyncIndicator();
           return;
         }
         if (Date.now() < pendingLocalPauseUntil || Date.now() < enforcePausedUntil) return;
@@ -2954,13 +3410,39 @@
 
         const expected = computeServerExpectedSec(roomState.playback);
         const actual = adapter.getCurrentTime();
-        const drift = Math.abs(actual - expected);
-        // Correção controlada: nunca envia seeks por desvios insignificantes (< 1.25s)
-        if (drift >= DRIFT_TOLERANCE_SEC) {
-          setRemoteGuard(1200);
-          adapter.seek(expected);
-          if (pState !== 'playing') adapter.play();
+        const signedDrift = actual - expected;
+        const absDrift = Math.abs(signedDrift);
+        const baseRate = Number(roomState.playback.playbackRate) || 1;
+
+        // Correção local suave em 3 faixas: <=0.25s ignora (solta rate em <=0.10s), 0.25s..2.0s ajusta playbackRate, >2.0s seek com cooldown de 5s
+        if (absDrift > SYNC_HARD_SEEK_SEC) {
+          if (Date.now() - lastHardSeekAt >= HARD_SEEK_COOLDOWN_MS) {
+            lastHardSeekAt = Date.now();
+            resetPlaybackRateToBase();
+            setRemoteGuard(1200);
+            adapter.seek(expected);
+            if (pState !== 'playing') adapter.play();
+          } else if (typeof adapter.setPlaybackRate === 'function') {
+            const targetRate = pickSmoothCorrectionRate(signedDrift, baseRate);
+            adapter.setPlaybackRate(targetRate);
+            isNudgingPlaybackRate = Math.abs(targetRate - baseRate) > 0.005;
+          }
+        } else if (absDrift > SYNC_DEADBAND_SEC || (isNudgingPlaybackRate && absDrift > SYNC_RELEASE_BAND_SEC)) {
+          if (typeof adapter.setPlaybackRate === 'function') {
+            const targetRate = pickSmoothCorrectionRate(signedDrift, baseRate);
+            const curRate = typeof adapter.getPlaybackRate === 'function' ? adapter.getPlaybackRate() : baseRate;
+            if (Math.abs(curRate - targetRate) > 0.005) {
+              adapter.setPlaybackRate(targetRate);
+            }
+            isNudgingPlaybackRate = Math.abs(targetRate - baseRate) > 0.005;
+          } else if (absDrift >= 1.0) {
+            setRemoteGuard(1100);
+            adapter.seek(expected);
+          }
+        } else if (isNudgingPlaybackRate && absDrift <= SYNC_RELEASE_BAND_SEC) {
+          resetPlaybackRateToBase();
         }
+        updateRealSyncIndicator();
         updateDebugSnapshot();
       }, DRIFT_CHECK_INTERVAL_MS);
 
@@ -2971,11 +3453,42 @@
         const dur = (adapter && adapter.getDuration()) || (roomState.media && roomState.media.durationSec) || 0;
         const cur = adapter && adapter.ready ? adapter.getCurrentTime() : computeServerExpectedSec(roomState.playback);
         if (!isSeekingSlider && dur > 0) {
-          seekBar.value = String(Math.min(100, Math.max(0, (cur / dur) * 100)));
+          const pct = String(Math.min(100, Math.max(0, (cur / dur) * 100)));
+          seekBar.value = pct;
+          if (fsMiniProgressFill) fsMiniProgressFill.style.width = `${pct}%`;
         }
-        timeLabel.textContent = `${formatSec(cur)} / ${formatSec(dur)}`;
+        const formatted = `${formatSec(cur)} / ${formatSec(dur)}`;
+        timeLabel.textContent = formatted;
+        const mediaCaps = (roomState.media && roomState.media.capabilities) || (adapter && adapter.capabilities) || null;
+        const syncSupported = !mediaCaps || mediaCaps.sync !== false;
+        const liveNav = getNavigationAvailability(roomState, iCanControl() && !roomState.closed, syncSupported);
+        if (playlistPrevBtn) playlistPrevBtn.disabled = !liveNav.hasPrev;
+        if (playlistNextBtn) playlistNextBtn.disabled = !liveNav.hasNext;
+        syncCustomVolumeUi();
+        updateRealSyncIndicator();
         updateDebugSnapshot();
       }, 500);
+
+      if (hostSyncTimer) clearInterval(hostSyncTimer);
+      hostSyncTimer = setInterval(() => {
+        if (!activeRoomId || !myParticipantId || !roomState || roomState.closed) return;
+        if (!iAmHost() || !adapter || !adapter.ready) return;
+        if (roomState.playback.status !== 'playing' || isSeekingSlider || isUnderRemoteGuard()) return;
+        const pState = adapter.getPlaybackState();
+        if (pState !== 'playing') return;
+        sendRoomCommand('heartbeat', {
+          currentTime: adapter.getCurrentTime(),
+          durationSec: adapter.getDuration(),
+          playbackRate: Number(roomState.playback.playbackRate) || 1,
+          currentQueueItemId: roomState.currentQueueItemId
+        });
+      }, HOST_SYNC_HEARTBEAT_MS);
+
+      if (clockRecalTimer) clearInterval(clockRecalTimer);
+      clockRecalTimer = setInterval(() => {
+        if (!activeRoomId || !roomState || roomState.closed) return;
+        runClockCalibrationBurst(3);
+      }, CLOCK_RECALIBRATION_INTERVAL_MS);
 
       if (heartbeatTimer) clearInterval(heartbeatTimer);
       heartbeatTimer = setInterval(() => {
@@ -3057,14 +3570,7 @@
         });
 
         const joinOverSocket = () => {
-          const sentAt = Date.now();
-          wtSocket.emit('wt_ping', { clientSentMs: sentAt }, (pong) => {
-            if (pong && pong.serverNowMs) {
-              const rtt = Date.now() - sentAt;
-              recordSyncDelaySample(rtt / 2);
-              serverClockOffsetMs = Number(pong.serverNowMs) + rtt / 2 - Date.now();
-            }
-          });
+          runClockCalibrationBurst(5);
           wtSocket.emit(
             'wt_join',
             {
@@ -3124,7 +3630,7 @@
 
           ws.addEventListener('open', () => {
             setSyncBadge('connected', 'Sincronizado');
-            ws.send(JSON.stringify({ type: 'wt_ping', clientSentMs: Date.now() }));
+            runClockCalibrationBurst(5);
             ws.send(
               JSON.stringify({
                 type: 'wt_join',
@@ -3146,9 +3652,16 @@
             }
             if (!msg) return;
             if (msg.type === 'wt_pong' && msg.serverNowMs) {
-              const rtt = Math.max(0, Date.now() - (msg.clientSentMs || Date.now()));
-              recordSyncDelaySample(rtt / 2);
-              serverClockOffsetMs = Number(msg.serverNowMs) + rtt / 2 - Date.now();
+              const t1 = Date.now();
+              const t0 = Number(msg.clientSentMs) || t1;
+              const rtt = Math.max(0, t1 - t0);
+              const offset = Number(msg.serverNowMs) - (t0 + rtt / 2);
+              wsClockSamples.push({ rtt, offset });
+              if (wsClockSamples.length > 8) wsClockSamples.shift();
+              const best = wsClockSamples.slice().sort((a, b) => a.rtt - b.rtt)[0];
+              serverClockOffsetMs = best.offset;
+              hasCalibratedWtClock = true;
+              recordSyncDelaySample(best.rtt / 2);
             } else if (msg.type === 'wt_joined' && msg.ok) {
               myParticipantId = msg.participantId;
               myParticipantToken = msg.participantToken;
@@ -3375,34 +3888,124 @@
       });
     }
 
+    function togglePlayPause() {
+      if (!iCanControl() || !roomState || roomState.closed) return;
+      const now = Date.now();
+      if (now - lastPlayPauseCmdAt < PLAY_PAUSE_DEBOUNCE_MS) return;
+      lastPlayPauseCmdAt = now;
+      const cur = adapter ? adapter.getCurrentTime() : computeServerExpectedSec(roomState.playback);
+      const dur = adapter ? adapter.getDuration() : 0;
+      const nextAction = roomState.playback.status === 'playing' ? 'pause' : 'play';
+      showFsHud();
+      sendRoomCommand(nextAction, { currentTime: cur, durationSec: dur });
+    }
+
+    function seekRelative(deltaSec) {
+      if (!iCanControl() || !roomState || roomState.closed) return;
+      const cur = adapter ? adapter.getCurrentTime() : computeServerExpectedSec(roomState.playback);
+      const dur = adapter ? adapter.getDuration() : 0;
+      const rawNext = Math.max(0, cur + deltaSec);
+      const target = dur > 0 ? Math.min(dur, rawNext) : rawNext;
+      sendRoomCommand('seek', { currentTime: target, durationSec: dur });
+    }
+
+    async function handlePreviousTrack() {
+      if (navCommandInFlight || !roomState || roomState.closed || !roomState.media) return;
+      if (isPlaylistMedia(roomState)) {
+        if (!iCanControl()) return;
+        const curIdx = Math.max(0, Math.floor(Number(roomState.media.playlistIndex) || 0));
+        if (curIdx > 0) {
+          navCommandInFlight = true;
+          try {
+            await selectPlaylistItem(curIdx - 1, 'manual_prev');
+          } finally {
+            navCommandInFlight = false;
+          }
+        }
+        return;
+      }
+      if (!iAmHost()) return;
+      navCommandInFlight = true;
+      const originItemId = roomState.currentQueueItemId;
+      const originVersion = roomState.version;
+      try {
+        await sendRoomCommand('prev', {
+          currentQueueItemId: originItemId,
+          baseVersion: originVersion
+        });
+      } finally {
+        navCommandInFlight = false;
+      }
+    }
+
+    async function handleNextTrack() {
+      if (navCommandInFlight || !roomState || roomState.closed || !roomState.media) return;
+      if (isPlaylistMedia(roomState)) {
+        if (!iCanControl()) return;
+        const curIdx = Math.max(0, Math.floor(Number(roomState.media.playlistIndex) || 0));
+        const items = Array.isArray(roomState.media.playlistItems) ? roomState.media.playlistItems : [];
+        const total = Math.max(items.length, Math.max(0, Math.floor(Number(roomState.media.playlistTotalItems) || 0)));
+        if (total === 0 || curIdx + 1 < total) {
+          navCommandInFlight = true;
+          try {
+            await selectPlaylistItem(curIdx + 1, 'manual_next');
+          } finally {
+            navCommandInFlight = false;
+          }
+          return;
+        }
+      }
+      if (!iAmHost()) return;
+      const hasQueueNext = Boolean(
+        roomState.canGoNext ||
+        roomState.hasNext ||
+        (Array.isArray(roomState.queue) && roomState.queue.length > 0)
+      );
+      if (hasQueueNext) {
+        navCommandInFlight = true;
+        const originItemId = roomState.currentQueueItemId;
+        const originVersion = roomState.version;
+        try {
+          await sendRoomCommand('next', {
+            currentQueueItemId: originItemId,
+            baseVersion: originVersion
+          });
+        } finally {
+          navCommandInFlight = false;
+        }
+      }
+    }
+
+    async function toggleFullscreen() {
+      if (!playerShell) return;
+      try {
+        const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+        if (isFs) {
+          if (document.exitFullscreen) await document.exitFullscreen();
+          else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+        } else {
+          if (playerShell.requestFullscreen) await playerShell.requestFullscreen();
+          else if (playerShell.webkitRequestFullscreen) playerShell.webkitRequestFullscreen();
+          else showOperationalToast('Tela cheia não suportada neste navegador.');
+        }
+      } catch (_) {
+        showOperationalToast('Tela cheia bloqueada pelo navegador.');
+      }
+    }
+
     if (playPauseBtn) {
-      playPauseBtn.addEventListener('click', () => {
-        if (!iCanControl() || !roomState) return;
-        const cur = adapter ? adapter.getCurrentTime() : computeServerExpectedSec(roomState.playback);
-        const dur = adapter ? adapter.getDuration() : 0;
-        const nextAction = roomState.playback.status === 'playing' ? 'pause' : 'play';
-        sendRoomCommand(nextAction, { currentTime: cur, durationSec: dur });
-      });
+      playPauseBtn.addEventListener('click', () => togglePlayPause());
     }
 
     if (playlistPrevBtn) {
-      playlistPrevBtn.addEventListener('click', () => {
-        if (!iCanControl() || !roomState || !roomState.media || roomState.media.mediaKind !== 'PLAYLIST') return;
-        const curIdx = Math.max(0, Math.floor(Number(roomState.media.playlistIndex) || 0));
-        if (curIdx > 0) {
-          selectPlaylistItem(curIdx - 1, 'manual_prev');
-        }
+      playlistPrevBtn.addEventListener('click', (event) => {
+        if (event.detail <= 1) handlePreviousTrack();
       });
     }
 
     if (playlistNextBtn) {
-      playlistNextBtn.addEventListener('click', () => {
-        if (!iCanControl() || !roomState || !roomState.media || roomState.media.mediaKind !== 'PLAYLIST') return;
-        const curIdx = Math.max(0, Math.floor(Number(roomState.media.playlistIndex) || 0));
-        const total = Number(roomState.media.playlistTotalItems) || 0;
-        if (total === 0 || curIdx + 1 < total) {
-          selectPlaylistItem(curIdx + 1, 'manual_next');
-        }
+      playlistNextBtn.addEventListener('click', (event) => {
+        if (event.detail <= 1) handleNextTrack();
       });
     }
 
@@ -3419,21 +4022,11 @@
     }
 
     if (rewindBtn) {
-      rewindBtn.addEventListener('click', () => {
-        if (!iCanControl() || !roomState) return;
-        const cur = adapter ? adapter.getCurrentTime() : computeServerExpectedSec(roomState.playback);
-        sendRoomCommand('seek', { currentTime: Math.max(0, cur - 10), durationSec: adapter ? adapter.getDuration() : 0 });
-      });
+      rewindBtn.addEventListener('click', () => seekRelative(-10));
     }
 
     if (forwardBtn) {
-      forwardBtn.addEventListener('click', () => {
-        if (!iCanControl() || !roomState) return;
-        const cur = adapter ? adapter.getCurrentTime() : computeServerExpectedSec(roomState.playback);
-        const dur = adapter ? adapter.getDuration() : 0;
-        const next = dur > 0 ? Math.min(dur, cur + 10) : cur + 10;
-        sendRoomCommand('seek', { currentTime: next, durationSec: dur });
-      });
+      forwardBtn.addEventListener('click', () => seekRelative(10));
     }
 
     if (playerRecoverPlayBtn) {
@@ -3462,7 +4055,14 @@
     if (fullscreenBtn && playerShell) {
       const updateFsLabel = () => {
         const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
-        fullscreenBtn.textContent = isFs ? '🗗 Sair da tela cheia' : '⛶ Tela cheia';
+        const ico = fullscreenBtn.querySelector('.wt-btn-ico');
+        const lbl = fullscreenBtn.querySelector('.wt-btn-label');
+        if (ico && lbl) {
+          ico.textContent = isFs ? '🗗' : '⛶';
+          lbl.textContent = isFs ? ' Sair da tela cheia' : ' Tela cheia';
+        } else {
+          fullscreenBtn.textContent = isFs ? '🗗 Sair da tela cheia' : '⛶ Tela cheia';
+        }
       };
       document.addEventListener('fullscreenchange', updateFsLabel);
       document.addEventListener('webkitfullscreenchange', updateFsLabel);
@@ -3477,41 +4077,146 @@
           } catch (_) {}
         });
       }
-      fullscreenBtn.addEventListener('click', async () => {
-        try {
-          const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
-          if (isFs) {
-            if (document.exitFullscreen) await document.exitFullscreen();
-            else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
-          } else {
-            if (playerShell.requestFullscreen) await playerShell.requestFullscreen();
-            else if (playerShell.webkitRequestFullscreen) playerShell.webkitRequestFullscreen();
-            else showOperationalToast('Tela cheia não suportada neste navegador.');
-          }
-        } catch (_) {
-          showOperationalToast('Tela cheia bloqueada pelo navegador. Use o botão do próprio player.');
-        }
+      fullscreenBtn.addEventListener('click', () => {
+        toggleFullscreen();
       });
     }
 
-    if (seekBar) {
-      seekBar.addEventListener('pointerdown', () => {
+    function bindSeekSlider(sliderEl) {
+      if (!sliderEl) return;
+      sliderEl.addEventListener('pointerdown', () => {
         isSeekingSlider = true;
       });
-      seekBar.addEventListener('change', () => {
+      sliderEl.addEventListener('change', () => {
         isSeekingSlider = false;
         if (!iCanControl() || !roomState) return;
         const dur = (adapter && adapter.getDuration()) || (roomState.media && roomState.media.durationSec) || 0;
         if (dur <= 0) return;
-        const target = (Number(seekBar.value) / 100) * dur;
+        const pct = Number(sliderEl.value);
+        if (seekBar && sliderEl !== seekBar) seekBar.value = String(pct);
+        const target = (pct / 100) * dur;
         sendRoomCommand('seek', { currentTime: target, durationSec: dur });
       });
-      seekBar.addEventListener('input', () => {
+      sliderEl.addEventListener('input', () => {
         const dur = (adapter && adapter.getDuration()) || (roomState && roomState.media && roomState.media.durationSec) || 0;
-        if (dur > 0 && timeLabel) {
-          const previewSec = (Number(seekBar.value) / 100) * dur;
-          timeLabel.textContent = `${formatSec(previewSec)} / ${formatSec(dur)}`;
+        if (dur > 0) {
+          const pct = Number(sliderEl.value);
+          if (seekBar && sliderEl !== seekBar) seekBar.value = String(pct);
+          const previewSec = (pct / 100) * dur;
+          const formatted = `${formatSec(previewSec)} / ${formatSec(dur)}`;
+          if (timeLabel) timeLabel.textContent = formatted;
         }
+      });
+    }
+
+    bindSeekSlider(seekBar);
+
+    if (customMuteBtn) {
+      customMuteBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!adapter || !adapter.ready) return;
+        const currentlyMuted = typeof adapter.isMuted === 'function' ? adapter.isMuted() : savedPlayerMuted;
+        if (currentlyMuted) {
+          savedPlayerMuted = false;
+          if (typeof adapter.unmute === 'function') adapter.unmute();
+          const restoreVol = savedPlayerVolume !== null && savedPlayerVolume > 0 ? savedPlayerVolume : 100;
+          if (typeof adapter.setVolume === 'function') adapter.setVolume(restoreVol);
+        } else {
+          if (typeof adapter.getVolume === 'function') {
+            const liveVol = adapter.getVolume();
+            if (liveVol !== null && liveVol > 0) savedPlayerVolume = liveVol;
+          }
+          savedPlayerMuted = true;
+          if (typeof adapter.mute === 'function') adapter.mute();
+        }
+        syncCustomVolumeUi();
+      });
+    }
+    if (customVolumeSlider) {
+      customVolumeSlider.addEventListener('input', (e) => {
+        e.stopPropagation();
+        const val = Math.max(0, Math.min(100, Number(customVolumeSlider.value) || 0));
+        savedPlayerVolume = val;
+        savedPlayerMuted = val === 0;
+        if (adapter && adapter.ready) {
+          if (val === 0) {
+            if (typeof adapter.mute === 'function') adapter.mute();
+          } else {
+            if (typeof adapter.unmute === 'function') adapter.unmute();
+            if (typeof adapter.setVolume === 'function') adapter.setVolume(val);
+          }
+        }
+        syncCustomVolumeUi();
+      });
+    }
+    if (customClickStage) {
+      const flashCenter = (icon) => {
+        if (!customCenterFeedback) return;
+        customCenterFeedback.textContent = icon;
+        customCenterFeedback.classList.remove('pulse');
+        void customCenterFeedback.offsetWidth;
+        customCenterFeedback.classList.add('pulse');
+        if (customFeedbackTimer) clearTimeout(customFeedbackTimer);
+        customFeedbackTimer = setTimeout(() => customCenterFeedback.classList.remove('pulse'), 420);
+      };
+      customClickStage.addEventListener('click', (e) => {
+        if (isFullscreenActive() && e.pointerType === 'touch') {
+          if (playerShell && playerShell.classList.contains('wt-fs-hud-hidden')) {
+            showFsHud();
+          } else if (playerShell) {
+            playerShell.classList.add('wt-fs-hud-hidden');
+          }
+          return;
+        }
+        showFsHud();
+        if (customClickTimer) {
+          clearTimeout(customClickTimer);
+          customClickTimer = null;
+          return;
+        }
+        customClickTimer = setTimeout(() => {
+          customClickTimer = null;
+          const willPlay = !(roomState && roomState.playback && roomState.playback.status === 'playing');
+          flashCenter(willPlay ? '▶' : '⏸');
+          togglePlayPause();
+        }, 220);
+      });
+      customClickStage.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        if (customClickTimer) {
+          clearTimeout(customClickTimer);
+          customClickTimer = null;
+        }
+        toggleFullscreen();
+      });
+    }
+    if (customPlayerToggle) {
+      customPlayerToggle.addEventListener('change', async () => {
+        classicPlayerMode = Boolean(customPlayerToggle.checked);
+        customPlayerToggle.setAttribute('aria-checked', String(classicPlayerMode));
+        try {
+          localStorage.setItem(WT_CLASSIC_PLAYER_KEY, classicPlayerMode ? '1' : '0');
+        } catch (_) {}
+        updateCustomPlayerUiState(roomState);
+        if (roomState && !roomState.closed && roomState.media && roomState.media.provider === 'youtube') {
+          if (adapter && adapter.ready) {
+            if (typeof adapter.getVolume === 'function') {
+              const v = adapter.getVolume();
+              if (v !== null) savedPlayerVolume = v;
+            }
+            if (typeof adapter.isMuted === 'function') {
+              savedPlayerMuted = Boolean(adapter.isMuted());
+            }
+          }
+          destroyAdapter();
+          await applyAuthoritativeRoomState(roomState, { forceApply: true });
+          showOperationalToast(
+            classicPlayerMode
+              ? 'Player clássico do YouTube ativado'
+              : 'Player Cine Pompeia ativado'
+          );
+        }
+        updateDebugSnapshot();
       });
     }
 
@@ -3549,8 +4254,69 @@
       });
     }
 
+    const closeMoreMenu = () => {
+      if (moreMenuPopover) moreMenuPopover.classList.add('hidden');
+      if (moreMenuBtn) moreMenuBtn.setAttribute('aria-expanded', 'false');
+      if (closeRoomConfirmRow) closeRoomConfirmRow.classList.add('hidden');
+      scheduleFsHudAutoHide();
+    };
+
+    if (moreMenuBtn && moreMenuPopover) {
+      moreMenuBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const willOpen = moreMenuPopover.classList.contains('hidden');
+        moreMenuPopover.classList.toggle('hidden', !willOpen);
+        moreMenuBtn.setAttribute('aria-expanded', String(willOpen));
+        if (closeRoomConfirmRow) closeRoomConfirmRow.classList.add('hidden');
+        showFsHud();
+      });
+      document.addEventListener('click', (e) => {
+        if (moreMenuWrap && !moreMenuWrap.contains(e.target)) {
+          closeMoreMenu();
+        }
+      });
+    }
+
+    if (playerShell) {
+      playerShell.addEventListener('pointermove', (e) => {
+        if (isFullscreenActive() && e.pointerType !== 'touch') showFsHud();
+      });
+      document.addEventListener('keydown', () => {
+        if (isFullscreenActive()) showFsHud();
+      });
+      document.addEventListener('fullscreenchange', () => showFsHud());
+      document.addEventListener('webkitfullscreenchange', () => showFsHud());
+    }
+
+    for (const hoverEl of [controlsDock, fsExitBtn]) {
+      if (!hoverEl) continue;
+      hoverEl.addEventListener('pointerenter', () => {
+        isPointerOverFsControls = true;
+        showFsHud();
+      });
+      hoverEl.addEventListener('pointerleave', () => {
+        isPointerOverFsControls = false;
+        scheduleFsHudAutoHide();
+      });
+    }
+
+    if (customVolumeSlider) {
+      customVolumeSlider.addEventListener('pointerdown', () => {
+        isVolumeDragging = true;
+        showFsHud();
+      });
+      const endVolDrag = () => {
+        if (!isVolumeDragging) return;
+        isVolumeDragging = false;
+        scheduleFsHudAutoHide();
+      };
+      customVolumeSlider.addEventListener('pointerup', endVolDrag);
+      customVolumeSlider.addEventListener('change', endVolDrag);
+    }
+
     if (changeVideoToggleBtn && changeVideoBar) {
       changeVideoToggleBtn.addEventListener('click', () => {
+        closeMoreMenu();
         changeVideoBar.classList.toggle('hidden');
         if (changeVideoError) changeVideoError.classList.add('hidden');
         if (!changeVideoBar.classList.contains('hidden') && changeVideoInput) {
@@ -3649,27 +4415,52 @@
       });
     }
 
-    if (closeRoomBtn) {
-      closeRoomBtn.addEventListener('click', async () => {
-        if (!iAmHost() || !activeRoomId || roomClosedPermanently) return;
-        const prevText = closeRoomBtn.textContent;
-        closeRoomBtn.disabled = true;
-        closeRoomBtn.textContent = 'Encerrando...';
-        try {
-          const res = await sendRoomCommand('close_room', {});
-          if (res && (res.ok || res.closed)) {
-            finalizeClosedRoomUi();
-          } else {
-            setSyncBadge('error', (res && res.error) || 'Erro ao encerrar sala');
-            showPlayerError(
-              'Não foi possível encerrar a sala no servidor',
-              (res && res.error) || 'Verifique sua conexão e tente novamente.'
-            );
-          }
-        } finally {
-          closeRoomBtn.disabled = false;
-          closeRoomBtn.textContent = prevText;
+    const executeCloseRoom = async () => {
+      if (!iAmHost() || !activeRoomId || roomClosedPermanently) return;
+      closeMoreMenu();
+      const prevText = closeRoomBtn ? closeRoomBtn.textContent : '';
+      if (closeRoomBtn) closeRoomBtn.disabled = true;
+      try {
+        const res = await sendRoomCommand('close_room', {});
+        if (res && (res.ok || res.closed)) {
+          finalizeClosedRoomUi();
+        } else {
+          setSyncBadge('error', (res && res.error) || 'Erro ao encerrar sala');
+          showPlayerError(
+            'Não foi possível encerrar a sala no servidor',
+            (res && res.error) || 'Verifique sua conexão e tente novamente.'
+          );
         }
+      } finally {
+        if (closeRoomBtn) {
+          closeRoomBtn.disabled = false;
+          if (prevText) closeRoomBtn.textContent = prevText;
+        }
+      }
+    };
+
+    if (closeRoomBtn) {
+      closeRoomBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!iAmHost() || !activeRoomId || roomClosedPermanently) return;
+        if (closeRoomConfirmRow) {
+          closeRoomConfirmRow.classList.remove('hidden');
+          showFsHud();
+        } else {
+          executeCloseRoom();
+        }
+      });
+    }
+    if (closeRoomConfirmBtn) {
+      closeRoomConfirmBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        executeCloseRoom();
+      });
+    }
+    if (closeRoomCancelBtn) {
+      closeRoomCancelBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (closeRoomConfirmRow) closeRoomConfirmRow.classList.add('hidden');
       });
     }
 

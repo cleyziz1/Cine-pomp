@@ -19,9 +19,9 @@
   <link rel="preconnect" href="https://i.ytimg.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800&family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/design-tokens.css?v=9.1.0" />
-  <link rel="stylesheet" href="/style.css?v=9.1.0" />
+  <link rel="stylesheet" href="/style.css?v=9.2.0" />
   <link rel="stylesheet" href="/theme-redesign.css?v=9.2.1" />
-  <link rel="stylesheet" href="/watch-together.css?v=9.1.0" />
+  <link rel="stylesheet" href="/watch-together.css?v=9.4.0" />
   <link rel="stylesheet" href="/portal.css?v=9.1.0" />
   <script src="/env-config.js?v=6.1.0"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
@@ -1088,7 +1088,7 @@
           <button id="resyncMeBtn" type="button" class="btn-secondary btn-xs">
             🔄 Sincronizar com o Anfitrião
           </button>
-          <span id="syncDelaySecondsBadge" class="sync-delay-seconds-badge" title="Diferença estimada em relação ao Anfitrião">0,0 s</span>
+          <span id="syncDelaySecondsBadge" class="sync-delay-seconds-badge" title="Diferença medida em relação ao Anfitrião">—</span>
         </div>
 
         <div class="reaction-bar">
@@ -1267,6 +1267,11 @@
           </div>
 
           <div class="wt-topbar-actions">
+            <label id="wtCustomPlayerSwitchWrap" class="wt-player-switch" title="Ativar o player clássico do YouTube (desligado = Player Cine Pompeia)">
+              <input type="checkbox" id="wtCustomPlayerToggle" role="switch" aria-label="Player clássico" />
+              <span class="wt-player-switch-track" aria-hidden="true"><span class="wt-player-switch-thumb"></span></span>
+              <span class="wt-player-switch-label">Player clássico</span>
+            </label>
             <span id="wtSyncStatusPill" class="wt-sync-pill" role="status" aria-live="polite">
               <span class="wt-sync-dot"></span>
               <span id="wtSyncStatusText">Sincronizado</span>
@@ -1284,10 +1289,20 @@
           <div id="wtAmbientBackdrop" class="wt-ambient-backdrop" aria-hidden="true"></div>
           <div class="wt-player-aspect">
             <div id="wtPlayerMount" class="wt-player-mount"></div>
+            <div id="wtCustomClickStage" class="wt-custom-click-stage hidden" title="Clique para reproduzir/pausar • Duplo clique para tela cheia">
+              <div id="wtCustomCenterFeedback" class="wt-custom-center-feedback" aria-hidden="true">▶</div>
+            </div>
 
-            <button type="button" id="wtFsExitBtn" class="wt-ctrl-btn wt-fs-exit-btn" title="Sair da tela cheia (Esc)">
-              🗗 Sair da tela cheia
+            <button type="button" id="wtFsExitBtn" class="wt-fs-exit-btn" title="Sair da tela cheia (Esc)" aria-label="Sair da tela cheia">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
+              </svg>
             </button>
+
+            <div id="wtFsMiniProgress" class="wt-fs-mini-progress" aria-hidden="true">
+              <div id="wtFsMiniProgressFill" class="wt-fs-mini-progress-fill"></div>
+            </div>
 
             <div id="wtEventToasts" class="wt-event-toasts" role="status" aria-live="polite" aria-atomic="false"></div>
 
@@ -1312,11 +1327,8 @@
               </button>
             </div>
           </div>
-        </div>
 
-        <div id="wtLimitationBanner" class="wt-entry-error hidden" style="background:rgba(245,158,11,0.12);border-color:rgba(245,158,11,0.38);color:#fde68a;" role="status"></div>
-
-        <div class="wt-controls-dock">
+        <div id="wtControlsDock" class="wt-controls-dock">
           <div class="wt-timeline-row">
             <input
               type="range"
@@ -1332,37 +1344,58 @@
           </div>
 
           <div class="wt-actions-row">
-            <div class="wt-btn-group">
-              <button type="button" id="wtPlaylistPrevBtn" class="wt-ctrl-btn hidden" title="Vídeo anterior da playlist">
-                ⏮ Anterior
+            <div class="wt-btn-group wt-group-left">
+              <div id="wtPlayerVolume" class="wt-player-volume hidden">
+                <button type="button" id="wtCustomMuteBtn" class="wt-ctrl-btn wt-icon-btn" title="Silenciar / Ativar som" aria-label="Silenciar">🔊</button>
+                <input type="range" id="wtCustomVolumeSlider" min="0" max="100" value="100" title="Volume" aria-label="Volume do player" />
+              </div>
+            </div>
+
+            <div class="wt-btn-group wt-group-center wt-transport-group">
+              <button type="button" id="wtPlaylistPrevBtn" class="wt-ctrl-btn wt-nav-btn" title="Vídeo anterior (ou reiniciar após 5s)" aria-label="Anterior" disabled>
+                <span class="wt-btn-ico" aria-hidden="true">⏮</span><span class="wt-btn-label"> Anterior</span>
               </button>
-              <button type="button" id="wtPlayPauseBtn" class="wt-ctrl-btn primary">▶ Reproduzir</button>
-              <button type="button" id="wtPlaylistNextBtn" class="wt-ctrl-btn hidden" title="Próximo vídeo da playlist">
-                ⏭ Próximo
-              </button>
-              <button type="button" id="wtRewindBtn" class="wt-ctrl-btn" title="Voltar 10 segundos">-10s</button>
-              <button type="button" id="wtForwardBtn" class="wt-ctrl-btn" title="Avançar 10 segundos">+10s</button>
-              <button type="button" id="wtResyncBtn" class="wt-ctrl-btn" title="Ressincronizar com o tempo atual da sala">
-                🔄 Ressincronizar
-              </button>
-              <button type="button" id="wtFullscreenBtn" class="wt-ctrl-btn" title="Alternar tela cheia">
-                ⛶ Tela cheia
+              <button type="button" id="wtRewindBtn" class="wt-ctrl-btn wt-seek-step-btn" title="Voltar 10 segundos" aria-label="Voltar 10 segundos">-10s</button>
+              <button type="button" id="wtPlayPauseBtn" class="wt-ctrl-btn primary wt-play-main-btn" title="Reproduzir / Pausar" aria-label="Reproduzir">▶ Reproduzir</button>
+              <button type="button" id="wtForwardBtn" class="wt-ctrl-btn wt-seek-step-btn" title="Avançar 10 segundos" aria-label="Avançar 10 segundos">+10s</button>
+              <button type="button" id="wtPlaylistNextBtn" class="wt-ctrl-btn wt-nav-btn" title="Próximo vídeo da fila" aria-label="Próximo" disabled>
+                <span class="wt-btn-ico" aria-hidden="true">⏭</span><span class="wt-btn-label"> Próximo</span>
               </button>
             </div>
 
-            <div class="wt-btn-group">
-              <button type="button" id="wtControlModeBtn" class="wt-ctrl-btn hidden" title="Alternar quem pode controlar a sala">
-                👑 Só anfitrião
+            <div class="wt-btn-group wt-group-right wt-room-actions-group">
+              <button type="button" id="wtResyncBtn" class="wt-ctrl-btn wt-util-btn" title="Ressincronizar com o tempo atual da sala" aria-label="Ressincronizar">
+                <span class="wt-btn-ico" aria-hidden="true">🔄</span><span class="wt-btn-label"> Ressincronizar</span>
               </button>
-              <button type="button" id="wtChangeVideoToggleBtn" class="wt-ctrl-btn">
-                ➕ Adicionar / Trocar
+              <button type="button" id="wtControlModeBtn" class="wt-ctrl-btn wt-util-btn hidden" title="Alternar quem pode controlar a sala" aria-label="Modo de controle">
+                <span class="wt-btn-ico" aria-hidden="true">👑</span><span class="wt-btn-label"> Só anfitrião</span>
               </button>
-              <button type="button" id="wtLeaveRoomBtn" class="wt-ctrl-btn">
-                Sair
+              <button type="button" id="wtFullscreenBtn" class="wt-ctrl-btn wt-util-btn" title="Alternar tela cheia" aria-label="Tela cheia">
+                <span class="wt-btn-ico" aria-hidden="true">⛶</span><span class="wt-btn-label"> Tela cheia</span>
               </button>
-              <button type="button" id="wtCloseRoomBtn" class="wt-ctrl-btn danger hidden">
-                Encerrar sala
-              </button>
+              <div id="wtMoreMenuWrap" class="wt-more-menu-wrap">
+                <button type="button" id="wtMoreMenuBtn" class="wt-ctrl-btn wt-icon-btn" title="Mais opções da sala" aria-label="Mais opções" aria-haspopup="true" aria-expanded="false" aria-controls="wtMoreMenuPopover">
+                  ⋯
+                </button>
+                <div id="wtMoreMenuPopover" class="wt-more-menu-popover hidden" role="menu">
+                  <button type="button" id="wtChangeVideoToggleBtn" class="wt-menu-item" role="menuitem" title="Adicionar vídeo à fila ou trocar agora">
+                    <span>➕</span><span>Adicionar / Trocar</span>
+                  </button>
+                  <button type="button" id="wtLeaveRoomBtn" class="wt-menu-item" role="menuitem" title="Sair desta sala">
+                    <span>🚪</span><span>Sair da sala</span>
+                  </button>
+                  <button type="button" id="wtCloseRoomBtn" class="wt-menu-item danger hidden" role="menuitem" title="Encerrar a sala para todos">
+                    <span>⛔</span><span>Encerrar sala</span>
+                  </button>
+                  <div id="wtCloseRoomConfirmRow" class="wt-menu-confirm hidden">
+                    <span class="wt-menu-confirm-text">Encerrar sala para todos?</span>
+                    <div class="wt-menu-confirm-actions">
+                      <button type="button" id="wtCloseRoomConfirmBtn" class="wt-ctrl-btn danger">Confirmar</button>
+                      <button type="button" id="wtCloseRoomCancelBtn" class="wt-ctrl-btn">Cancelar</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -1380,6 +1413,10 @@
           <div id="wtQueueImportStatus" class="wt-queue-import-status hidden" role="status" aria-live="polite"></div>
           <div id="wtChangeVideoError" class="wt-change-video-error hidden" role="alert"></div>
         </div>
+
+        </div>
+
+        <div id="wtLimitationBanner" class="wt-entry-error hidden" style="background:rgba(245,158,11,0.12);border-color:rgba(245,158,11,0.38);color:#fde68a;" role="status"></div>
 
         <!-- PAINEL DE PLAYLIST LEGADO (MANTIDO PARA COMPATIBILIDADE DE METADADOS) -->
         <section id="wtPlaylistPanel" class="wt-playlist-panel hidden" aria-label="Sequência da Playlist">
@@ -1503,7 +1540,7 @@
 
   <script defer src="/poster-renderer.js?v=9.1.0"></script>
   <script type="module" src="/ui/trailer-preview.js?v=9.1.0"></script>
-  <script defer src="/watch-together.js?v=9.1.0"></script>
-  <script defer src="/app.js?v=9.2.1"></script>
+  <script defer src="/watch-together.js?v=9.4.0"></script>
+  <script defer src="/app.js?v=9.3.1"></script>
 </body>
 </html>

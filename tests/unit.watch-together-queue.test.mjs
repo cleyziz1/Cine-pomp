@@ -119,3 +119,42 @@ test('Durable Object restores playlist and deduplication before processing concu
   assert.equal((await snapshot.json()).state.queue.length, 1);
   assert.equal((await retry.json()).duplicate, true);
 });
+
+test('host navigation uses the server clock and a unique identity for each visit', async () => {
+  const { a, b, command, manager } = fixture();
+  const item = state => ({ currentQueueItemId: state.currentQueueItemId });
+  let state = (await command(a, 'queue_add', { url: urls[3] })).state;
+  assert.deepEqual([state.currentIndex, state.total, state.hasPrev, state.hasNext], [0, 2, false, true]);
+  assert.equal((await command(a, 'prev', item(state))).unchanged, true);
+  assert.equal((await command(b, 'next', item(state))).status, 403);
+  assert.equal((await command(b, 'prev', item(state))).status, 403);
+  assert.equal((await command(b, 'playback_prev', item(state))).status, 403);
+  const origin = item(state);
+  state = (await command(a, 'next', origin)).state;
+  assert.equal(state.playback.basePositionSec, 0);
+  assert.equal((await command(a, 'next', origin)).staleIgnored, true);
+  assert.equal((await command(a, 'ended', origin)).staleIgnored, true);
+  assert.equal((await command(a, 'next', item(state))).unchanged, true);
+  const second = item(state);
+  await command(a, 'pause', { ...second, currentTime: 5.01 });
+  state = (await command(a, 'playback_prev', second)).state;
+  assert.equal((await command(a, 'prev', second)).staleIgnored, true);
+  assert.equal(state.currentIndex, 1);
+  assert.equal(state.playback.basePositionSec, 0);
+  assert.equal((await command(a, 'ended', second)).staleIgnored, true);
+  await command(a, 'pause', { ...item(state), currentTime: 5 });
+  state = (await command(a, 'prev', item(state))).state;
+  assert.deepEqual([state.currentIndex, state.total, state.hasPrev, state.hasNext], [0, 2, false, true]);
+  assert.equal((await command(a, 'next', origin)).staleIgnored, true);
+  state = (await command(a, 'ended', item(state))).state;
+  assert.deepEqual([state.currentIndex, state.total, state.hasPrev, state.hasNext], [1, 2, true, false]);
+  const restored = new WatchTogetherManager();
+  restored.importRoomRecord(structuredClone(manager.exportRoomRecord(a.roomId)));
+  const late = restored.joinRoom(a.roomId, { name: 'C' }).state;
+  assert.equal(late.currentQueueItemId, state.currentQueueItemId);
+  assert.equal(late.playback.serverTimestampMs, state.playback.serverTimestampMs);
+  assert.equal(late.participantCount, 3);
+  const back = restored.applyCommand(a.roomId, { participantId: a.participantId,
+    participantToken: a.participantToken, action: 'prev', ...item(late) });
+  assert.equal(back.state.media.videoId, a.state.media.videoId);
+});
