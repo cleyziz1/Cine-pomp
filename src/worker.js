@@ -67,9 +67,27 @@ import {
   resolveTmdbAuth,
   diagnoseTmdbConnection,
   isFallbackOrMissingPoster,
-  hasIncompleteMetadata
+  hasIncompleteMetadata,
+  needsLockedTextFill,
+  fillLockedMovieTextFromTmdb
 } from './shared/tmdb-catalog-engine.mjs';
 
+
+// Capas travadas com tmdbId: completa sinopse/gêneros/data pelo TMDB sem tocar na capa (até 6 por rodada).
+async function fillLockedMoviesText(env, baseUrl, tmdbKey, limit = 6) {
+  const cat = await getCatalog(env, baseUrl).catch(() => null);
+  if (!cat || !Array.isArray(cat.movies)) return 0;
+  const updated = new Map();
+  for (const movie of cat.movies.filter(needsLockedTextFill).slice(0, limit)) {
+    const next = await fillLockedMovieTextFromTmdb(movie, tmdbKey, { maxRetries: 1 }).catch(() => null);
+    if (next && next !== movie) updated.set(movie.id, next);
+  }
+  if (!updated.size) return 0;
+  cat.movies = cat.movies.map(m => updated.get(m.id) || m);
+  cat.lastMetadataSyncAt = new Date().toISOString();
+  await persistCatalogToDO(env, cat);
+  return updated.size;
+}
 
 const driveClients = new WeakMap();
 // Refresh token salvo pelo botão "Conectar Google Drive" do painel (armazenamento privado do DO).
@@ -711,7 +729,24 @@ async function fetchMetadataByTitleWorker(title, year, driveFileId, env, fileNam
   return null;
 }
 
+// Link público falhou (404/403/401/HTML)? Com a conta Google do painel conectada, perguntamos pela API autenticada.
+// Arquivos enviados pelo painel ficam privados na conta do dono: o link público devolve 404 para eles.
 async function getDriveFileMetadata(fileId, env, options = {}) {
+  const meta = await getDriveFileMetadataPublic(fileId, env, options);
+  if (!meta.errorStatus || meta.trashed || ![401, 403, 404].includes(meta.errorStatus)) return meta;
+  const oauthClient = adminDriveClient(env);
+  if (!oauthClient || oauthClient.mode === 'none' || typeof oauthClient.mediaInfo !== 'function') return meta;
+  const info = await oauthClient.mediaInfo(fileId).catch(() => null);
+  if (!info) return meta;
+  if (info.trashed) return { errorStatus: 404, trashed: true, error: 'Arquivo está na lixeira do Google Drive.' };
+  if (!(Number(info.size) > 0)) return meta;
+  const viaOAuth = { id: info.id, name: info.name || `${fileId}.mp4`, mimeType: inferMimeType(info.name, info.mimeType),
+    size: Number(info.size), trashed: false, canDownload: info.capabilities?.canDownload !== false, source: 'drive_oauth' };
+  metaCache.set(fileId, { meta: viaOAuth, cachedAt: Date.now() });
+  return viaOAuth;
+}
+
+async function getDriveFileMetadataPublic(fileId, env, options = {}) {
   const { bypassCache = false, requestUrl = null } = options;
   if (!bypassCache) {
     const cached = metaCache.get(fileId);
@@ -945,14 +980,22 @@ async function probeMediaCodecsWorker(fileId, env, requestUrl) {
     const downloadUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(
       fileId
     )}&export=download&confirm=t`;
-    const r = await fetch(downloadUrl, {
+    const probeRange = 'bytes=0-262143';
+    const oauthClient = adminDriveClient(env);
+    const canUseOAuth = oauthClient && oauthClient.mode !== 'none' && typeof oauthClient.fetchMedia === 'function';
+    let r = meta.source === 'drive_oauth' && canUseOAuth ? null : await fetch(downloadUrl, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-        Range: 'bytes=0-262143'
+        Range: probeRange
       },
       redirect: 'follow'
     });
-    if (r.ok || r.status === 206) {
+    const publicOk = r && (r.ok || r.status === 206) && !(r.headers.get('content-type') || '').includes('text/html');
+    if (!publicOk && canUseOAuth) {
+      await r?.body?.cancel().catch(() => {});
+      r = await oauthClient.fetchMedia(fileId, probeRange).catch(() => null);
+    }
+    if (r && (r.ok || r.status === 206)) {
       const bytes = new Uint8Array(await r.arrayBuffer());
       const chunk = [];
       for (let i = 0; i < bytes.length; i += 8192) {
@@ -1044,19 +1087,10 @@ async function handleStream(request, env, fileId) {
     return env.ASSETS.fetch(new Request(compatAssetUrl.toString(), { headers: request.headers }));
   }
 
-  let meta = await getDriveFileMetadata(fileId, env, { requestUrl: request.url });
-  // O link público do Drive às vezes devolve uma página HTML (bloqueio/cota) para alguns IPs.
-  // Com a conta Google do painel conectada, usamos a API autenticada como plano B.
+  // getDriveFileMetadata já recorre à conta Google do painel quando o link público falha.
+  const meta = await getDriveFileMetadata(fileId, env, { requestUrl: request.url });
   const oauthClient = adminDriveClient(env);
-  const canUseOAuth = oauthClient && oauthClient.mode !== 'none' && typeof oauthClient.mediaInfo === 'function';
-  if (meta.errorStatus === 403 && canUseOAuth) {
-    const info = await oauthClient.mediaInfo(fileId).catch(() => null);
-    if (info && !info.trashed && Number(info.size) > 0) {
-      meta = { id: info.id, name: info.name, mimeType: inferMimeType(info.name, info.mimeType), size: Number(info.size),
-        trashed: false, canDownload: info.capabilities?.canDownload !== false, source: 'drive_oauth' };
-      metaCache.set(fileId, { meta, cachedAt: Date.now() });
-    }
-  }
+  const canUseOAuth = oauthClient && oauthClient.mode !== 'none' && typeof oauthClient.fetchMedia === 'function';
   if (meta.errorStatus) {
     return jsonResponse({ error: meta.error }, meta.errorStatus);
   }
@@ -1148,7 +1182,9 @@ async function handleStream(request, env, fileId) {
   // Retry controlado (máx. 2 tentativas) apenas para falhas transitórias do Google Drive (5xx / 429 / rede)
   let upstream = null;
   let lastFetchErr = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  // Arquivo privado (só a API autenticada o encontrou): nem tenta o link público.
+  const oauthOnly = meta.source === 'drive_oauth' && canUseOAuth && !googleOAuthToken;
+  for (let attempt = 0; attempt < 2 && !oauthOnly; attempt++) {
     try {
       const res = await fetch(upstreamUrl, {
         headers: upstreamHeaders,
@@ -2013,6 +2049,7 @@ export default {
             { tmdbKey, reason: `cron:${cronExpr}`, concurrency: 2 }
           ).catch(() => {});
         }
+        await fillLockedMoviesText(env, baseUrl, tmdbKey).catch(() => {});
       }
 
       if (!persisted && env.YOUTUBE_API_KEY) {

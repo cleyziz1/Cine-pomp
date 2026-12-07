@@ -1086,3 +1086,43 @@ export async function diagnoseTmdbConnection(tmdbInput, options = {}) {
     return report;
   }
 }
+
+// Filmes com capa travada (enviada à mão) não passam pela identificação automática, mas quando já
+// têm tmdbId podemos completar só o texto (sinopse, gêneros, data, duração, nota) sem mexer na capa
+// nem no título escolhidos pelo dono.
+export function needsLockedTextFill(movie) {
+  return Boolean(movie && (movie.manualOverride || movie.posterLocked) && Number(movie.tmdbId) > 0 &&
+    (movie.mediaType || 'movie') === 'movie' && hasIncompleteMetadata(movie) &&
+    !(Date.parse(movie.lockedTextFillAt || '') > Date.now() - 24 * 3600_000));
+}
+
+export async function fillLockedMovieTextFromTmdb(movie, tmdbKey, options = {}) {
+  const details = await tmdbFetchJson(`/movie/${Number(movie.tmdbId)}`, { language: 'pt-BR' }, tmdbKey, options);
+  if (!details || !details.id) return movie;
+  const next = { ...movie };
+  const placeholderOverview = !next.overview || /^(Filme disponível no catálogo|Arquivo sincronizado)/.test(String(next.overview));
+  let overview = String(details.overview || '').trim();
+  if (placeholderOverview && !overview) {
+    const en = await tmdbFetchJson(`/movie/${Number(movie.tmdbId)}`, { language: 'en-US' }, tmdbKey, options).catch(() => null);
+    overview = String(en?.overview || '').trim();
+  }
+  if (placeholderOverview && overview) next.overview = overview;
+  if (!next.releaseDate && details.release_date) next.releaseDate = details.release_date;
+  if (!next.year && details.release_date) next.year = String(details.release_date).slice(0, 4);
+  if (!next.runtimeMinutes && Number(details.runtime) > 0) next.runtimeMinutes = Number(details.runtime);
+  if (!next.originalTitle && details.original_title) next.originalTitle = details.original_title;
+  if (!next.originalLanguage && details.original_language) next.originalLanguage = details.original_language;
+  if (!movie.genresLocked && (!Array.isArray(next.genres) || next.genres.length === 0) && Array.isArray(details.genres) && details.genres.length) {
+    Object.assign(next, genreFields({ genres: details.genres.map(g => g.name).filter(Boolean), genresSource: 'tmdb' }));
+  }
+  if (next.rating == null) {
+    next.rating = tmdbVote(details);
+    next.tmdbRatingCheckedAt = new Date().toISOString();
+  }
+  if (String(next.backdrop || '').includes('poster_fallback') && details.backdrop_path) {
+    next.backdrop = TMDB_IMAGE_BASE_ORIGINAL + details.backdrop_path;
+  }
+  next.lastMetadataUpdatedAt = new Date().toISOString();
+  next.lockedTextFillAt = next.lastMetadataUpdatedAt;
+  return next;
+}
