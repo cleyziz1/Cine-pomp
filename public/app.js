@@ -8888,6 +8888,13 @@
     audioTracksListContainer.querySelectorAll('button').forEach((btn) => {
       btn.addEventListener('click', () => {
         const idx = Number(btn.dataset.trackIdx) || 0;
+        if (isPortugueseTrackAwaitingConversion(diag, idx)) {
+          // Escolher PT antes da conversão não muda nada no navegador; explica em vez de ficar calado.
+          showAudioDiagBanner(PREPARING_PORTUGUESE_HTML, false);
+          if (fileId && preparedAudioWatchFileId !== fileId) startPreparedAudioWatch(fileId, null);
+          if (nativeSourcesDrawer) nativeSourcesDrawer.classList.add('hidden');
+          return;
+        }
         activeAudioTrackIndex = idx;
         const selectedTrackObj = tracks[idx] ? tracks[idx].rawTrack : null;
         saveAudioTrackForMovie(fileId, idx, selectedTrackObj);
@@ -8909,8 +8916,74 @@
     });
   }
 
+  // Enquanto o robô converte o português (AC-3/E-AC-3), o player confere a cada minuto e troca sozinho.
+  let preparedAudioWatchTimer = null;
+  let preparedAudioWatchFileId = null;
+
+  function stopPreparedAudioWatch() {
+    if (preparedAudioWatchTimer) clearTimeout(preparedAudioWatchTimer);
+    preparedAudioWatchTimer = null;
+    preparedAudioWatchFileId = null;
+  }
+
+  function startPreparedAudioWatch(fileId, abortSignal) {
+    stopPreparedAudioWatch();
+    if (!fileId) return;
+    preparedAudioWatchFileId = fileId;
+    const startedAt = Date.now();
+    const stillWatching = () =>
+      preparedAudioWatchFileId === fileId && !(abortSignal && abortSignal.aborted) && Date.now() - startedAt < 4 * 60 * 60 * 1000;
+    const tick = async () => {
+      preparedAudioWatchTimer = null;
+      if (!stillWatching()) return;
+      try {
+        const res = await fetch(`/api/videos/${encodeURIComponent(fileId)}/diagnostics?t=${Date.now()}`, { cache: 'no-store' });
+        const diag = res.ok ? await res.json() : null;
+        if (!stillWatching()) return;
+        if (diag && diag.portugueseStatus === 'prepared' && diag.requiresSidecarAudio) {
+          stopPreparedAudioWatch();
+          clientDiagnosticsCache.set(fileId, diag);
+          currentDiagnostics = diag;
+          const savedPref = getSavedAudioTrackForMovie(fileId);
+          activeAudioTrackIndex = selectPreferredAudioTrackIndex(diag, {
+            savedTrackIndex: savedPref ? savedPref.trackIndex : null,
+            savedLanguage: savedPref ? savedPref.language : null,
+            preferredLang: getPreferredAudioLang(),
+            defaultAudioTrack: null
+          });
+          renderAudioTrackOptions(diag, fileId);
+          hideAudioDiagBanner();
+          if (diag.browserVideoSupported !== false && attachCompatSidecarAudio(fileId, activeAudioTrackIndex, diag)) {
+            showAudioDiagBanner('✅ <strong>O áudio em português ficou pronto</strong> e o player já trocou para ele.', false);
+            setTimeout(() => {
+              if (nativeAudioDiagDesc && /ficou pronto/.test(nativeAudioDiagDesc.textContent || '')) hideAudioDiagBanner();
+            }, 8000);
+          }
+          return;
+        }
+      } catch (_) {}
+      if (stillWatching()) preparedAudioWatchTimer = setTimeout(tick, 60000);
+    };
+    preparedAudioWatchTimer = setTimeout(tick, 60000);
+  }
+
+  function isPortugueseTrackAwaitingConversion(diag, idx) {
+    if (!diag || diag.portugueseStatus !== 'needs_conversion' || !Array.isArray(diag.audioTracks)) return false;
+    const track = diag.audioTracks.find((t, i) => (Number.isInteger(t.trackIndex) ? t.trackIndex : i) === idx) || diag.audioTracks[idx];
+    return Boolean(
+      track &&
+        /^(pt|por)/i.test(String(track.language || '')) &&
+        track.delivery &&
+        track.delivery.mode === 'unavailable'
+    );
+  }
+
+  const PREPARING_PORTUGUESE_HTML =
+    '🔄 <strong>O áudio em português deste filme está sendo convertido.</strong> Leva uns 15 a 30 minutos depois do envio. Enquanto isso toca a faixa compatível, e o player troca para português sozinho quando ficar pronto, sem precisar recarregar.';
+
   async function probeAndApplyAudioDiagnostics(fileId, initialPlayback, abortSignal) {
     hideAudioDiagBanner();
+    stopPreparedAudioWatch();
     activeAudioTrackIndex = 0;
     if (!fileId) return;
 
@@ -8922,7 +8995,8 @@
         });
         if (!res.ok) return;
         diag = await res.json();
-        clientDiagnosticsCache.set(fileId, diag);
+        // Português ainda em conversão: não guardar, para a próxima abertura já pegar o áudio pronto.
+        if (diag && diag.portugueseStatus !== 'needs_conversion') clientDiagnosticsCache.set(fileId, diag);
       }
       if (abortSignal && abortSignal.aborted) return;
       currentDiagnostics = diag;
@@ -8956,10 +9030,8 @@
       );
       if (diag.portugueseStatus === 'needs_conversion' && !diag.requiresSidecarAudio) {
         // Português em AC-3/E-AC-3 ainda não convertido pelo robô de áudio: avisa em vez de fingir que é PT.
-        showAudioDiagBanner(
-          '🔄 <strong>O áudio em português deste filme ainda está sendo preparado.</strong> Enquanto isso, toca a faixa compatível. Volte em alguns minutos.',
-          false
-        );
+        showAudioDiagBanner(PREPARING_PORTUGUESE_HTML, false);
+        startPreparedAudioWatch(fileId, abortSignal);
       }
       if (allTracksUnsupported && !hasAnyCompatFallback) {
         showAudioDiagBanner(

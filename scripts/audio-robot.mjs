@@ -146,7 +146,7 @@ export function shouldSkipByState(entry, movie, now = Date.now()) {
   if (!entry) return false;
   if (movie.size && entry.size && Number(movie.size) !== Number(entry.size)) return false;
   if (entry.decision === 'not_needed') return true;
-  if (entry.decision === 'probe_failed') return now - Number(entry.at || 0) < 6 * 60 * 60 * 1000;
+  if (entry.decision === 'probe_failed') return now - Number(entry.at || 0) < 30 * 60 * 1000;
   return false;
 }
 

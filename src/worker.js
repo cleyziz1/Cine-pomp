@@ -33,6 +33,7 @@ import { createDriveClient, driveFolders, DriveWriteError } from './shared/drive
 import { driveCatalogOperations } from './shared/drive-catalog-ops.mjs';
 import { parseMkvTracks, planMkvAudio } from './shared/mkv-tracks.mjs';
 import { applyPreparedAudioToDiagnostics, findPreparedAudio, handleAudioRobotUploadSession, handlePreparedAudioStream } from './shared/prepared-audio.mjs';
+import { audioRobotToken, requestAudioRobotRun } from './shared/audio-robot-dispatch.mjs';
 import { readUploadRequest, uploadFolder, uploadMovieBody, replaceMovieFile, addUploadedFileFields } from './shared/drive-upload.mjs';
 import { DriveOAuthError, driveOAuthAvailable, driveEnv, allowedReturnOrigin, signOAuthState, verifyOAuthState,
   consentUrl, exchangeOAuthCode } from './shared/drive-oauth.mjs';
@@ -2332,7 +2333,16 @@ export default {
       if (diag.errorStatus) return jsonResponse({ error: diag.error }, diag.errorStatus);
       // Áudio em português convertido pelo robô (.m4a privado no Drive), quando existir.
       const prepared = await findPreparedAudio(diagMatch[1], adminDriveClient(env));
-      return jsonResponse(prepared ? applyPreparedAudioToDiagnostics(diag, prepared) : diag);
+      if (prepared) return jsonResponse(applyPreparedAudioToDiagnostics(diag, prepared));
+      if (diag.portugueseStatus === 'needs_conversion') {
+        // Alguém abriu um filme com português ainda não convertido: chama o robô agora em vez de esperar o cron.
+        const autoTrigger = Boolean(audioRobotToken(env));
+        if (autoTrigger && ctx && typeof ctx.waitUntil === 'function') {
+          ctx.waitUntil(requestAudioRobotRun(env, { fileId: diagMatch[1], reason: 'diagnostics' }).catch(() => {}));
+        }
+        return jsonResponse({ ...diag, audioRobot: { autoTrigger } });
+      }
+      return jsonResponse(diag);
     }
 
     // 2b-1. Áudio em português preparado pelo robô (/api/videos/:id/audio-pt.m4a)
@@ -2821,12 +2831,15 @@ export default {
           metaCache.delete(replaced.oldFileId);
           if (env?.MEDIA) await env.MEDIA.delete('prepared/' + replaced.oldFileId + '.mp4').catch(() => {});
         }
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(requestAudioRobotRun(env, { fileId: file.id, reason: 'admin_replace' }).catch(() => {}));
         return jsonResponse({ success: true, movie: publicCatalogMovie(replaced.movie), oldFile });
       }
       const created = await createWorkerDriveMovie(env, request.url, ctx, uploadMovieBody(upload, file));
       if (created.ok) {
         const withFile = addUploadedFileFields(await getCatalog(env, request.url), file, folder);
         if (withFile) await persistCatalogToDO(env, withFile).catch(() => {});
+        // Filme novo: o robô confere logo se o português precisa de conversão.
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(requestAudioRobotRun(env, { fileId: file.id, reason: 'admin_upload' }).catch(() => {}));
       }
       return created;
     }
