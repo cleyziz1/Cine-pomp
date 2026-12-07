@@ -30,3 +30,16 @@ site acabava tocando o inglês. Arquivos com PT em AAC na segunda posição tamb
 - Rodar manualmente: Actions → "Robô de áudio em português" → Run workflow (opcional: ID do arquivo).
 - Reverter um filme: apagar o `.m4a` dele na pasta `_Áudio Cine Pompeia` (o site volta ao áudio original
   em até 10 min).
+
+## Disparo imediato (sem esperar o agendamento)
+
+O agendamento do GitHub (`schedule`) atrasa ou pula execuções: em 2026-12-06/07 ele rodou só 2 vezes em 20 horas, e um filme enviado pelo admin ficou em inglês. Por isso o Worker também chama o robô na hora:
+
+- logo depois de um envio ou troca de arquivo pelo admin (`/api/admin/drive/uploads/complete`);
+- quando alguém abre um filme com `portugueseStatus: needs_conversion` (`/api/videos/:id/diagnostics`).
+
+Os disparos são limitados (o mesmo filme no máximo a cada 20 min, qualquer disparo a cada 2 min) e não passam `file_id`, porque o workflow só guarda uma execução pendente.
+
+Requer o segredo **`GITHUB_ROBOT_TOKEN`** nas variáveis de runtime do Worker (Cloudflare → Workers → cine-pomp → Settings → Variables and Secrets): token *fine-grained* do GitHub com acesso só a este repositório e permissão **Actions: Read and write**. Sem ele, o robô continua só no agendamento. O diagnóstico informa `audioRobot.autoTrigger`.
+
+No player, enquanto o português está em conversão, a página confere a cada minuto e troca para o áudio em português sozinha quando ele fica pronto. Escolher a faixa em português antes disso mostra o aviso em vez de não fazer nada.
