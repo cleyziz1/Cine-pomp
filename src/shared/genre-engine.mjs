@@ -70,16 +70,43 @@ export function catalogAddedAt(movie) {
   return typeof value === 'number' && Number.isFinite(value) ? value : Date.parse(value) || 0;
 }
 
+// "Novidades" = filmes que entraram no catálogo nos últimos dias, não o catálogo inteiro.
+export const NEW_RELEASE_DAYS = 7;
+
+export function isNewRelease(movie, now = Date.now()) {
+  const addedAt = catalogAddedAt(movie);
+  return addedAt >= now - NEW_RELEASE_DAYS * 86400_000 && addedAt <= now;
+}
+
+// Prateleiras do catálogo. O TMDB dá até 6 gêneros por filme (Hércules: Animação, Família, Fantasia,
+// Aventura, Comédia, Romance), o que repetia os mesmos desenhos em Aventura, Família, Comédia etc.
+// Aqui cada filme entra em poucas prateleiras: animação fica só em Animação e os demais ficam nos
+// dois gêneros principais (o TMDB lista o mais relevante primeiro). Gêneros que o admin travou à mão
+// são respeitados como estão.
+export const SHELF_MAX_GENRES = 2;
+
+export function shelfGenres(movie) {
+  const { genres, genresLocked } = genreFields(movie);
+  if (genresLocked) return genres;
+  if (genres.includes('Animação')) return ['Animação'];
+  return genres.slice(0, SHELF_MAX_GENRES);
+}
+
+export function shelfGenreCounts(movies) {
+  return GENRES.map(name=>({name,count:movies.filter(movie=>shelfGenres(movie).includes(name)).length}))
+    .filter(row=>row.count).sort((a,b)=>b.count-a.count || a.name.localeCompare(b.name,'pt-BR'));
+}
+
 export function buildHomeRows(movies, now = Date.now()) {
   const ordered = [...movies].sort((a, b) => catalogAddedAt(b) - catalogAddedAt(a) || String(a.id).localeCompare(String(b.id)));
-  const latest = ordered.filter(movie => catalogAddedAt(movie) >= now - 30 * 86400_000 && catalogAddedAt(movie) <= now);
+  const latest = ordered.filter(movie => isNewRelease(movie, now));
   const others = ordered.filter(movie => !genreFields(movie).genres.length);
   const row=(id,title,kind,items)=>({id,title,kind,movieIds:items.map(movie=>movie.id)});
   return [
     row('new','Novidades','new',latest),
     row('recent','Adicionados recentemente','recent',ordered.filter(movie => catalogAddedAt(movie) > 0).slice(0,20)),
-    ...genreCounts(movies).map(({name})=>row('genre-'+normalize(name).replaceAll(' ','-'),name,'genre',
-      ordered.filter(movie=>genreFields(movie).genres.includes(name)))),
+    ...shelfGenreCounts(movies).map(({name})=>row('genre-'+normalize(name).replaceAll(' ','-'),name,'genre',
+      ordered.filter(movie=>shelfGenres(movie).includes(name)))),
     row('others','Outros','other',others),
     row('all','Todos os filmes','all',ordered)
   ].filter(item=>item.movieIds.length);
