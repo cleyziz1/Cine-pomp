@@ -2867,7 +2867,9 @@ html[data-intro="active"] .catalog-row:first-child.row-revealed .stream-card:nth
 }
 
 @media (min-width: 1680px) {
-  .streaming-rows-container, .platform-hub-bar { max-width: 1800px; margin-inline: auto; }
+  /* width: 100% evita que margin-inline:auto encolha o bloco dentro do flex em coluna
+     (a grade de categoria virava 2 colunas estreitas no meio da tela). */
+  .streaming-rows-container, .platform-hub-bar { width: 100%; max-width: 1800px; margin-inline: auto; box-sizing: border-box; }
 }
 
 /* --- 10. Accessibility: Reduced Motion & Reduced Transparency ------------- */

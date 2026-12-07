@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeGenres,genreView,buildHomeRows,classifyGenres} from '../src/shared/genre-engine.mjs';
+import {normalizeGenres,genreView,buildHomeRows,classifyGenres,shelfGenres,isNewRelease} from '../src/shared/genre-engine.mjs';
 
 test('canonical aliases and placeholders',()=>{
   assert.deepEqual(normalizeGenres(['Thriller','filme de comédia romântica','Ação']),['Suspense','Comédia','Romance','Ação']);
@@ -21,6 +21,24 @@ test('home rows use addition dates, include all genres and group unknown films',
     ['Novidades',['c','a']],['Adicionados recentemente',['c','a','b']],['Romance',['a','b']],
     ['Comédia',['a']],['Outros',['c']],['Todos os filmes',['c','a','b']]
   ]);
+});
+
+test('shelves keep each film in its main categories only',()=>{
+  assert.deepEqual(shelfGenres({genres:['Animação','Família','Fantasia','Aventura','Comédia','Romance']}),['Animação']);
+  assert.deepEqual(shelfGenres({genres:['Família','Comédia','Aventura','Fantasia','Animação']}),['Animação']);
+  assert.deepEqual(shelfGenres({genres:['Ação','Aventura','Ficção científica']}),['Ação','Aventura']);
+  assert.deepEqual(shelfGenres({genres:['Animação','Família','Aventura'],genresLocked:true}),['Animação','Família','Aventura']);
+  const now=Date.parse('2026-12-07T13:00Z');
+  const movies=[{id:'hercules',addedAt:now-3600e3,genres:['Animação','Família','Aventura','Comédia']},
+    {id:'odisseia',addedAt:now-12*86400e3,genres:['Aventura','Ação','Fantasia']},
+    {id:'aranha',addedAt:now-20*86400e3,genres:['Ação','Aventura','Ficção científica']}];
+  const rows=Object.fromEntries(buildHomeRows(movies,now).map(row=>[row.title,row.movieIds]));
+  assert.deepEqual(rows['Novidades'],['hercules']);
+  assert.deepEqual(rows['Aventura'],['odisseia','aranha']);
+  assert.deepEqual(rows['Animação'],['hercules']);
+  assert.equal(rows['Família'],undefined);
+  assert.equal(rows['Ficção científica'],undefined);
+  assert.equal(isNewRelease({addedAt:now-8*86400e3},now),false);
 });
 
 test('recognized genres and manual locks avoid lookup',async()=>{

@@ -3221,6 +3221,20 @@
     return out;
   }
 
+  // Prateleiras do catálogo (espelha shelfGenres em src/shared/genre-engine.mjs): o TMDB dá vários
+  // gêneros por filme, então cada filme entra só nas prateleiras principais. Animação fica só em
+  // Animação; os outros ficam nos dois primeiros gêneros. Gêneros travados no admin valem como estão.
+  const CATALOG_SHELF_MAX_GENRES = 2;
+  const NEW_RELEASE_DAYS = 7;
+
+  function getMovieShelfGenres(movie) {
+    const genres = getMovieGenresList(movie);
+    if (!movie || movie.genresLocked) return genres;
+    const animation = genres.find((g) => g.toLowerCase() === 'animação');
+    if (animation) return [animation];
+    return genres.slice(0, CATALOG_SHELF_MAX_GENRES);
+  }
+
   function catalogAddedAt(movie) {
     const value = movie?.addedAt;
     return typeof value === 'number' && Number.isFinite(value) ? value : Date.parse(value) || 0;
@@ -3229,7 +3243,7 @@
   function isNewReleaseMovie(movie) {
     const now = Date.now();
     const addedAt = catalogAddedAt(movie);
-    return addedAt >= now - 30 * 86400_000 && addedAt <= now;
+    return addedAt >= now - NEW_RELEASE_DAYS * 86400_000 && addedAt <= now;
   }
 
   function matchesCatalogCategory(movie, category) {
@@ -3238,7 +3252,7 @@
       return isNewReleaseMovie(movie);
     }
     const target = String(category).trim().toLowerCase();
-    return getMovieGenresList(movie).some((g) => g.toLowerCase() === target);
+    return getMovieShelfGenres(movie).some((g) => g.toLowerCase() === target);
   }
 
   function buildLocalCatalogRows(moviesList) {
@@ -3266,7 +3280,7 @@
 
     const genreMap = new Map();
     for (const m of sorted) {
-      const genres = getMovieGenresList(m);
+      const genres = getMovieShelfGenres(m);
       for (const g of genres) {
         if (!genreMap.has(g)) genreMap.set(g, []);
         const list = genreMap.get(g);
@@ -3790,7 +3804,7 @@
     const novidadesCount = list.filter((m) => isNewReleaseMovie(m)).length;
     const genreCounts = new Map();
     for (const m of list) {
-      for (const g of getMovieGenresList(m)) {
+      for (const g of getMovieShelfGenres(m)) {
         genreCounts.set(g, (genreCounts.get(g) || 0) + 1);
       }
     }

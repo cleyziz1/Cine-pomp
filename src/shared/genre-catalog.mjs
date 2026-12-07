@@ -1,4 +1,4 @@
-import { GENRES, buildHomeRows, classifyGenres, genreCounts, genreFields, normalizeGenres } from './genre-engine.mjs';
+import { GENRES, buildHomeRows, classifyGenres, genreFields, normalizeGenres, shelfGenreCounts } from './genre-engine.mjs';
 
 const retries = [60_000, 300_000, 1_800_000, 21_600_000, 86_400_000];
 
@@ -6,7 +6,7 @@ export const publicMovies = movies => movies.filter(movie => !movie.unavailable 
 
 export function catalogGenrePayload(path, movies) {
   const visible = publicMovies(movies);
-  return path === '/api/catalog/home' ? { rows: buildHomeRows(visible) } : { genres: genreCounts(visible) };
+  return path === '/api/catalog/home' ? { rows: buildHomeRows(visible) } : { genres: shelfGenreCounts(visible) };
 }
 
 export function catalogRows(movies) {
