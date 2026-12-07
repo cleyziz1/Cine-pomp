@@ -20,7 +20,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800&family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/design-tokens.css?v=9.1.0" />
   <link rel="stylesheet" href="/style.css?v=9.2.0" />
-  <link rel="stylesheet" href="/theme-redesign.css?v=9.2.2" />
+  <link rel="stylesheet" href="/theme-redesign.css?v=9.2.3" />
   <link rel="stylesheet" href="/watch-together.css?v=9.4.0" />
   <link rel="stylesheet" href="/portal.css?v=9.1.0" />
   <script src="/env-config.js?v=6.1.0"></script>
@@ -138,7 +138,7 @@
         <div>
           <h2 class="admin-modal-title">☁️ Central do Seu Google Drive (5TB) — Modo Administrador</h2>
           <p class="admin-modal-subtitle">
-            Sincronize uma pasta inteira do Google Drive, adicione/edite filmes ou reconcilie arquivos excluídos no Drive
+            Escolha uma seção abaixo. Envios de filme continuam rodando mesmo com este painel fechado.
           </p>
         </div>
         <button id="closeDriveManagerBtn" class="btn-icon" title="Fechar" aria-label="Fechar painel administrativo">✕</button>
@@ -157,9 +157,21 @@
           </div>
         </div>
 
-        <div class="detail-actions-grid">
+
+        <nav id="adminSectionNav" class="admin-section-nav" role="tablist" aria-label="Seções do painel administrativo">
+          <button type="button" class="admin-section-btn" data-admin-section="upload" role="tab" aria-selected="false">
+            📤 Enviar filme <span id="adminNavUploadBadge" class="admin-nav-badge hidden"></span>
+          </button>
+          <button type="button" class="admin-section-btn active" data-admin-section="movies" role="tab" aria-selected="true">🎞️ Meus filmes</button>
+          <button type="button" class="admin-section-btn" data-admin-section="edit" role="tab" aria-selected="false">✏️ Editar / Adicionar</button>
+          <button type="button" class="admin-section-btn" data-admin-section="covers" role="tab" aria-selected="false">🖼️ Capas</button>
+          <button type="button" class="admin-section-btn" data-admin-section="health" role="tab" aria-selected="false">🔊 Áudio e vídeo</button>
+          <button type="button" class="admin-section-btn" data-admin-section="drive" role="tab" aria-selected="false">📂 Pasta do Drive</button>
+        </nav>
+
+        <div class="admin-section-stack">
           
-          <div class="action-option-card admin-card-accent">
+          <div class="action-option-card admin-card-accent hidden" data-admin-section-panel="drive">
             <div class="option-header">
               <span class="option-icon">📂</span>
               <div>
@@ -207,7 +219,7 @@
           </div>
 
           
-          <div class="action-option-card admin-card-accent">
+          <div class="action-option-card admin-card-accent hidden" data-admin-section-panel="edit">
             <div class="option-header">
               <span class="option-icon">🎬</span>
               <div>
@@ -343,16 +355,13 @@
           </div>
         </div>
 
-        <div class="admin-catalog-tabs-wrap">
+        <div class="admin-catalog-tabs-wrap" data-admin-section-panel="movies">
           <div class="admin-catalog-tabs" role="tablist" aria-label="Abas do gerenciador">
             <button type="button" id="adminTabActiveBtn" class="admin-tab-btn active" role="tab" aria-selected="true">
               🎞️ Filmes no Catálogo (<span id="managerMoviesCount">0</span>)
             </button>
             <button type="button" id="adminTabRemovedBtn" class="admin-tab-btn" role="tab" aria-selected="false">
               🗑️ Removidos (<span id="removedMoviesCount">0</span>)
-            </button>
-            <button type="button" id="adminTabUploadBtn" class="admin-tab-btn" role="tab" aria-selected="false">
-              ☁️ Enviar / Substituir Arquivo
             </button>
           </div>
 
@@ -404,7 +413,20 @@
             <div id="removedMoviesList" class="stremio-addons-list admin-list-sm"></div>
           </div>
 
-          <div id="adminUploadPanel" class="hidden" role="tabpanel">
+        </div>
+
+
+        <div id="adminUploadSection" class="admin-section-block hidden" data-admin-section-panel="upload">
+          <div class="admin-section-head">
+            <div>
+              <h4 class="admin-section-title">📤 Enviar filme para o Google Drive</h4>
+              <div class="admin-section-sub">
+                Escolha o arquivo e clique em Enviar. Pode fechar este painel e mexer em outras coisas (capas, idiomas, outros filmes):
+                o envio continua e o site avisa quando o filme estiver pronto. Só não feche nem recarregue a aba do navegador.
+              </div>
+            </div>
+          </div>
+          <div id="adminUploadPanel" role="tabpanel">
             <div id="uploadReplaceContextBanner" class="admin-replace-banner hidden">
               <span id="uploadReplaceContextText">Substituindo arquivo</span>
               <button type="button" id="cancelReplaceModeBtn" class="btn-secondary btn-xs">Cancelar substituição</button>
@@ -438,6 +460,7 @@
                 <button type="button" id="resumeUploadBtn" class="btn-blue-pill btn-sm hidden">▶ Retomar</button>
                 <button type="button" id="retryUploadBtn" class="btn-secondary btn-sm hidden">↻ Tentar de novo</button>
                 <button type="button" id="cancelResumableUploadBtn" class="btn-secondary btn-sm hidden">Cancelar envio</button>
+                <button type="button" id="uploadPlayNowBtn" class="btn-gold btn-sm hidden">▶ Testar o filme agora</button>
               </div>
               <div id="uploadProgressBox" class="admin-upload-progress hidden">
                 <div class="admin-upload-bar-track">
@@ -451,7 +474,7 @@
         </div>
 
         
-        <div id="movieIdentificationSection" class="admin-section-block">
+        <div id="movieIdentificationSection" class="admin-section-block hidden" data-admin-section-panel="covers">
           <div class="admin-section-head">
             <div>
               <h4 class="admin-section-title">Capas e identificação (<span id="movieIdentSummaryBadge">carregando...</span>)</h4>
@@ -481,7 +504,7 @@
         </div>
 
         
-        <div class="admin-section-block">
+        <div class="admin-section-block hidden" data-admin-section-panel="health">
           <div class="admin-section-head">
             <h4 class="admin-section-title">Integridade Audiovisual (<span id="healthSummaryBadge">carregando...</span>)</h4>
             <div class="admin-filter-pills">
@@ -543,6 +566,21 @@
           <button type="button" id="confirmDeleteModalBtn" class="btn-gold btn-sm">🗑️ Mover para a lixeira</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <div id="adminUploadDock" class="admin-upload-dock hidden" role="status" aria-live="polite">
+    <div class="admin-upload-dock-head">
+      <span id="adminUploadDockTitle" class="admin-upload-dock-title">Enviando filme…</span>
+      <button type="button" id="adminUploadDockCloseBtn" class="btn-icon admin-upload-dock-close hidden" title="Fechar aviso" aria-label="Fechar aviso">✕</button>
+    </div>
+    <div id="adminUploadDockTrack" class="admin-upload-bar-track">
+      <div id="adminUploadDockBar" class="admin-upload-bar-fill"></div>
+    </div>
+    <div id="adminUploadDockText" class="admin-upload-dock-text"></div>
+    <div class="admin-upload-dock-actions">
+      <button type="button" id="adminUploadDockPlayBtn" class="btn-gold btn-xs hidden">▶ Testar agora</button>
+      <button type="button" id="adminUploadDockOpenBtn" class="btn-secondary btn-xs">Ver envio</button>
     </div>
   </div>
 
@@ -1546,6 +1584,6 @@
   <script defer src="/poster-renderer.js?v=9.1.0"></script>
   <script type="module" src="/ui/trailer-preview.js?v=9.1.0"></script>
   <script defer src="/watch-together.js?v=9.4.0"></script>
-  <script defer src="/app.js?v=9.3.2"></script>
+  <script defer src="/app.js?v=9.3.3"></script>
 </body>
 </html>

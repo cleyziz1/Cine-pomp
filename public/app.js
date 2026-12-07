@@ -4080,6 +4080,7 @@
     if (renameDriveFileCheckbox) renameDriveFileCheckbox.checked = false;
     if (editSaveStatusRow) editSaveStatusRow.classList.add('hidden');
     setCoverPreviewState(movie.poster || '/assets/poster-placeholder.svg', 'Capa atual carregada para pré-visualização.');
+    switchAdminSection('edit');
     driveManagerModal.classList.remove('hidden');
     singleMovieTitle.focus();
   }
@@ -5100,10 +5101,8 @@
   const refreshDriveStatusBtn = document.getElementById('refreshDriveStatusBtn');
   const adminTabActiveBtn = document.getElementById('adminTabActiveBtn');
   const adminTabRemovedBtn = document.getElementById('adminTabRemovedBtn');
-  const adminTabUploadBtn = document.getElementById('adminTabUploadBtn');
   const adminActiveMoviesPanel = document.getElementById('adminActiveMoviesPanel');
   const adminRemovedMoviesPanel = document.getElementById('adminRemovedMoviesPanel');
-  const adminUploadPanel = document.getElementById('adminUploadPanel');
   const removedMoviesCountEl = document.getElementById('removedMoviesCount');
   const removedMoviesListEl = document.getElementById('removedMoviesList');
   const mgrSelectAllVisibleCheckbox = document.getElementById('mgrSelectAllVisibleCheckbox');
@@ -5168,6 +5167,175 @@
   const bulkResultsRecords = new Map();
   let activeUploadSession = null;
   let uploadRequestInFlight = false;
+  const uploadPlayNowBtn = document.getElementById('uploadPlayNowBtn');
+  const adminUploadDock = document.getElementById('adminUploadDock');
+  const adminUploadDockTitle = document.getElementById('adminUploadDockTitle');
+  const adminUploadDockTrack = document.getElementById('adminUploadDockTrack');
+  const adminUploadDockBar = document.getElementById('adminUploadDockBar');
+  const adminUploadDockText = document.getElementById('adminUploadDockText');
+  const adminUploadDockPlayBtn = document.getElementById('adminUploadDockPlayBtn');
+  const adminUploadDockOpenBtn = document.getElementById('adminUploadDockOpenBtn');
+  const adminUploadDockCloseBtn = document.getElementById('adminUploadDockCloseBtn');
+  const adminNavUploadBadge = document.getElementById('adminNavUploadBadge');
+  const adminSectionButtons = Array.from(document.querySelectorAll('[data-admin-section]'));
+  const adminSectionPanels = Array.from(document.querySelectorAll('[data-admin-section-panel]'));
+  let currentAdminSection = 'movies';
+  // Estado do envio exibido fora do painel (aviso flutuante + selo na aba "Enviar filme").
+  // phase: idle | uploading | paused | finalizing | error | done
+  let uploadDockState = { phase: 'idle', title: '', pct: 0, text: '', movieId: '', dismissed: false };
+  const UPLOAD_TITLE_PREFIX_RE = /^(?:⬆ \d+% · |✔ Enviado · )/;
+
+  function switchAdminSection(name) {
+    if (!adminSectionPanels.some((panel) => panel.dataset.adminSectionPanel === name)) name = 'movies';
+    currentAdminSection = name;
+    adminSectionButtons.forEach((btn) => {
+      const isActive = btn.dataset.adminSection === name;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+    });
+    adminSectionPanels.forEach((panel) => {
+      panel.classList.toggle('hidden', panel.dataset.adminSectionPanel !== name);
+    });
+    if (name === 'upload' && (uploadDockState.phase === 'done' || uploadDockState.phase === 'error')) {
+      uploadDockState.dismissed = true;
+    }
+    renderUploadDock();
+  }
+
+  adminSectionButtons.forEach((btn) => {
+    btn.addEventListener('click', () => switchAdminSection(btn.dataset.adminSection));
+  });
+
+  function isUploadSectionOnScreen() {
+    return Boolean(driveManagerModal && !driveManagerModal.classList.contains('hidden') && currentAdminSection === 'upload');
+  }
+
+  function setDocumentTitleUploadPrefix(prefix) {
+    const base = String(document.title || '').replace(UPLOAD_TITLE_PREFIX_RE, '');
+    document.title = prefix ? `${prefix}${base}` : base;
+  }
+
+  function renderUploadDock() {
+    const st = uploadDockState;
+    const busy = st.phase === 'uploading' || st.phase === 'paused' || st.phase === 'finalizing';
+    if (adminNavUploadBadge) {
+      let badge = '';
+      if (st.phase === 'uploading' || st.phase === 'finalizing') badge = `${st.pct}%`;
+      else if (st.phase === 'paused') badge = '⏸';
+      else if (st.phase === 'error') badge = '⚠';
+      else if (st.phase === 'done' && !st.dismissed) badge = '✔';
+      adminNavUploadBadge.textContent = badge;
+      adminNavUploadBadge.classList.toggle('hidden', !badge);
+      adminNavUploadBadge.dataset.phase = st.phase;
+    }
+    if (!adminUploadDock) return;
+    const visible = st.phase !== 'idle' && !st.dismissed && isAdminUser() && !isUploadSectionOnScreen();
+    adminUploadDock.classList.toggle('hidden', !visible);
+    adminUploadDock.dataset.phase = st.phase;
+    if (!visible) return;
+    const safeTitle = st.title || 'filme';
+    if (adminUploadDockTitle) {
+      adminUploadDockTitle.textContent =
+        st.phase === 'done' ? `✔ "${safeTitle}" está pronto!`
+          : st.phase === 'error' ? `⚠ Envio de "${safeTitle}" parou`
+            : st.phase === 'paused' ? `⏸ "${safeTitle}" pausado`
+              : st.phase === 'finalizing' ? `⏳ Finalizando "${safeTitle}"…`
+                : `⬆ Enviando "${safeTitle}"`;
+    }
+    if (adminUploadDockTrack) adminUploadDockTrack.classList.toggle('hidden', st.phase === 'done');
+    if (adminUploadDockBar) adminUploadDockBar.style.width = `${st.pct}%`;
+    if (adminUploadDockText) adminUploadDockText.textContent = st.text || '';
+    const movie = st.movieId ? allDriveMovies.find((m) => m.id === st.movieId) : null;
+    if (adminUploadDockPlayBtn) adminUploadDockPlayBtn.classList.toggle('hidden', !(st.phase === 'done' && movie));
+    if (adminUploadDockOpenBtn) {
+      adminUploadDockOpenBtn.textContent = st.phase === 'done' ? 'Ver no painel' : st.phase === 'error' ? 'Resolver' : 'Ver envio';
+    }
+    if (adminUploadDockCloseBtn) adminUploadDockCloseBtn.classList.toggle('hidden', busy);
+  }
+
+  function setUploadDockState(patch) {
+    uploadDockState = { ...uploadDockState, ...patch };
+    const st = uploadDockState;
+    if (st.phase === 'uploading' || st.phase === 'finalizing') setDocumentTitleUploadPrefix(`⬆ ${st.pct}% · `);
+    else if (st.phase === 'done' && document.hidden) setDocumentTitleUploadPrefix('✔ Enviado · ');
+    else setDocumentTitleUploadPrefix('');
+    if (uploadPlayNowBtn) {
+      const movie = st.movieId ? allDriveMovies.find((m) => m.id === st.movieId) : null;
+      uploadPlayNowBtn.classList.toggle('hidden', !(st.phase === 'done' && movie));
+    }
+    renderUploadDock();
+  }
+
+  function notifyUploadFinished(title, replaced) {
+    try {
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.hidden) {
+        const n = new Notification('Cine Pompeia — envio concluído', {
+          body: replaced ? `O arquivo de "${title}" foi substituído.` : `"${title}" foi enviado e já está no catálogo.`,
+          icon: '/favicon.svg',
+          tag: 'cine-pomp-upload'
+        });
+        n.onclick = () => { try { window.focus(); n.close(); } catch (_) {} };
+      }
+    } catch (_) {}
+  }
+
+  function requestUploadNotificationPermission() {
+    try {
+      if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+        Notification.requestPermission().catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  function playUploadedMovieNow() {
+    const movie = uploadDockState.movieId ? allDriveMovies.find((m) => m.id === uploadDockState.movieId) : null;
+    if (!movie) return;
+    uploadDockState.dismissed = true;
+    if (driveManagerModal) driveManagerModal.classList.add('hidden');
+    renderUploadDock();
+    projectDriveMovieToRoom(movie);
+  }
+
+  if (uploadPlayNowBtn) uploadPlayNowBtn.addEventListener('click', playUploadedMovieNow);
+  if (adminUploadDockPlayBtn) adminUploadDockPlayBtn.addEventListener('click', playUploadedMovieNow);
+  if (adminUploadDockCloseBtn) {
+    adminUploadDockCloseBtn.addEventListener('click', () => {
+      uploadDockState.dismissed = true;
+      setDocumentTitleUploadPrefix('');
+      renderUploadDock();
+    });
+  }
+  if (adminUploadDockOpenBtn) {
+    adminUploadDockOpenBtn.addEventListener('click', () => {
+      if (uploadDockState.phase === 'done' && uploadDockState.movieId) {
+        openDriveManager({ section: 'movies' });
+        const movie = allDriveMovies.find((m) => m.id === uploadDockState.movieId);
+        if (movie && mgrSearchFilterInput) {
+          mgrSearchFilterInput.value = movie.title || '';
+          mgrSearchFilterInput.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        uploadDockState.dismissed = true;
+        renderUploadDock();
+        return;
+      }
+      openDriveManager({ section: 'upload' });
+    });
+  }
+  if (driveManagerModal && typeof MutationObserver !== 'undefined') {
+    new MutationObserver(() => renderUploadDock()).observe(driveManagerModal, { attributes: true, attributeFilter: ['class'] });
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && uploadDockState.phase === 'done') setDocumentTitleUploadPrefix('');
+  });
+  // Fechar ou recarregar a aba do navegador interrompe o envio: pede confirmação nesse caso.
+  window.addEventListener('beforeunload', (event) => {
+    const session = activeUploadSession;
+    if (!session || !isAdminUser()) return;
+    if (session.offset >= session.file.size && !uploadRequestInFlight && uploadDockState.phase !== 'finalizing') return;
+    event.preventDefault();
+    event.returnValue = 'Um filme ainda está sendo enviado. Se sair agora, o envio será interrompido.';
+    return event.returnValue;
+  });
 
   function sanitizeClientErrorText(raw) {
     return String(raw || '')
@@ -5345,9 +5513,12 @@
   }
 
   function switchAdminCatalogTab(tabName) {
+    if (tabName === 'upload') {
+      switchAdminSection('upload');
+      return;
+    }
     const isAct = tabName === 'active';
     const isRem = tabName === 'removed';
-    const isUpl = tabName === 'upload';
     if (adminTabActiveBtn) {
       adminTabActiveBtn.classList.toggle('active', isAct);
       adminTabActiveBtn.setAttribute('aria-selected', isAct ? 'true' : 'false');
@@ -5356,19 +5527,13 @@
       adminTabRemovedBtn.classList.toggle('active', isRem);
       adminTabRemovedBtn.setAttribute('aria-selected', isRem ? 'true' : 'false');
     }
-    if (adminTabUploadBtn) {
-      adminTabUploadBtn.classList.toggle('active', isUpl);
-      adminTabUploadBtn.setAttribute('aria-selected', isUpl ? 'true' : 'false');
-    }
     if (adminActiveMoviesPanel) adminActiveMoviesPanel.classList.toggle('hidden', !isAct);
     if (adminRemovedMoviesPanel) adminRemovedMoviesPanel.classList.toggle('hidden', !isRem);
-    if (adminUploadPanel) adminUploadPanel.classList.toggle('hidden', !isUpl);
     if (isRem) renderRemovedMoviesTab();
   }
 
   if (adminTabActiveBtn) adminTabActiveBtn.addEventListener('click', () => switchAdminCatalogTab('active'));
   if (adminTabRemovedBtn) adminTabRemovedBtn.addEventListener('click', () => switchAdminCatalogTab('removed'));
-  if (adminTabUploadBtn) adminTabUploadBtn.addEventListener('click', () => switchAdminCatalogTab('upload'));
 
   document.querySelectorAll('.admin-cover-tab').forEach((tabBtn) => {
     tabBtn.addEventListener('click', () => {
@@ -6283,9 +6448,9 @@
           if (session.offset <= previousOffset) throw new Error('O Drive não confirmou o bloco enviado.');
           const pct = Math.min(100, Math.round((session.offset / total) * 100));
           if (uploadProgressBarFill) uploadProgressBarFill.style.width = `${pct}%`;
-          if (uploadProgressLabel) {
-            uploadProgressLabel.textContent = `${pct}% (${(session.offset / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB)`;
-          }
+          const progressText = `${pct}% (${(session.offset / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB)`;
+          if (uploadProgressLabel) uploadProgressLabel.textContent = progressText;
+          setUploadDockState({ phase: 'uploading', pct, text: progressText });
         } else {
           const errBody = await putRes.json().catch(() => ({}));
           throw new Error(translateAdminDriveError(putRes.status, errBody));
@@ -6293,6 +6458,7 @@
       } catch (err) {
         if (session.paused || (err && err.name === 'AbortError')) {
           if (uploadProgressLabel) uploadProgressLabel.textContent += ' • Pausado';
+          setUploadDockState({ phase: 'paused', text: 'Envio pausado. Abra o envio para retomar.' });
           return;
         }
         if (pauseUploadBtn) pauseUploadBtn.classList.add('hidden');
@@ -6303,12 +6469,18 @@
           uploadStatusMessage.style.color = '#fca5a5';
           uploadStatusMessage.textContent = `⚠ Falhou durante o envio: ${sanitizeClientErrorText(err && err.message) || 'Falha de rede.'}`;
         }
+        setUploadDockState({
+          phase: 'error',
+          dismissed: false,
+          text: 'A conexão caiu durante o envio. Clique em Resolver e depois em "Tentar de novo": ele continua de onde parou.'
+        });
         return;
       }
     }
 
     if (session.offset >= total) {
       if (pauseUploadBtn) pauseUploadBtn.classList.add('hidden');
+      setUploadDockState({ phase: 'finalizing', pct: 100, text: 'Arquivo enviado. Cadastrando no catálogo…' });
       try {
         const compRes = await fetch('/api/admin/drive/uploads/complete', {
           method: 'POST',
@@ -6327,8 +6499,10 @@
         if (!compRes.ok) {
           throw new Error(translateAdminDriveError(compRes.status, compData));
         }
+        let finishedMovieId = '';
         if (compData.movie) {
           const idx = allDriveMovies.findIndex((m) => m.id === (session.replaceMovieId || compData.movie.id));
+          finishedMovieId = idx >= 0 ? allDriveMovies[idx].id : compData.movie.id;
           if (idx >= 0) {
             const prevMovie = allDriveMovies[idx];
             allDriveMovies[idx] = {
@@ -6355,7 +6529,25 @@
         }
         activeUploadSession = null;
         clearReplaceMovieUploadMode();
+        if (uploadVideoFileInput) uploadVideoFileInput.value = '';
+        if (uploadVideoTitleInput) uploadVideoTitleInput.value = '';
+        if (uploadVideoYearInput) uploadVideoYearInput.value = '';
+        setUploadDockState({
+          phase: 'done',
+          pct: 100,
+          dismissed: false,
+          movieId: finishedMovieId,
+          text: session.replaceMovieId
+            ? 'Arquivo substituído com sucesso. Já pode testar.'
+            : 'Enviado com sucesso e já está no catálogo. Já pode testar.'
+        });
+        notifyUploadFinished(session.title, Boolean(session.replaceMovieId));
       } catch (err) {
+        setUploadDockState({
+          phase: 'error',
+          dismissed: false,
+          text: 'O arquivo chegou ao Drive, mas falhou ao cadastrar no catálogo. Clique em Resolver e tente de novo.'
+        });
         if (retryUploadBtn) retryUploadBtn.classList.remove('hidden');
         if (uploadStatusMessage) {
           uploadStatusMessage.classList.remove('hidden');
@@ -6400,6 +6592,10 @@
 
       uploadRequestInFlight = true;
       updateUploadControls();
+      requestUploadNotificationPermission();
+      setUploadDockState({ phase: 'uploading', title, pct: 0, movieId: '', dismissed: false, text: 'Preparando o envio no Google Drive…' });
+      if (uploadPlayNowBtn) uploadPlayNowBtn.classList.add('hidden');
+      let sessionStarted = false;
       try {
         const res = await fetch('/api/admin/drive/uploads/session', {
           method: 'POST',
@@ -6443,6 +6639,7 @@
           controller: null,
           uploadedDriveFileId: ''
         };
+        sessionStarted = true;
         await pumpResumableUploadSession(activeUploadSession);
       } catch (_) {
         uploadStatusMessage.style.background = 'rgba(239,68,68,0.18)';
@@ -6451,6 +6648,9 @@
       } finally {
         uploadRequestInFlight = false;
         updateUploadControls();
+        if (!sessionStarted && uploadDockState.phase === 'uploading') {
+          setUploadDockState({ phase: 'error', dismissed: false, text: 'Não foi possível iniciar o envio. Clique em Resolver para ver o motivo.' });
+        }
       }
     });
   }
@@ -6499,6 +6699,8 @@
       }
       if (activeUploadSession !== session) return;
       session.paused = false;
+      const pct = Math.min(100, Math.round((session.offset / session.file.size) * 100));
+      setUploadDockState({ phase: 'uploading', pct, dismissed: false, text: `Retomando do ponto em que parou (${pct}%)…` });
       await pumpResumableUploadSession(session);
     } catch (_) {
       if (activeUploadSession === session && uploadStatusMessage) {
@@ -6518,6 +6720,7 @@
       const session = activeUploadSession;
       if (!session || uploadRequestInFlight || session.resuming || session.transferring) return;
       activeUploadSession = null;
+      setUploadDockState({ phase: 'idle', pct: 0, text: '', movieId: '' });
       if (resumeUploadBtn) resumeUploadBtn.classList.add('hidden');
       if (retryUploadBtn) retryUploadBtn.classList.add('hidden');
       if (uploadProgressBox) uploadProgressBox.classList.add('hidden');
@@ -6531,14 +6734,18 @@
     });
   }
 
-  function openDriveManager() {
+  function openDriveManager(options = {}) {
     if (!isAdminUser()) {
       if (adminLoginModal) adminLoginModal.classList.remove('hidden');
       return;
     }
     if (syncFolderStatus) syncFolderStatus.classList.add('hidden');
-    resetSingleMovieForm();
+    // Não limpa o formulário de edição se o admin só fechou o painel no meio de uma edição.
+    if (!singleMovieIdInput || !singleMovieIdInput.value) resetSingleMovieForm();
     switchAdminCatalogTab('active');
+    const uploadBusy = Boolean(activeUploadSession || uploadRequestInFlight);
+    const requested = typeof options.section === 'string' ? options.section : '';
+    switchAdminSection(requested || (uploadBusy ? 'upload' : currentAdminSection));
     renderManagerMoviesList(allDriveMovies);
     renderRemovedMoviesTab();
     driveManagerModal.classList.remove('hidden');
@@ -6548,8 +6755,8 @@
     loadAdminMoviesHealth();
   }
 
-  openDriveManagerBtn.addEventListener('click', openDriveManager);
-  openDriveFromRoomBtn.addEventListener('click', openDriveManager);
+  openDriveManagerBtn.addEventListener('click', () => openDriveManager());
+  openDriveFromRoomBtn.addEventListener('click', () => openDriveManager());
   closeDriveManagerBtn.addEventListener('click', () => driveManagerModal.classList.add('hidden'));
 
   function renderManagerMoviesList(movies) {
