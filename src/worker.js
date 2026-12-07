@@ -2,7 +2,7 @@ import { FilmRoom } from './film-room.mjs';
 import { isRetiredPwaPath, isStrictStaticPath, validDriveWebhook } from './shared/backend-security.mjs';
 import { RELEASE } from './generated/release.mjs';
 import { getTmdbAuthEnv, withTmdbEnv } from './shared/tmdb-env.mjs';
-import { applyCatalogTmdbBackfill, lookupCatalogTmdb, tmdbVote, verifyCatalogSelection } from './shared/catalog-tmdb.mjs';
+import { applyCatalogTmdbBackfill, fillLockedMovieMetadata, lookupCatalogTmdb, needsLockedMetadata, tmdbVote, verifyCatalogSelection } from './shared/catalog-tmdb.mjs';
 import { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } from './shared/catalog-artwork.mjs';
 import { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
   queueTrailer, runTrailerJobs, trailerHealth } from './shared/trailer-catalog.mjs';
@@ -1931,6 +1931,23 @@ async function executeWorkerAudiovisualAudit(env, requestUrl, reason = 'periodic
   };
 }
 
+// Completa sinopse/gêneros/nota dos filmes com capa escolhida à mão (até 10 por execução do cron).
+async function fillLockedCatalogMetadata(env, baseUrl, tmdbKey) {
+  const cat = await getCatalog(env, baseUrl, { bypassMemoryCache: true });
+  const pending = (cat?.movies || []).filter(needsLockedMetadata).slice(0, 10);
+  const updates = new Map();
+  for (const movie of pending) {
+    const next = await fillLockedMovieMetadata(movie, tmdbKey).catch(() => null);
+    if (next) updates.set(movie.id, next);
+  }
+  if (!updates.size) return 0;
+  const fresh = await getCatalog(env, baseUrl, { bypassMemoryCache: true });
+  fresh.movies = fresh.movies.map(movie => updates.has(movie.id) && needsLockedMetadata(movie)
+    ? queueTrailer({ ...movie, ...updates.get(movie.id), poster: movie.poster, title: movie.title }) : movie);
+  await persistCatalogToDO(env, fresh);
+  return updates.size;
+}
+
 async function createWorkerDriveMovie(env, requestUrl, ctx, body) {
   const genreInput = newMovieGenres(body);
   if (!genreInput) return jsonResponse({ code: 'invalid_genres' }, 400);
@@ -2031,6 +2048,7 @@ export default {
             { tmdbKey, reason: `cron:${cronExpr}`, concurrency: 2 }
           ).catch(() => {});
         }
+        await fillLockedCatalogMetadata(env, baseUrl, tmdbKey).catch(() => {});
       }
 
       if (!persisted && env.YOUTUBE_API_KEY) {
