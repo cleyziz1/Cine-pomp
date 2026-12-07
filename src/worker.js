@@ -67,27 +67,9 @@ import {
   resolveTmdbAuth,
   diagnoseTmdbConnection,
   isFallbackOrMissingPoster,
-  hasIncompleteMetadata,
-  needsLockedTextFill,
-  fillLockedMovieTextFromTmdb
+  hasIncompleteMetadata
 } from './shared/tmdb-catalog-engine.mjs';
 
-
-// Capas travadas com tmdbId: completa sinopse/gêneros/data pelo TMDB sem tocar na capa (até 6 por rodada).
-async function fillLockedMoviesText(env, baseUrl, tmdbKey, limit = 6) {
-  const cat = await getCatalog(env, baseUrl).catch(() => null);
-  if (!cat || !Array.isArray(cat.movies)) return 0;
-  const updated = new Map();
-  for (const movie of cat.movies.filter(needsLockedTextFill).slice(0, limit)) {
-    const next = await fillLockedMovieTextFromTmdb(movie, tmdbKey, { maxRetries: 1 }).catch(() => null);
-    if (next && next !== movie) updated.set(movie.id, next);
-  }
-  if (!updated.size) return 0;
-  cat.movies = cat.movies.map(m => updated.get(m.id) || m);
-  cat.lastMetadataSyncAt = new Date().toISOString();
-  await persistCatalogToDO(env, cat);
-  return updated.size;
-}
 
 const driveClients = new WeakMap();
 // Refresh token salvo pelo botão "Conectar Google Drive" do painel (armazenamento privado do DO).
@@ -2049,7 +2031,6 @@ export default {
             { tmdbKey, reason: `cron:${cronExpr}`, concurrency: 2 }
           ).catch(() => {});
         }
-        await fillLockedMoviesText(env, baseUrl, tmdbKey).catch(() => {});
       }
 
       if (!persisted && env.YOUTUBE_API_KEY) {

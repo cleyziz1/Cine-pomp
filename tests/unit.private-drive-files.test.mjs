@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { needsLockedTextFill, fillLockedMovieTextFromTmdb } from '../src/shared/tmdb-catalog-engine.mjs';
 
 // Arquivos enviados pelo painel ficam privados na conta do dono: o link público do Drive responde 404.
 function privateFileFetch(ID, body, seen) {
@@ -53,26 +52,4 @@ test('diagnostics: arquivo privado responde em vez de 404', async () => {
   } finally {
     globalThis.fetch = orig;
   }
-});
-
-test('capa travada com tmdbId: completa sinopse e gêneros sem trocar capa nem título', async () => {
-  const movie = { id: 'drive_x', title: 'Hercules', tmdbId: 11970, posterLocked: true, manualOverride: true,
-    poster: '/api/catalog/artwork/x/poster', backdrop: '/media_cache/x/poster_fallback.jpg',
-    overview: 'Filme disponível no catálogo POMPEIA (Hercules).', genres: [], releaseDate: '', rating: null };
-  assert.equal(needsLockedTextFill(movie), true);
-  const fetchImpl = async (url) => {
-    assert.match(String(url), /\/movie\/11970\?/);
-    return new Response(JSON.stringify({ id: 11970, overview: 'Hércules, filho de Zeus...', release_date: '1997-06-13', runtime: 93,
-      genres: [{ id: 16, name: 'Animação' }, { id: 10751, name: 'Família' }], vote_average: 7.5, vote_count: 100,
-      original_title: 'Hercules', backdrop_path: '/b.jpg' }), { status: 200 });
-  };
-  const next = await fillLockedMovieTextFromTmdb(movie, { TMDB_API_KEY: 'k' }, { fetchImpl, maxRetries: 0 });
-  assert.equal(next.overview, 'Hércules, filho de Zeus...');
-  assert.equal(next.releaseDate, '1997-06-13');
-  assert.ok(next.genres.length > 0);
-  assert.equal(next.poster, movie.poster);
-  assert.equal(next.title, 'Hercules');
-  assert.equal(next.posterLocked, true);
-  assert.match(next.backdrop, /b\.jpg$/);
-  assert.equal(needsLockedTextFill(next), false);
 });
