@@ -22,6 +22,11 @@ async function loginAsAdminInUi(page, password) {
   await expect(page.locator('#adminAuthBtn')).toContainText('Admin Ativo');
 }
 
+async function openAdminSection(page, name) {
+  await page.click(`#adminSectionNav [data-admin-section="${name}"]`);
+  await expect(page.locator(`[data-admin-section-panel="${name}"]`).first()).toBeVisible();
+}
+
 async function ensureDriveManagerOpen(page) {
   const modal = page.locator('#driveManagerModal');
   if (!(await modal.isVisible())) {
@@ -575,12 +580,14 @@ test.describe('Cine Pompeia — Capas, Placeholder Determinístico, Nota Honesta
     await expect(page.locator('#kpiCoversReview')).toHaveText('1');
     await expect(page.locator('#kpiCoversMissing')).toHaveText('1');
 
+    await openAdminSection(page, 'health');
     const unprobedAuditRow = page.locator('#adminMoviesHealthList [data-audit-movie-id="drive_1AdminMissing00004"]');
     await expect(unprobedAuditRow.locator('[data-stage="metadata"]')).toHaveText('Metadados: Desconhecido');
     await expect(unprobedAuditRow.locator('[data-stage="poster"]')).toHaveText('Capa: ✖ Sem capa');
     await expect(unprobedAuditRow.locator('[data-stage="audio"]')).toHaveText('Áudio: Desconhecido');
     await expect(unprobedAuditRow.locator('[data-stage="thumbnails"]')).toHaveText('Miniaturas: Desconhecido');
 
+    await openAdminSection(page, 'covers');
     await page.click('.ident-filter-btn[data-ident-filter="review"]');
     await expect(page.locator('#movieIdentList [data-ident-movie-id]')).toHaveCount(1);
     const reviewRow = page.locator('#movieIdentList [data-ident-movie-id="drive_1AdminAmbiguous002"]');

@@ -1,6 +1,11 @@
 import { test, expect } from '@playwright/test';
 import { getTargetConfig, recordMetricEntry } from './helpers/e2e-harness.mjs';
 
+async function openAdminSection(page, name) {
+  await page.click(`#adminSectionNav [data-admin-section="${name}"]`);
+  await expect(page.locator(`[data-admin-section-panel="${name}"]`).first()).toBeVisible();
+}
+
 async function loginAsAdminInUi(page, password) {
   await page.goto('/filmes', { waitUntil: 'domcontentloaded' });
   await page.locator('#streamingHomeView').waitFor({ state: 'visible', timeout: 15_000 });
@@ -316,6 +321,7 @@ test.describe('Cine Pompeia — Fileiras por Categoria/Gênero, Chips e Admin', 
 
     // Live update without reload: uncategorized count drops to 0 and card moves to Terror row!
     await expect(page.locator('#mgrUncategorizedCount')).toHaveText('0');
+    await openAdminSection(page, 'movies');
     await page.click('#mgrFilterAllBtn');
 
     // Test individual Classify and Classify All
