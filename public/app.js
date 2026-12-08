@@ -2936,13 +2936,52 @@
     if (heroOverview) heroOverview.textContent = hero.overview || '';
   }
 
-  function showHeroSlide(targetIndex, { instant = false } = {}) {
+  function getCineMotion() {
+    const motion = window.CineMotion;
+    return motion && motion.enabled ? motion : null;
+  }
+
+  function showHeroSlide(targetIndex, { instant = false, cause = 'auto' } = {}) {
     const total = heroCarouselSlides.length;
     if (!total || !heroBanner) return;
     const nextIdx = ((targetIndex % total) + total) % total;
     const hero = heroCarouselSlides[nextIdx];
+    const direction = targetIndex < heroSlideIndex ? -1 : 1;
     heroSlideIndex = nextIdx;
     currentHeroMovie = hero;
+
+    const motion = getCineMotion();
+    if (motion && heroSlideLayerA && heroSlideLayerB) {
+      const incoming = heroActiveLayer === 'A' ? heroSlideLayerB : heroSlideLayerA;
+      const outgoing = heroActiveLayer === 'A' ? heroSlideLayerA : heroSlideLayerB;
+      if (instant) {
+        applyHeroLayerMedia(outgoing, hero);
+        outgoing.classList.add('is-active');
+        incoming.classList.remove('is-active');
+      } else {
+        applyHeroLayerMedia(incoming, hero);
+        incoming.classList.add('is-active');
+        outgoing.classList.remove('is-active');
+        heroActiveLayer = heroActiveLayer === 'A' ? 'B' : 'A';
+      }
+      heroBanner.style.backgroundImage = 'none';
+      motion.heroChange({
+        incoming: instant ? outgoing : incoming,
+        outgoing: instant ? incoming : outgoing,
+        direction,
+        cause,
+        movie: hero,
+        instant,
+        applyText: () => applyHeroMovieText(hero)
+      });
+      updateHeroIndicatorsActive(nextIdx);
+      if (total > 1) {
+        preloadHeroImage(getHeroMediaCandidates(heroCarouselSlides[(nextIdx + 1) % total]).primary);
+        preloadHeroImage(getHeroMediaCandidates(heroCarouselSlides[(nextIdx - 1 + total) % total]).primary);
+      }
+      scheduleHeroAutoplay();
+      return;
+    }
 
     if (heroSlideLayerA && heroSlideLayerB) {
       const incoming = heroActiveLayer === 'A' ? heroSlideLayerB : heroSlideLayerA;
@@ -3037,13 +3076,13 @@
 
   if (heroPrevBtn) {
     heroPrevBtn.addEventListener('click', () => {
-      if (heroCarouselSlides.length > 1) showHeroSlide(heroSlideIndex - 1);
+      if (heroCarouselSlides.length > 1) showHeroSlide(heroSlideIndex - 1, { cause: 'user' });
     });
   }
 
   if (heroNextBtn) {
     heroNextBtn.addEventListener('click', () => {
-      if (heroCarouselSlides.length > 1) showHeroSlide(heroSlideIndex + 1);
+      if (heroCarouselSlides.length > 1) showHeroSlide(heroSlideIndex + 1, { cause: 'user' });
     });
   }
 
@@ -3053,7 +3092,7 @@
       if (!btn) return;
       const idx = Number(btn.dataset.heroIndex);
       if (Number.isInteger(idx) && idx >= 0 && idx < heroCarouselSlides.length) {
-        showHeroSlide(idx);
+        showHeroSlide(idx, { cause: 'user' });
       }
     });
   }
@@ -3104,7 +3143,7 @@
         const dx = e.changedTouches[0].clientX - heroTouchStartX;
         const dy = e.changedTouches[0].clientY - heroTouchStartY;
         if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-          showHeroSlide(dx < 0 ? heroSlideIndex + 1 : heroSlideIndex - 1);
+          showHeroSlide(dx < 0 ? heroSlideIndex + 1 : heroSlideIndex - 1, { cause: 'user' });
         } else {
           scheduleHeroAutoplay();
         }
@@ -3760,15 +3799,20 @@
       const rightBtn = wrapper.querySelector('.row-arrow.right');
 
       const scrollStep = () => Math.max(380, Math.floor(track.clientWidth * 0.78));
-      leftBtn.addEventListener('click', () => track.scrollBy({ left: -scrollStep(), behavior: 'smooth' }));
-      rightBtn.addEventListener('click', () => track.scrollBy({ left: scrollStep(), behavior: 'smooth' }));
+      const scrollRow = (delta) => {
+        const motion = getCineMotion();
+        if (motion && motion.scrollTrack(track, delta)) return;
+        track.scrollBy({ left: delta, behavior: 'smooth' });
+      };
+      leftBtn.addEventListener('click', () => scrollRow(-scrollStep()));
+      rightBtn.addEventListener('click', () => scrollRow(scrollStep()));
       track.addEventListener('keydown', (e) => {
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
-          track.scrollBy({ left: -240, behavior: 'smooth' });
+          scrollRow(-240);
         } else if (e.key === 'ArrowRight') {
           e.preventDefault();
-          track.scrollBy({ left: 240, behavior: 'smooth' });
+          scrollRow(240);
         }
       });
     });
@@ -11544,6 +11588,8 @@
 
   function observeCatalogRowEntrances(container) {
     if (!container) return;
+    const motion = getCineMotion();
+    if (motion && motion.revealRows(container)) return;
     const rows = Array.from(container.querySelectorAll('.catalog-row'));
     if (rows.length === 0) return;
 
