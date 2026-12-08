@@ -1,0 +1,288 @@
+/*
+ * Cine Pompeia — estilos da camada de animações (motion/cine-motion.js).
+ * Tudo aqui só vale com html.cine-motion, que o script liga quando GSAP
+ * carregou e o sistema não pede menos movimento.
+ */
+
+/* Lenis */
+html.lenis,
+html.lenis body { height: auto; }
+.lenis:not(.lenis-autoToggle).lenis-stopped { overflow: clip; }
+.lenis.lenis-smooth [data-lenis-prevent] { overscroll-behavior: contain; }
+.lenis.lenis-smooth iframe { pointer-events: none; }
+html.lenis.lenis-smooth { scroll-behavior: auto !important; }
+
+/* Barra de progresso da rolagem */
+.cm-scroll-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 9999;
+  pointer-events: none;
+  transform-origin: 0 50%;
+  transform: scaleX(0);
+  background: linear-gradient(90deg, rgba(245, 197, 24, 0) 0%, var(--accent, #f5c518) 35%, #ffe28a 100%);
+  box-shadow: 0 0 12px rgba(245, 197, 24, 0.55);
+}
+
+/* --- Destaque (hero) ------------------------------------------------------ */
+
+html.cine-motion .hero-slide-layer {
+  transition: none;
+  transform: none;
+}
+
+html.cine-motion .hero-slide-layer.is-active { transform: none; }
+
+html.cine-motion .hero-slide-bg { will-change: transform; }
+
+html.cine-motion .hero-content,
+html.cine-motion .hero-content.is-transitioning {
+  transition: none;
+  opacity: 1;
+  transform: none;
+}
+
+html.cine-motion .hero-backdrop-media { will-change: transform; }
+
+html.cine-motion .hero-banner::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: radial-gradient(120% 90% at 50% 40%, rgba(255, 236, 180, 0.22), transparent 60%);
+  opacity: calc(var(--cm-flash, 0) * 0.8);
+}
+
+.cm-word {
+  display: inline-block;
+  vertical-align: top;
+  padding-bottom: 0.08em;
+  margin-bottom: -0.08em;
+}
+
+.cm-splitting .cm-word { overflow: hidden; }
+
+.cm-word-inner {
+  display: inline-block;
+  will-change: transform;
+}
+
+.cm-hero-streak {
+  position: absolute;
+  top: -10%;
+  bottom: -10%;
+  left: 100%;
+  width: 12%;
+  z-index: 3;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  background: linear-gradient(90deg,
+    rgba(255, 226, 138, 0) 0%,
+    rgba(255, 226, 138, 0.18) 40%,
+    rgba(255, 248, 225, 0.75) 50%,
+    rgba(255, 226, 138, 0.18) 60%,
+    rgba(255, 226, 138, 0) 100%);
+  mix-blend-mode: screen;
+  filter: blur(6px);
+}
+
+/* Cartaz completo do filme, flutuando à direita do destaque */
+.cm-spotlight {
+  display: none;
+}
+
+@media (min-width: 1100px) {
+  html.cine-motion .cm-spotlight {
+    display: block;
+    position: absolute;
+    z-index: 3;
+    right: calc(var(--gutter, 3rem) + 64px);
+    top: 50%;
+    height: min(64%, 460px);
+    aspect-ratio: 2 / 3;
+    margin-top: calc(min(64%, 460px) / -2 + var(--topbar-height, 64px) / 2 - 24px);
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+    perspective: 1100px;
+    transform-style: preserve-3d;
+  }
+
+  html.cine-motion .cm-spotlight.is-hidden,
+  html.cine-motion .cm-spotlight.is-empty { display: none; }
+
+  html.cine-motion .hero-slide-poster-fg { display: none; }
+
+  .cm-spotlight-card {
+    position: absolute;
+    inset: 0;
+    display: block;
+    border-radius: 18px;
+    overflow: hidden;
+    transform-style: preserve-3d;
+    box-shadow:
+      0 40px 80px -20px rgba(0, 0, 0, 0.85),
+      0 0 0 1px rgba(255, 255, 255, 0.14),
+      0 0 60px rgba(245, 197, 24, 0.12);
+    animation: cmFloat 7s ease-in-out infinite;
+    transition: box-shadow 240ms ease;
+  }
+
+  .cm-spotlight:hover .cm-spotlight-card,
+  .cm-spotlight:focus-visible .cm-spotlight-card {
+    box-shadow:
+      0 46px 90px -18px rgba(0, 0, 0, 0.9),
+      0 0 0 2px var(--accent, #f5c518),
+      0 0 80px rgba(245, 197, 24, 0.3);
+  }
+
+  .cm-spotlight:focus-visible { outline: none; }
+
+  .cm-spotlight-card img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .cm-spotlight-shine {
+    position: absolute;
+    inset: -20% -60%;
+    pointer-events: none;
+    background: linear-gradient(105deg, transparent 40%, rgba(255, 255, 255, 0.35) 50%, transparent 60%);
+    transform: translateX(-130%);
+    mix-blend-mode: overlay;
+  }
+}
+
+@keyframes cmFloat {
+  0%, 100% { translate: 0 0; }
+  50% { translate: 0 -10px; }
+}
+
+/* --- Fileiras -------------------------------------------------------------- */
+
+html.cine-motion .catalog-row.row-reveal-done .row-header,
+html.cine-motion .catalog-row.row-reveal-done .stream-card {
+  animation: none;
+}
+
+html.cine-motion .row-title {
+  position: relative;
+}
+
+html.cine-motion .row-title::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: -6px;
+  height: 2px;
+  width: 64px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--accent, #f5c518), rgba(245, 197, 24, 0));
+  transform-origin: 0 50%;
+  transform: scaleX(var(--cm-bar, 1));
+}
+
+html.cine-motion .row-track {
+  transform: skewX(calc(var(--cm-skew, 0) * 1deg));
+  will-change: transform;
+}
+
+html.cine-motion .row-track.cm-tweening,
+html.cine-motion .row-track.cm-dragging {
+  scroll-snap-type: none;
+  scroll-behavior: auto;
+}
+
+html.cine-motion .row-track.cm-dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+
+html.cine-motion .row-track.cm-dragging .stream-card {
+  pointer-events: none;
+}
+
+/* Cartões: inclinação 3D que segue o mouse + brilho */
+@media (hover: hover) and (pointer: fine) {
+  html.cine-motion .row-track { cursor: grab; }
+
+  html.cine-motion .stream-card {
+    transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  html.cine-motion .stream-card:hover,
+  html.cine-motion .stream-card:focus-within {
+    transform: perspective(900px) translate3d(0, -10px, 0) scale(1.06)
+      rotateX(var(--cm-rx, 0deg)) rotateY(var(--cm-ry, 0deg));
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    z-index: 6;
+  }
+
+  html.cine-motion .stream-card-poster img {
+    transition: opacity 200ms ease, transform 700ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  html.cine-motion .stream-card:hover .stream-card-poster img {
+    transform: scale(1.08);
+  }
+
+  .cm-glare {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(circle at var(--cm-gx, 50%) var(--cm-gy, 0%), rgba(255, 255, 255, 0.32), transparent 55%);
+    mix-blend-mode: soft-light;
+    transition: opacity 260ms ease;
+  }
+
+  html.cine-motion .stream-card:hover .cm-glare { opacity: 1; }
+
+  html.cine-motion .portal-card {
+    transition: transform 600ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  html.cine-motion .portal-card:hover {
+    transform: perspective(1200px) translate3d(0, -6px, 0)
+      rotateX(var(--cm-rx, 0deg)) rotateY(var(--cm-ry, 0deg));
+    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+/* --- Categorias ------------------------------------------------------------ */
+
+html.cine-motion .platform-pill {
+  position: relative;
+  overflow: hidden;
+}
+
+.cm-ripple {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.55);
+  pointer-events: none;
+}
+
+/* --- Modal de detalhes ----------------------------------------------------- */
+
+html.cine-motion #movieDetailModal:not(.hidden) .detail-modal-card {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cm-spotlight,
+  .cm-hero-streak,
+  .cm-scroll-progress { display: none !important; }
+}
