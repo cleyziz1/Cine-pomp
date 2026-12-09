@@ -68,7 +68,7 @@ function getLocalTmdbAuth() {
 
 const localAuditQueue = new AudiovisualAuditQueue({ maxConcurrent: 2, maxRetries: 3 });
 const localIdentificationManager = createIdentificationBatchManager();
-const watchTogether = new WatchTogetherManager({ defaultMaxParticipants: 12 });
+const watchTogether = new WatchTogetherManager({ defaultMaxParticipants: 20 });
 
 let FFMPEG_BIN = 'ffmpeg';
 let FFPROBE_BIN = 'ffprobe';

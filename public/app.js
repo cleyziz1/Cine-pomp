@@ -155,11 +155,17 @@
   let isHostBuffering = false;
   const SYNC_DRIFT_DEADBAND_SEC = 0.25;
   const SYNC_DRIFT_HARD_SEEK_SEC = 2.0;
-  const SYNC_NUDGE_FAST_MULTIPLIER = 1.05;
-  const SYNC_NUDGE_SLOW_MULTIPLIER = 0.95;
+  // Correção fina: a partir de 60 ms de diferença ajusta a velocidade em 2–5% (imperceptível, o tom é preservado)
+  // e só solta quando volta a menos de 20 ms. Sem isso, desvios de até 0,25 s ficavam para sempre.
+  const SYNC_FINE_START_SEC = 0.06;
+  const SYNC_FINE_STOP_SEC = 0.02;
+  const fineCorrectionRate = (drift, baseRate) => {
+    const strength = Math.min(0.05, Math.max(0.02, Math.abs(drift) * 0.08 + 0.015));
+    return Number((baseRate * (drift < 0 ? 1 + strength : 1 - strength)).toFixed(3));
+  };
   const SYNC_CHECK_INTERVAL_MS = 250;
   const HOST_HEARTBEAT_INTERVAL_MS = 1000;
-  const CLOCK_RECALIBRATION_INTERVAL_MS = 45000;
+  const CLOCK_RECALIBRATION_INTERVAL_MS = 20000;
   const PRESENCE_HEARTBEAT_INTERVAL_MS = 5000;
   const P2P_STALE_TIMEOUT_MS = 18000;
   const ROOM_DRIFT_TOLERANCE_SEC = SYNC_DRIFT_DEADBAND_SEC;
@@ -1301,6 +1307,29 @@
     return false;
   }
 
+  const clockProbeHistory = [];
+  function applyBestClockSample() {
+    const samples = clockProbeHistory;
+    const cutoff = Date.now() - 90000;
+    for (let i = samples.length - 1; i >= 0; i--) if (samples[i].t0 < cutoff) samples.splice(i, 1);
+    if (!samples.length) return;
+    // Relógio do aparelho mudou (ajuste automático, suspensão): descarta medições antigas que não batem mais.
+    const latest = samples.reduce((a, b) => (b.t0 > a.t0 ? b : a));
+    const offsetOf = (x) => x.serverNow - (x.t0 + x.rtt / 2);
+    if (samples.length > 1 && latest.rtt < 1000 && Math.abs(offsetOf(latest) - clockOffsetMs) > 500 + latest.rtt) {
+      samples.splice(0, samples.length, latest);
+    }
+    samples.sort((a, b) => a.rtt - b.rtt);
+    if (samples.length > 30) samples.length = 30;
+    const best = samples[0];
+    clockOffsetMs = best.serverNow - (best.t0 + best.rtt / 2);
+    hasCalibratedClock = true;
+  }
+  function noteClockSample(t0, serverNow) {
+    if (typeof serverNow !== 'number' || !Number.isFinite(serverNow)) return;
+    clockProbeHistory.push({ t0, rtt: Math.max(0, Date.now() - t0), serverNow });
+    applyBestClockSample();
+  }
   function calibrateServerClock() {
     if (!clockRecalibrationInterval) {
       clockRecalibrationInterval = setInterval(() => {
@@ -1310,17 +1339,14 @@
         }
       }, CLOCK_RECALIBRATION_INTERVAL_MS);
     }
-    const samples = [];
+    const samples = clockProbeHistory;
     let completed = 0;
-    const totalProbes = 5;
+    const totalProbes = 6;
     const finishProbe = () => {
       completed += 1;
-      if (samples.length > 0) {
-        samples.sort((a, b) => a.rtt - b.rtt);
-        const best = samples[0];
-        clockOffsetMs = best.serverNow - (best.t0 + best.rtt / 2);
-        hasCalibratedClock = true;
-      }
+      // Guarda as medições dos últimos minutos e usa a de menor ida e volta (a menos afetada por fila
+      // ou CPU ocupada). Uma rodada ruim não estraga mais o relógio de quem já tinha uma boa medição.
+      applyBestClockSample();
       if (completed < totalProbes) {
         setTimeout(runSingleProbe, 70);
       }
@@ -1485,11 +1511,7 @@
     if (response.resumed !== undefined || response.myPublicId !== undefined) {
       serverContractV2 = true;
     }
-    if (typeof response.serverNow === 'number') {
-      const rtt = Math.max(0, Date.now() - (joinSentAtMs || Date.now()));
-      clockOffsetMs = response.serverNow - ((joinSentAtMs || Date.now()) + rtt / 2);
-      hasCalibratedClock = true;
-    }
+    if (typeof response.serverNow === 'number') noteClockSample(joinSentAtMs || Date.now(), response.serverNow);
     joinInFlightKey = '';
     joinInFlightAt = 0;
     activeRoomCredentials = {
@@ -1589,7 +1611,15 @@
         activeRoomCredentials = cleanCreds;
         return;
       }
-      const triedWs = connectWorkerRoomWebSocket(cleanCreds, (wsAck, wsT0) => {
+      const triedWs = connectWorkerRoomWebSocket(cleanCreds, function onWsJoin(wsAck, wsT0) {
+        // Sala cheia só por lugares guardados para quem acabou de sair: espera o lugar vencer e tenta de novo.
+        if (wsAck && wsAck.error && Number(wsAck.retryAfterMs) > 0 && Number(wsAck.retryAfterMs) <= 20000 && !isSessionReplaced) {
+          try { roomWs && roomWs.close(); } catch (_) {}
+          roomWs = null;
+          if (onError) onError(`Sala cheia. Um lugar libera em ${Math.ceil(Number(wsAck.retryAfterMs) / 1000)} s, entrando em seguida...`);
+          setTimeout(() => connectWorkerRoomWebSocket(cleanCreds, onWsJoin), Number(wsAck.retryAfterMs));
+          return;
+        }
         if (wsAck && (wsAck.error || wsAck.authRequired || wsAck.code === 'auth_required' || wsAck.code === 'invite_required' || wsAck.code === 'unauthorized')) {
           const needsAuth = Boolean(wsAck.authRequired || wsAck.code === 'auth_required' || wsAck.code === 'invite_required' || wsAck.code === 'unauthorized');
           handleJoinAuthOrError(wsAck.error, needsAuth);
@@ -9919,7 +9949,7 @@
       return;
     }
 
-    const nudgeThreshold = Math.abs(nativeVideo.playbackRate - baseRate) > 0.005 ? 0.04 : SYNC_DRIFT_DEADBAND_SEC;
+    const nudgeThreshold = Math.abs(nativeVideo.playbackRate - baseRate) > 0.005 ? SYNC_FINE_STOP_SEC : SYNC_FINE_START_SEC;
     const needsHardSeek =
       (forceImmediateSeek && absDrift >= 0.04) ||
       absDrift > SYNC_DRIFT_HARD_SEEK_SEC;
@@ -9941,9 +9971,8 @@
       }
       if (token !== activeLoadSeq || (roomState?.playback && roomState.playback.status !== 'playing')) return;
     } else if (absDrift >= nudgeThreshold && absDrift <= SYNC_DRIFT_HARD_SEEK_SEC) {
-      const nudgeMultiplier = drift < 0 ? SYNC_NUDGE_FAST_MULTIPLIER : SYNC_NUDGE_SLOW_MULTIPLIER;
-      const targetRate = Number((baseRate * nudgeMultiplier).toFixed(3));
-      if (Math.abs(nativeVideo.playbackRate - targetRate) > 0.005) {
+      const targetRate = fineCorrectionRate(drift, baseRate);
+      if (Math.abs(nativeVideo.playbackRate - targetRate) > 0.004) {
         nativeVideo.playbackRate = targetRate;
       }
     } else {
@@ -11308,11 +11337,7 @@
       'request_sync',
       { roomId: roomState.id },
       (ack) => {
-        if (ack && typeof ack.serverNow === 'number') {
-          const rtt = Math.max(0, Date.now() - reqSentAt);
-          clockOffsetMs = ack.serverNow - (reqSentAt + rtt / 2);
-          hasCalibratedClock = true;
-        }
+        if (ack && typeof ack.serverNow === 'number') noteClockSample(reqSentAt, ack.serverNow);
         const pb = (ack && ack.playback) || (ack && ack.room && ack.room.playback) || roomState.playback;
         const md = (ack && ack.media) || (ack && ack.room && ack.room.media) || roomState.media;
         applyRequestedSync(md, pb);
