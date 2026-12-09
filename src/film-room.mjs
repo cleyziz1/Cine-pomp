@@ -193,7 +193,11 @@ export class FilmRoom {
       if (!previous && (!Number.isInteger(index) || index < 0 || index >= MAX_SEATS || used.has(index))) {
         index = Array.from({ length: MAX_SEATS }, (_, i) => i).find(i => !used.has(i));
       }
-      if (!Number.isInteger(index)) return ack({ error: 'Sala lotada.' });
+      if (!Number.isInteger(index)) {
+        // Lugares só guardados para quem acabou de sair: avisa quando o primeiro vence para o cliente tentar de novo.
+        const soonest = Math.min(...room.reservations.map(r => r.until));
+        return ack({ error: 'Sala lotada.', ...(Number.isFinite(soonest) ? { retryAfterMs: Math.max(250, soonest - Date.now() + 250) } : {}) });
+      }
       const socketId = previous?.seat.socketId || reserved?.seat.socketId || crypto.randomUUID();
       if (previous) {
         send(previous.socket, 'session_replaced', { roomId: room.id });

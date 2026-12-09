@@ -9,7 +9,7 @@
 import { parseAndValidateExternalUrl, resolveYouTubeQueueLink } from './watch-together-providers.mjs';
 
 const ROOM_ID_RE = /^WT-[A-Z0-9]{4,12}$/;
-const DEFAULT_MAX_PARTICIPANTS = 12;
+const DEFAULT_MAX_PARTICIPANTS = 20;
 const HARD_MAX_PARTICIPANTS = 30;
 const MAX_CHAT_MESSAGES = 80;
 const MAX_SEEN_EVENTS = 250;

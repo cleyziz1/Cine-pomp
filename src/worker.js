@@ -121,7 +121,7 @@ function workerDriveOperations(env, url) {
 const auditQueue = new AudiovisualAuditQueue({ maxConcurrent: 2, maxRetries: 3 });
 let lastAudiovisualAuditReport = null;
 const workerIdentificationManager = createIdentificationBatchManager();
-const watchTogether = new WatchTogetherManager({ defaultMaxParticipants: 12 });
+const watchTogether = new WatchTogetherManager({ defaultMaxParticipants: 20 });
 const wtRoomSockets = new Map(); // roomId -> Set<{ socket, participantId, token }>
 
 function broadcastWorkerWtState(roomId, state) {
@@ -3639,7 +3639,7 @@ export class WatchTogetherRoomDO {
   constructor(state, env) {
     this.state = state;
     this.env = env;
-    this.manager = new WatchTogetherManager({ defaultMaxParticipants: 12 });
+    this.manager = new WatchTogetherManager({ defaultMaxParticipants: 20 });
     this.films = new FilmRoom(state, async id => {
       const catalog = await getCatalog(env, 'https://film.internal/');
       return id ? catalog.movies.find(movie => movie.id === id || movie.driveFileId === id) : catalog.movies[0] || null;

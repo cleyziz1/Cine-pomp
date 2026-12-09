@@ -39,3 +39,7 @@ A contagem divergente é registrada inclusive nos 1,5 s de propagação de uma e
 - `SYNC_DEBUG=1` mostra no terminal os eventos da barreira de prontidão de cada bot.
 
 O relatório agora traz o tempo até a sala alinhar depois de cada play/seek e a quantidade de travadas por bot. Os seeks e o play usam os botões reais do anfitrião.
+
+## Sala "Assistir junto" (outros conteúdos)
+
+`node wt-run.mjs --url=http://cine.test:8787 --host-map=cine.test --bots=20 --minutes=3` cria uma sala de outros conteúdos com um vídeo direto (MP4 sintético servido aos bots num endereço HTTPS fictício), coloca 20 pessoas com internet `normal,10mbps,5mbps,4mbps`, dá play, testa entrada tardia, +10 s, -10 s, pausa e play pelos botões do anfitrião e mede a diferença de cada um para o anfitrião a cada segundo. Falha se alguém passar de 0,3 s em regime normal. O resumo (mediana, p95, p99, máximo e diferença entre o mais adiantado e o mais atrasado) fica no terminal e em `reports/wt-*.json`. O YouTube não é alcançável do ambiente de teste; o relógio da sala e a correção de desvio são os mesmos, só o player muda.

@@ -13,6 +13,8 @@
   const WT_CLASSIC_PLAYER_KEY = 'cine_pompeia_wt_classic_player';
   const SYNC_DEADBAND_SEC = 0.25;
   const SYNC_RELEASE_BAND_SEC = 0.1;
+  const SYNC_FINE_START_SEC = 0.06;
+  const SYNC_FINE_STOP_SEC = 0.02;
   const SYNC_HARD_SEEK_SEC = 2.0;
   const SYNC_OK_THRESHOLD_MS = 300;
   const SYNC_WARN_THRESHOLD_MS = 800;
@@ -23,7 +25,7 @@
   const DRIFT_TOLERANCE_SEC = SYNC_DEADBAND_SEC;
   const DRIFT_CHECK_INTERVAL_MS = 400;
   const HOST_SYNC_HEARTBEAT_MS = 1000;
-  const CLOCK_RECALIBRATION_INTERVAL_MS = 45000;
+  const CLOCK_RECALIBRATION_INTERVAL_MS = 20000;
   const READY_BARRIER_TIMEOUT_MS = 500;
   const HEARTBEAT_INTERVAL_MS = 12000;
   const POLL_FALLBACK_INTERVAL_MS = 1500;
@@ -1805,6 +1807,14 @@
       isNudgingPlaybackRate = false;
     }
 
+    // Players com velocidade livre (vídeo direto, Vimeo) corrigem a partir de 60 ms. O YouTube só tem
+    // degraus de 0,25x, então nele a faixa larga continua valendo para não acelerar de forma audível.
+    function supportsFineRateCorrection() {
+      const available =
+        adapter && typeof adapter.getAvailablePlaybackRates === 'function' ? adapter.getAvailablePlaybackRates() : [];
+      return available.includes(1.05) && available.includes(0.95);
+    }
+
     function pickSmoothCorrectionRate(driftSec, baseRate = 1) {
       // driftSec = actual - expected (negativo = atrasado -> acelerar; positivo = adiantado -> desacelerar)
       const wantFaster = driftSec < 0;
@@ -1813,7 +1823,9 @@
           ? adapter.getAvailablePlaybackRates()
           : [0.95, 1, 1.05];
       if (available.includes(1.05) && available.includes(0.95)) {
-        return wantFaster ? Number((baseRate * 1.05).toFixed(3)) : Number((baseRate * 0.95).toFixed(3));
+        // Proporcional: 2% para desvios pequenos, até 5% para os maiores (tom preservado, imperceptível).
+        const strength = Math.min(0.05, Math.max(0.02, Math.abs(driftSec) * 0.08 + 0.015));
+        return Number((baseRate * (wantFaster ? 1 + strength : 1 - strength)).toFixed(3));
       }
       const candidates = available
         .filter((r) => (wantFaster ? r > baseRate + 0.01 : r < baseRate - 0.01))
@@ -1873,7 +1885,7 @@
         return;
       }
       if (wtWebSocket && wtWebSocket.readyState === WebSocket.OPEN) {
-        wsClockSamples = [];
+        // Mantém as medições recentes entre rodadas: vale sempre a de menor ida e volta.
         for (let i = 0; i < probes; i++) {
           setTimeout(() => {
             if (wtWebSocket && wtWebSocket.readyState === WebSocket.OPEN) {
@@ -2363,7 +2375,7 @@
       const uniqueParticipants = Array.from(uniqueParticipantsMap.values());
 
       if (participantsCountEl) {
-        participantsCountEl.textContent = `${uniqueParticipants.length}/${state.maxParticipants || 12}`;
+        participantsCountEl.textContent = `${uniqueParticipants.length}/${state.maxParticipants || 20}`;
       }
 
       if (participantsListEl) {
@@ -2685,7 +2697,9 @@
       if (!state || !state.roomId) return;
       if (roomClosedPermanently && !state.closed) return;
 
-      if (state.serverNowMs) {
+      // O horário que vem junto do estado não desconta o tempo de viagem da mensagem. Só serve enquanto
+      // ainda não houve medição por ping; depois disso ele puxaria o relógio para trás de quem tem internet lenta.
+      if (state.serverNowMs && !hasCalibratedWtClock) {
         const sampleOffset = Number(state.serverNowMs) - Date.now();
         serverClockOffsetMs =
           serverClockOffsetMs === 0 ? sampleOffset : serverClockOffsetMs * 0.7 + sampleOffset * 0.3;
@@ -3243,7 +3257,7 @@
               hostId: roomState.hostId || myParticipantId,
               hostName: roomState.hostName || 'Anfitrião',
               controlMode: roomState.controlMode || 'host_only',
-              maxParticipants: roomState.maxParticipants || 12,
+              maxParticipants: roomState.maxParticipants || 20,
               version: roomState.version || lastAppliedVersion || 1,
               lastPauseVersion: roomState.lastPauseVersion || 1,
               sessionState: roomState.sessionState || sessionState || 'PAUSED',
@@ -3413,6 +3427,7 @@
         const signedDrift = actual - expected;
         const absDrift = Math.abs(signedDrift);
         const baseRate = Number(roomState.playback.playbackRate) || 1;
+        const fineRate = supportsFineRateCorrection();
 
         // Correção local suave em 3 faixas: <=0.25s ignora (solta rate em <=0.10s), 0.25s..2.0s ajusta playbackRate, >2.0s seek com cooldown de 5s
         if (absDrift > SYNC_HARD_SEEK_SEC) {
@@ -3427,7 +3442,8 @@
             adapter.setPlaybackRate(targetRate);
             isNudgingPlaybackRate = Math.abs(targetRate - baseRate) > 0.005;
           }
-        } else if (absDrift > SYNC_DEADBAND_SEC || (isNudgingPlaybackRate && absDrift > SYNC_RELEASE_BAND_SEC)) {
+        } else if (absDrift > (fineRate ? SYNC_FINE_START_SEC : SYNC_DEADBAND_SEC) ||
+          (isNudgingPlaybackRate && absDrift > (fineRate ? SYNC_FINE_STOP_SEC : SYNC_RELEASE_BAND_SEC))) {
           if (typeof adapter.setPlaybackRate === 'function') {
             const targetRate = pickSmoothCorrectionRate(signedDrift, baseRate);
             const curRate = typeof adapter.getPlaybackRate === 'function' ? adapter.getPlaybackRate() : baseRate;
@@ -3439,7 +3455,7 @@
             setRemoteGuard(1100);
             adapter.seek(expected);
           }
-        } else if (isNudgingPlaybackRate && absDrift <= SYNC_RELEASE_BAND_SEC) {
+        } else if (isNudgingPlaybackRate && absDrift <= (fineRate ? SYNC_FINE_STOP_SEC : SYNC_RELEASE_BAND_SEC)) {
           resetPlaybackRateToBase();
         }
         updateRealSyncIndicator();
@@ -3528,7 +3544,7 @@
         }
         const rtt = Date.now() - reqSentAt;
         recordSyncDelaySample(rtt / 2);
-        if (data.serverNowMs) {
+        if (data.serverNowMs && !hasCalibratedWtClock) {
           const sample = Number(data.serverNowMs) + rtt / 2 - Date.now();
           serverClockOffsetMs = serverClockOffsetMs === 0 ? sample : serverClockOffsetMs * 0.7 + sample * 0.3;
         }
@@ -3657,7 +3673,7 @@
               const rtt = Math.max(0, t1 - t0);
               const offset = Number(msg.serverNowMs) - (t0 + rtt / 2);
               wsClockSamples.push({ rtt, offset });
-              if (wsClockSamples.length > 8) wsClockSamples.shift();
+              if (wsClockSamples.length > 16) wsClockSamples.shift();
               const best = wsClockSamples.slice().sort((a, b) => a.rtt - b.rtt)[0];
               serverClockOffsetMs = best.offset;
               hasCalibratedWtClock = true;

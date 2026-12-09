@@ -76,3 +76,21 @@ export async function installFixture(context, duration, { bitrate = '96k', laten
 export function stopOrigin() {
   return originPromise?.then(({ server }) => server.close());
 }
+
+// Serve a mídia sintética num endereço HTTPS público fictício, para a sala "Assistir junto" (vídeo direto).
+export async function installDirectMedia(context, mediaUrl, duration, { bitrate = '96k', latencyMs = 0 } = {}) {
+  const bytes = await (videoPromise ??= fixture(duration, bitrate));
+  await context.route(mediaUrl, async route => {
+    if (latencyMs > 0) await new Promise(r => setTimeout(r, latencyMs * (0.75 + Math.random() * 0.5)));
+    const request = route.request();
+    const headers = { 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' };
+    const match = /^bytes=(\d+)-(\d*)$/.exec(request.headers().range || '');
+    if (request.method() === 'HEAD') return route.fulfill({ headers: { ...headers, 'Content-Length': String(bytes.length) } });
+    if (!match) return route.fulfill({ headers, body: bytes });
+    const start = Number(match[1]);
+    const end = Math.min(match[2] ? Number(match[2]) : bytes.length - 1, bytes.length - 1, start + 2 * 1024 * 1024 - 1);
+    if (start > end) return route.fulfill({ status: 416, headers: { 'Content-Range': 'bytes */' + bytes.length } });
+    return route.fulfill({ status: 206, headers: { ...headers, 'Content-Range': 'bytes ' + start + '-' + end + '/' + bytes.length },
+      body: bytes.subarray(start, end + 1) });
+  });
+}
