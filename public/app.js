@@ -10267,6 +10267,8 @@
   const SEEK_PREVIEW_LOAD_TIMEOUT_MS = 25000;
   const SEEK_PREVIEW_SEEK_TIMEOUT_MS = 12000;
   const SEEK_PREVIEW_MAX_FAILURES = 5;
+  // Nunca deixa a prévia presa em "Carregando cena...": depois deste tempo mostra o quadro mais próximo ou só o tempo.
+  const SEEK_PREVIEW_WATCHDOG_MS = 2500;
   const SEEK_PREVIEW_PREWARM_DELAY_MS = 1000;
   const SEEK_PREVIEW_PLAYBACK_SNAPSHOT_INTERVAL_MS = 15000;
 
@@ -10274,6 +10276,7 @@
   let seekPreviewPrewarmTimer = null;
   let lastPlaybackSnapshotMs = 0;
   let pendingThumbDebounceKey = '';
+  let seekPreviewWatchdogTimer = null;
   let lastPreviewSnappedSec = -1;
   let lastPreviewFileId = '';
   let lastPreviewHoverTimeSec = -1;
@@ -10305,6 +10308,7 @@
     } else {
       delete seekPreviewImg.dataset.tileTimestamp;
     }
+    clearSeekPreviewWatchdog();
     seekPreviewImg.src = srcUrl;
     seekPreviewImg.classList.remove('hidden');
     seekPreviewPlaceholder.classList.add('hidden');
@@ -10360,14 +10364,17 @@
   }
 
   function resolvePreviewStreamUrl(fileId) {
+    const driveId = extractDriveFileId(fileId);
+    const directStream = driveId ? `/api/videos/${encodeURIComponent(driveId)}/stream?chunkMB=4` : '';
     const rawCandidate =
       activeCustomStreamUrl ||
       (nativeVideo && (nativeVideo.currentSrc || nativeVideo.src)) ||
-      (fileId ? `/api/videos/${encodeURIComponent(fileId)}/stream` : '');
-    if (!rawCandidate || /\.m3u8(\?|$)/i.test(rawCandidate)) return '';
+      directStream;
+    // HLS, blob: (MSE) ou outra origem não servem para capturar quadro: usa o stream do Drive na mesma origem.
+    if (!rawCandidate || /\.m3u8(\?|$)/i.test(rawCandidate) || /^blob:/i.test(rawCandidate)) return directStream;
     try {
       const parsed = new URL(rawCandidate, window.location.origin);
-      if (parsed.origin !== window.location.origin) return '';
+      if (parsed.origin !== window.location.origin) return directStream;
       if (/^\/api\/(videos\/[a-zA-Z0-9_-]+\/stream|gdrive\/stream\/[a-zA-Z0-9_-]+)$/.test(parsed.pathname)) {
         parsed.searchParams.set('chunkMB', '4');
       }
@@ -10641,7 +10648,7 @@
       const onErr = () => finish(false);
 
       timer = setTimeout(() => {
-        if (token === seekPreviewCaptureToken && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+        if (token === seekPreviewCaptureToken && seekedFired && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
           finish(true);
         } else {
           finish(false);
@@ -10687,12 +10694,8 @@
   }
 
   function canCaptureHoverPreview() {
-    return Boolean(
-      nativeVideo &&
-        nativeVideo.readyState >= 1 &&
-        !nativeVideo.seeking &&
-        playerState !== 'seeking'
-    );
+    // O vídeo oculto da prévia é independente do player principal: só espera a carga inicial do filme.
+    return !isLoadSequenceActive;
   }
 
   function scheduleSeekPreviewPrewarm() {
@@ -10765,6 +10768,10 @@
     });
     nativeVideo.addEventListener('playing', () => {
       scheduleSeekPreviewPrewarm();
+      retryVisibleSeekPreviewIfNeeded();
+    });
+    nativeVideo.addEventListener('seeked', () => {
+      retryVisibleSeekPreviewIfNeeded();
     });
     nativeVideo.addEventListener('timeupdate', maybeSnapshotCurrentPlaybackFrame);
   }
@@ -10877,15 +10884,8 @@
           }
         } else if (job.token === seekPreviewCaptureToken) {
           const fallbackOk = await fetchServerThumbnailFallback(job.fileId, job.snapped, job.cacheKey, job.token);
-          if (
-            !fallbackOk &&
-            isSeekPreviewTooltipVisible &&
-            lastPreviewFileId === job.fileId &&
-            !seekPreviewPendingJob &&
-            seekPreviewImg &&
-            seekPreviewImg.dataset.previewFileId !== job.fileId
-          ) {
-            showSeekPreviewPlaceholder('Prévia de tempo');
+          if (!fallbackOk && isSeekPreviewTooltipVisible && lastPreviewFileId === job.fileId) {
+            showSeekPreviewFallback(job.fileId, lastPreviewHoverTimeSec);
           }
         }
 
@@ -10961,8 +10961,42 @@
     } catch (_) {}
   }
 
+  function clearSeekPreviewWatchdog() {
+    if (seekPreviewWatchdogTimer) {
+      clearTimeout(seekPreviewWatchdogTimer);
+      seekPreviewWatchdogTimer = null;
+    }
+  }
+
+  // Mostra o melhor substituto disponível: quadro já capturado mais próximo, bloco do sprite ou só o tempo.
+  function showSeekPreviewFallback(fileId, targetSec) {
+    if (!isSeekPreviewTooltipVisible || !seekPreviewImg || lastPreviewFileId !== fileId) return;
+    if (!seekPreviewImg.classList.contains('hidden') && seekPreviewImg.dataset.previewFileId === fileId) return;
+    const meta = clientThumbMetaCache.get(fileId);
+    const spriteMatch = renderSpriteTileForTimestamp(fileId, targetSec, meta);
+    if (spriteMatch && spriteMatch.dataUrl) {
+      showSeekPreviewImage(spriteMatch.dataUrl, fileId, { tileIndex: spriteMatch.tileIndex, tileTimestamp: spriteMatch.tileTime });
+      return;
+    }
+    const nearby = findNearestCachedPreviewFrame(fileId, targetSec, Infinity);
+    if (nearby && nearby.dataUrl) {
+      showSeekPreviewImage(nearby.dataUrl, fileId, { tileTimestamp: nearby.tileTime });
+      return;
+    }
+    showSeekPreviewPlaceholder('Prévia de tempo');
+  }
+
+  function armSeekPreviewWatchdog(fileId) {
+    clearSeekPreviewWatchdog();
+    seekPreviewWatchdogTimer = setTimeout(() => {
+      seekPreviewWatchdogTimer = null;
+      showSeekPreviewFallback(fileId, lastPreviewHoverTimeSec);
+    }, SEEK_PREVIEW_WATCHDOG_MS);
+  }
+
   function hideSeekPreviewTooltip() {
     isSeekPreviewTooltipVisible = false;
+    clearSeekPreviewWatchdog();
     seekPreviewPendingJob = null;
     if (seekPreviewTooltip) {
       seekPreviewTooltip.classList.add('hidden');
@@ -11062,7 +11096,7 @@
       preloadSpriteImageForFile(fileId, meta.spriteUrl);
     }
     const spriteMatch = renderSpriteTileForTimestamp(fileId, targetSec, meta);
-    const nearbyCached = !spriteMatch ? findNearestCachedPreviewFrame(fileId, targetSec, 90) : null;
+    const nearbyCached = !spriteMatch ? findNearestCachedPreviewFrame(fileId, targetSec, 900) : null;
     if (spriteMatch && spriteMatch.dataUrl) {
       showSeekPreviewImage(spriteMatch.dataUrl, fileId, {
         tileIndex: spriteMatch.tileIndex,
@@ -11078,6 +11112,7 @@
       });
     } else if (seekPreviewImg.dataset.previewFileId !== fileId) {
       showSeekPreviewPlaceholder('Carregando cena...');
+      armSeekPreviewWatchdog(fileId);
     }
 
     if (!canCaptureHoverPreview()) {

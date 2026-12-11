@@ -234,3 +234,11 @@ test('Frontend seek preview validates images, binds error fallback, and supports
   assert.ok(appJs.includes('const SEEK_PREVIEW_SEEK_TIMEOUT_MS = 12000'), 'Seek timeout must tolerate high-bitrate Drive keyframes');
   assert.ok(appJs.includes("seekPreviewTooltip.setAttribute('aria-hidden', 'false')"), 'Tooltip aria-hidden contract preserved');
 });
+
+test('Seek preview never stays stuck on "Carregando cena..." and captures even when the player uses HLS/blob/other origin', () => {
+  assert.ok(appJs.includes('const SEEK_PREVIEW_WATCHDOG_MS'), 'Preview must have a watchdog that replaces the loading text');
+  assert.ok(appJs.includes('function showSeekPreviewFallback('), 'Preview must fall back to sprite tile, nearest frame or time only');
+  assert.ok(appJs.includes('armSeekPreviewWatchdog(fileId)'), 'Loading placeholder must arm the watchdog');
+  assert.ok(appJs.includes('return directStream;'), 'Preview must fall back to the same-origin Drive stream for HLS/blob/cross-origin players');
+  assert.ok(!/function canCaptureHoverPreview\(\)\s*\{[^}]*nativeVideo\.seeking/.test(appJs), 'Hover capture must not wait for the main player to stop seeking');
+});
