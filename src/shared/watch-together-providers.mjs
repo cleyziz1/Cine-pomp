@@ -5,6 +5,8 @@
 //   2. Vimeo (Player API oficial via postMessage + oEmbed — syncLevel: 'full')
 //   3. Dailymotion (Embed oficial + oEmbed — syncLevel: 'embed_only', limitação declarada)
 //   4. Mídia Direta Autorizada HTML5 / HLS (.mp4, .webm, .m3u8 — syncLevel: 'full')
+//   5. Lives: Twitch (canal ao vivo, VOD e clipe) e Kick (canal ao vivo) via player oficial
+//      incorporado — syncLevel: 'live' (todos no ponto ao vivo; sem seek sincronizado)
 // • Bloqueio estrito contra XSS, SSRF, IPs privados e detecção clara de sites DRM/não incorporáveis
 // ============================================================================
 
@@ -12,6 +14,62 @@ const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const YOUTUBE_PLAYLIST_ID_RE = /^(?!WL$|LL$)[A-Za-z0-9_-]{10,64}$/;
 const VIMEO_VIDEO_ID_RE = /^\d{5,12}$/;
 const DAILYMOTION_VIDEO_ID_RE = /^[A-Za-z0-9]{5,10}$/;
+const TWITCH_LOGIN_RE = /^[a-z0-9_]{2,25}$/;
+const TWITCH_VOD_ID_RE = /^\d{5,14}$/;
+const TWITCH_CLIP_SLUG_RE = /^[A-Za-z0-9_-]{3,100}$/;
+const KICK_SLUG_RE = /^[a-z0-9_-]{2,30}$/;
+
+const ALLOWED_TWITCH_HOSTS = new Set([
+  'twitch.tv',
+  'www.twitch.tv',
+  'm.twitch.tv',
+  'go.twitch.tv',
+  'player.twitch.tv',
+  'clips.twitch.tv'
+]);
+const ALLOWED_KICK_HOSTS = new Set(['kick.com', 'www.kick.com', 'm.kick.com', 'player.kick.com']);
+
+// Primeiros segmentos de caminho que são páginas do site, não canais
+const TWITCH_RESERVED_PATHS = new Set([
+  'directory', 'videos', 'settings', 'search', 'downloads', 'jobs', 'turbo', 'login', 'signup',
+  'subscriptions', 'wallet', 'inventory', 'drops', 'friends', 'messages', 'popout', 'moderator',
+  'prime', 'store', 'p', 'u', 'embed', 'following', 'broadcast', 'creatorcamp', 'privacy', 'terms',
+  'team', 'collections', 'clip', 'clips', 'activate', 'payments', 'redeem', 'bits', 'event', 'products'
+]);
+const KICK_RESERVED_PATHS = new Set([
+  'categories', 'category', 'browse', 'following', 'search', 'video', 'videos', 'clips', 'clip',
+  'login', 'signup', 'dashboard', 'settings', 'subscriptions', 'terms-of-service', 'privacy-policy',
+  'dmca-policy', 'community-guidelines', 'about', 'careers', 'contact', 'faq', 'help', 'legal',
+  'creators', 'partners', 'kick-creator-incentive-program', 'popout', 'embed', 'api', 'auth'
+]);
+
+const LIVE_EMBED_CAPABILITIES = Object.freeze({
+  embed: true,
+  play: false,
+  pause: false,
+  seek: false,
+  duration: false,
+  currentTime: false,
+  events: false,
+  changeContent: true,
+  sync: false,
+  syncLevel: 'live',
+  live: true,
+  limitationNote:
+    'Transmissão ao vivo: todo mundo da sala assiste à mesma live, no ponto ao vivo, pelo player oficial. Pausar, volume e qualidade ficam no player de cada pessoa.',
+  errorHandling: true,
+  officialEmbedOnly: true
+});
+
+const TWITCH_VOD_CAPABILITIES = Object.freeze({
+  ...LIVE_EMBED_CAPABILITIES,
+  syncLevel: 'embed_only',
+  live: false,
+  limitationNote:
+    'Vídeo gravado da Twitch: a sala inteira abre o mesmo vídeo pelo player oficial, mas Play/Pause/posição não são sincronizados automaticamente.'
+});
+
+export const YOUTUBE_LIVE_CAPABILITIES = LIVE_EMBED_CAPABILITIES;
 
 const ALLOWED_YOUTUBE_HOSTS = new Set([
   'youtube.com',
@@ -198,11 +256,12 @@ export const SUPPORTED_EXTERNAL_PROVIDERS = Object.freeze({
         playlistIndex: 0,
         videoId,
         contentType,
-        startSeconds,
+        startSeconds: contentType === 'live' ? 0 : startSeconds,
         canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
         embedUrl: `https://www.youtube.com/embed/${videoId}`,
         thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-        capabilities: SUPPORTED_EXTERNAL_PROVIDERS.youtube.capabilities
+        capabilities:
+          contentType === 'live' ? LIVE_EMBED_CAPABILITIES : SUPPORTED_EXTERNAL_PROVIDERS.youtube.capabilities
       };
     }
   },
@@ -329,6 +388,133 @@ export const SUPPORTED_EXTERNAL_PROVIDERS = Object.freeze({
         embedUrl: `https://www.dailymotion.com/embed/video/${videoId}`,
         thumbnailUrl: '',
         capabilities: SUPPORTED_EXTERNAL_PROVIDERS.dailymotion.capabilities
+      };
+    }
+  },
+
+  twitch: {
+    id: 'twitch',
+    label: 'Twitch',
+    badge: 'Twitch (Player Oficial)',
+    embedApi: 'twitch_iframe_embed',
+    capabilities: LIVE_EMBED_CAPABILITIES,
+    parseUrl(parsedUrl) {
+      const host = parsedUrl.hostname.toLowerCase();
+      if (!ALLOWED_TWITCH_HOSTS.has(host)) return null;
+      const parts = parsedUrl.pathname.split('/').filter(Boolean);
+      const invalid = (error) => ({ ok: false, code: 'INVALID_TWITCH_LINK', error });
+
+      let kind = '';
+      let id = '';
+      if (host === 'player.twitch.tv') {
+        const channel = String(parsedUrl.searchParams.get('channel') || '').trim().toLowerCase();
+        const video = String(parsedUrl.searchParams.get('video') || '').trim().replace(/^v/i, '');
+        if (channel) { kind = 'live'; id = channel; }
+        else if (video) { kind = 'vod'; id = video; }
+      } else if (host === 'clips.twitch.tv') {
+        const slug = parts[0] === 'embed' ? String(parsedUrl.searchParams.get('clip') || '') : parts[0] || '';
+        kind = 'clip';
+        id = slug.trim();
+      } else if (parts[0] === 'videos' && parts[1]) {
+        kind = 'vod';
+        id = parts[1].replace(/^v/i, '');
+      } else if (parts[0] && parts[1] === 'clip' && parts[2]) {
+        kind = 'clip';
+        id = parts[2];
+      } else if (parts[0] && !TWITCH_RESERVED_PATHS.has(parts[0].toLowerCase())) {
+        kind = 'live';
+        id = parts[0].toLowerCase();
+      }
+
+      if (kind === 'live') {
+        if (!TWITCH_LOGIN_RE.test(id)) return invalid('Link da Twitch reconhecido, mas o nome do canal é inválido.');
+        return {
+          ok: true,
+          provider: 'twitch',
+          providerLabel: 'Twitch',
+          videoId: id,
+          contentType: 'live',
+          startSeconds: 0,
+          canonicalUrl: `https://www.twitch.tv/${id}`,
+          embedUrl: `https://player.twitch.tv/?channel=${id}`,
+          titleHint: `Live de ${id} na Twitch`,
+          thumbnailUrl: `https://static-cdn.jtvnw.net/previews-ttv/live_user_${id}-640x360.jpg`,
+          capabilities: LIVE_EMBED_CAPABILITIES
+        };
+      }
+      if (kind === 'vod') {
+        if (!TWITCH_VOD_ID_RE.test(id)) return invalid('Link de vídeo da Twitch reconhecido, mas o identificador é inválido.');
+        return {
+          ok: true,
+          provider: 'twitch',
+          providerLabel: 'Twitch',
+          videoId: id,
+          contentType: 'vod',
+          startSeconds: 0,
+          canonicalUrl: `https://www.twitch.tv/videos/${id}`,
+          embedUrl: `https://player.twitch.tv/?video=v${id}`,
+          titleHint: `Vídeo da Twitch (${id})`,
+          thumbnailUrl: '',
+          capabilities: TWITCH_VOD_CAPABILITIES
+        };
+      }
+      if (kind === 'clip') {
+        if (!TWITCH_CLIP_SLUG_RE.test(id)) return invalid('Link de clipe da Twitch reconhecido, mas o identificador é inválido.');
+        return {
+          ok: true,
+          provider: 'twitch',
+          providerLabel: 'Twitch',
+          videoId: id,
+          contentType: 'clip',
+          startSeconds: 0,
+          canonicalUrl: `https://clips.twitch.tv/${id}`,
+          embedUrl: `https://clips.twitch.tv/embed?clip=${id}`,
+          titleHint: 'Clipe da Twitch',
+          thumbnailUrl: '',
+          capabilities: TWITCH_VOD_CAPABILITIES
+        };
+      }
+      return invalid('Cole o link do canal da Twitch (ex.: twitch.tv/nomedocanal), de um vídeo ou de um clipe.');
+    }
+  },
+
+  kick: {
+    id: 'kick',
+    label: 'Kick',
+    badge: 'Kick (Player Oficial)',
+    embedApi: 'kick_iframe_embed',
+    capabilities: LIVE_EMBED_CAPABILITIES,
+    parseUrl(parsedUrl) {
+      const host = parsedUrl.hostname.toLowerCase();
+      if (!ALLOWED_KICK_HOSTS.has(host)) return null;
+      const parts = parsedUrl.pathname.split('/').filter(Boolean);
+      const slug = String(parts[0] || '').toLowerCase();
+      if (!slug || KICK_RESERVED_PATHS.has(slug) || !KICK_SLUG_RE.test(slug)) {
+        return {
+          ok: false,
+          code: 'INVALID_KICK_LINK',
+          error: 'Cole o link do canal do Kick (ex.: kick.com/nomedocanal).'
+        };
+      }
+      if (host !== 'player.kick.com' && parts.length > 1 && parts[1] !== 'chatroom' && parts[1] !== 'about') {
+        return {
+          ok: false,
+          code: 'KICK_LIVE_ONLY',
+          error: 'Por enquanto só dá para assistir lives do Kick. Cole o link do canal (ex.: kick.com/nomedocanal).'
+        };
+      }
+      return {
+        ok: true,
+        provider: 'kick',
+        providerLabel: 'Kick',
+        videoId: slug,
+        contentType: 'live',
+        startSeconds: 0,
+        canonicalUrl: `https://kick.com/${slug}`,
+        embedUrl: `https://player.kick.com/${slug}`,
+        titleHint: `Live de ${slug} no Kick`,
+        thumbnailUrl: '',
+        capabilities: LIVE_EMBED_CAPABILITIES
       };
     }
   },
@@ -484,7 +670,7 @@ export function parseAndValidateExternalUrl(rawInput) {
     ok: false,
     code: 'UNSUPPORTED_PROVIDER',
     error:
-      'Provedor não compatível com reprodução incorporada autorizada. Aceitamos YouTube (vídeos, youtu.be, Shorts e Lives), Vimeo, Dailymotion e links HTTPS diretos autorizados (.mp4, .webm, .m3u8).'
+      'Provedor não compatível com reprodução incorporada autorizada. Aceitamos YouTube (vídeos, youtu.be, Shorts e Lives), lives da Twitch e do Kick, Vimeo, Dailymotion e links HTTPS diretos autorizados (.mp4, .webm, .m3u8).'
   };
 }
 
@@ -704,7 +890,7 @@ export async function verifyExternalMediaEmbed(parsedMedia, fetchImpl = globalTh
               typeof meta.thumbnail_url === 'string' && /^https:\/\/i\.ytimg\.com\//.test(meta.thumbnail_url)
                 ? meta.thumbnail_url
                 : parsedMedia.thumbnailUrl,
-            capabilities: SUPPORTED_EXTERNAL_PROVIDERS.youtube.capabilities
+            capabilities: parsedMedia.capabilities || SUPPORTED_EXTERNAL_PROVIDERS.youtube.capabilities
           }
         };
       }
@@ -731,7 +917,7 @@ export async function verifyExternalMediaEmbed(parsedMedia, fetchImpl = globalTh
         title: `Vídeo do YouTube (${parsedMedia.videoId})`,
         author: 'YouTube',
         thumbnailUrl: parsedMedia.thumbnailUrl,
-        capabilities: SUPPORTED_EXTERNAL_PROVIDERS.youtube.capabilities
+        capabilities: parsedMedia.capabilities || SUPPORTED_EXTERNAL_PROVIDERS.youtube.capabilities
       }
     };
   }
@@ -859,6 +1045,29 @@ export async function verifyExternalMediaEmbed(parsedMedia, fetchImpl = globalTh
         author: 'Dailymotion',
         thumbnailUrl: '',
         capabilities: SUPPORTED_EXTERNAL_PROVIDERS.dailymotion.capabilities
+      }
+    };
+  }
+
+  if (parsedMedia.provider === 'twitch' || parsedMedia.provider === 'kick') {
+    // Sem oEmbed público para canais ao vivo: o ID já foi validado por regex estrita e o
+    // player oficial mostra "offline" se o canal não estiver transmitindo.
+    return {
+      ok: true,
+      embeddable: true,
+      verifiedVia: 'live_channel_format_validated',
+      media: {
+        provider: parsedMedia.provider,
+        providerLabel: parsedMedia.providerLabel,
+        videoId: parsedMedia.videoId,
+        contentType: parsedMedia.contentType,
+        canonicalUrl: parsedMedia.canonicalUrl,
+        embedUrl: parsedMedia.embedUrl,
+        startSeconds: 0,
+        title: parsedMedia.titleHint,
+        author: parsedMedia.contentType === 'live' ? parsedMedia.videoId : parsedMedia.providerLabel,
+        thumbnailUrl: parsedMedia.thumbnailUrl || '',
+        capabilities: parsedMedia.capabilities
       }
     };
   }

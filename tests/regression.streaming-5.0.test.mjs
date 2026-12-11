@@ -413,7 +413,7 @@ test('Streaming 5.0: Worker routes requests through WATCH_TOGETHER_ROOMS Durable
   assert.equal(health.apiVersion, '5.0.0');
   assert.equal(health.capabilities.streaming5, true);
   assert.equal(health.capabilities.watchTogetherDurableObjects, true);
-  assert.deepEqual(health.capabilities.multiProviderEmbed, ['youtube', 'vimeo', 'dailymotion', 'direct_media']);
+  assert.deepEqual(health.capabilities.multiProviderEmbed, ['youtube', 'vimeo', 'dailymotion', 'direct_media', 'twitch', 'kick']);
 
   // Create direct_media room via Worker -> routed to DO -> GET state succeeds via DO
   const createRes = await worker.fetch(
