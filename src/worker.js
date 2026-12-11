@@ -1082,7 +1082,8 @@ async function handleStream(request, env, fileId) {
   }
 
   const totalSize = meta.size;
-  const MAX_CHUNK_BYTES = 8 * 1024 * 1024;
+  const parsedChunkMB = parseInt(urlObj.searchParams.get('chunkMB') || '0', 10) || 0;
+  const MAX_CHUNK_BYTES = (parsedChunkMB > 0 ? Math.min(8, Math.max(1, parsedChunkMB)) : 8) * 1024 * 1024;
   const rangeHeader = request.headers.get('range');
 
   if (request.method === 'HEAD') {
@@ -2372,36 +2373,61 @@ export default {
       if (env && env.ASSETS) {
         const assetUrl = new URL(`/media_cache/${fileId}/meta.json`, request.url);
         const assetRes = await env.ASSETS.fetch(new Request(assetUrl.toString()));
-        if (assetRes.ok) {
-          const data = await assetRes.json();
-          return jsonResponse(data);
+        const contentType = (assetRes.headers.get('content-type') || '').toLowerCase();
+        // Com not_found_handling: "single-page-application", arquivos ausentes voltam 200 text/html (index.html).
+        if (assetRes.ok && contentType.includes('application/json')) {
+          try {
+            const data = await assetRes.json();
+            if (data && typeof data === 'object') {
+              return jsonResponse(data);
+            }
+          } catch (_) {}
+        } else {
+          await assetRes.body?.cancel().catch(() => {});
         }
       }
       const reg = await getMediaRegistry(env, request.url);
       const entry = reg && reg.files && reg.files[fileId];
-      const duration = (entry && entry.durationSec) || 5400;
+      const duration = Number(entry && entry.durationSec) || 0;
+      const interval = duration > 0 && duration <= 1800 ? 5 : 10;
+      let hasStaticSprite = false;
+      if (env && env.ASSETS && entry && entry.hasThumbnailsSprite === true) {
+        const spriteUrl = new URL(`/media_cache/${fileId}/sprite.jpg`, request.url);
+        const spriteRes = await env.ASSETS.fetch(new Request(spriteUrl.toString()));
+        const spriteType = (spriteRes.headers.get('content-type') || '').toLowerCase();
+        hasStaticSprite = Boolean(spriteRes.ok && spriteType.startsWith('image/'));
+        await spriteRes.body?.cancel().catch(() => {});
+      }
       return jsonResponse({
-        available: true,
+        available: hasStaticSprite,
         fileId,
         duration,
-        interval: 10,
-        intervalSeconds: 10,
+        interval,
+        intervalSeconds: interval,
         width: 160,
         height: 90,
-        spriteUrl: `/media_cache/${fileId}/sprite.jpg`,
-        thumb0Url: `/media_cache/${fileId}/thumb_0.jpg`,
-        vttUrl: `/api/videos/${fileId}/thumbnails.vtt`,
-        frameEndpoint: `/api/videos/${fileId}/thumbnails/frame`
+        spriteUrl: hasStaticSprite ? `/media_cache/${fileId}/sprite.jpg` : null,
+        thumb0Url: hasStaticSprite ? `/media_cache/${fileId}/thumb_0.jpg` : null,
+        vttUrl: hasStaticSprite ? `/api/videos/${fileId}/thumbnails.vtt` : null,
+        frameEndpoint: hasStaticSprite ? `/api/videos/${fileId}/thumbnails/frame` : null,
+        clientCaptureSupported: true
       });
     }
 
     const thumbVttMatch = path.match(/^\/api\/videos\/([a-zA-Z0-9_-]+)\/thumbnails\.vtt$/);
     if (thumbVttMatch) {
       const fileId = thumbVttMatch[1];
+      if (!isValidDriveFileId(fileId)) {
+        return new Response('WEBVTT\n\n', {
+          status: 400,
+          headers: { 'Content-Type': 'text/vtt; charset=utf-8' }
+        });
+      }
       if (env && env.ASSETS) {
         const assetUrl = new URL(`/media_cache/${fileId}/thumbnails.vtt`, request.url);
         const assetRes = await env.ASSETS.fetch(new Request(assetUrl.toString()));
-        if (assetRes.ok) {
+        const contentType = (assetRes.headers.get('content-type') || '').toLowerCase();
+        if (assetRes.ok && !contentType.includes('text/html')) {
           return new Response(assetRes.body, {
             status: 200,
             headers: {
@@ -2410,6 +2436,7 @@ export default {
             }
           });
         }
+        await assetRes.body?.cancel().catch(() => {});
       }
       return new Response('WEBVTT\n\n', {
         status: 200,
@@ -2420,18 +2447,24 @@ export default {
     const thumbFrameMatch = path.match(/^\/api\/videos\/([a-zA-Z0-9_-]+)\/thumbnails\/frame$/);
     if (thumbFrameMatch) {
       const fileId = thumbFrameMatch[1];
+      if (!isValidDriveFileId(fileId)) {
+        return jsonResponse({ error: 'ID de arquivo inválido.' }, 400);
+      }
       if (env && env.ASSETS) {
         const thumbUrl = new URL(`/media_cache/${fileId}/thumb_0.jpg`, request.url);
         const assetRes = await env.ASSETS.fetch(new Request(thumbUrl.toString()));
-        if (assetRes.ok) {
+        const contentType = (assetRes.headers.get('content-type') || '').toLowerCase();
+        // Jamais devolver index.html da SPA disfarçado de image/jpeg.
+        if (assetRes.ok && contentType.startsWith('image/')) {
           return new Response(assetRes.body, {
             status: 200,
             headers: {
-              'Content-Type': 'image/jpeg',
+              'Content-Type': contentType,
               'Cache-Control': 'public, max-age=86400'
             }
           });
         }
+        await assetRes.body?.cancel().catch(() => {});
       }
       return jsonResponse({ error: 'Miniatura indisponível.' }, 404);
     }

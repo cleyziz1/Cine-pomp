@@ -959,8 +959,10 @@
     if (m1 && m1[1]) return m1[1];
     const m2 = str.match(/\/gdrive\/stream\/([a-zA-Z0-9_-]+)/);
     if (m2 && m2[1]) return m2[1];
-    const m3 = str.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+    const m3 = str.match(/\/api\/videos\/([a-zA-Z0-9_-]+)\//);
     if (m3 && m3[1]) return m3[1];
+    const m4 = str.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+    if (m4 && m4[1]) return m4[1];
     return null;
   }
 
@@ -1735,6 +1737,9 @@
     } catch (_) {}
     if (drivePreviewIframe && drivePreviewIframe.src !== 'about:blank') {
       drivePreviewIframe.src = 'about:blank';
+    }
+    if (typeof resetSeekPreviewCaptureState === 'function') {
+      resetSeekPreviewCaptureState();
     }
     lastLoadedMediaSignature = '';
   }
@@ -7707,16 +7712,6 @@
         detailRichMeta.classList.add('hidden');
       }
     }
-    const downloadDriveMovieBtn = document.getElementById('downloadDriveMovieBtn');
-    if (downloadDriveMovieBtn) {
-      const dlFileId = movie.driveFileId || extractDriveFileId(movie.rawUrl || movie.streamUrl);
-      if (dlFileId) {
-        downloadDriveMovieBtn.href = `/api/videos/${encodeURIComponent(dlFileId)}/download`;
-        downloadDriveMovieBtn.classList.remove('hidden');
-      } else {
-        downloadDriveMovieBtn.classList.add('hidden');
-      }
-    }
     updateAdminUiVisibility();
     movieDetailModal.classList.remove('hidden');
     mountDetailModalTrailer(movie);
@@ -8882,7 +8877,11 @@
 
   function loadUrlIntoCustomPlayer(url, playbackState, preserveCurrentTime = false) {
     if (!url) return;
+    const prevCustomStreamUrl = activeCustomStreamUrl;
     activeCustomStreamUrl = url;
+    if (prevCustomStreamUrl && prevCustomStreamUrl !== url && typeof resetSeekPreviewCaptureState === 'function') {
+      resetSeekPreviewCaptureState();
+    }
     const loadToken = ++activeLoadSeq;
     isLoadSequenceActive = true;
     hideJoinSessionAutoplayOverlay();
@@ -9457,6 +9456,9 @@
     setNativeError('');
     hideAudioDiagBanner();
     stopCompatSidecarAudio();
+    if (typeof resetSeekPreviewCaptureState === 'function') {
+      resetSeekPreviewCaptureState();
+    }
     if (audioDecodeCheckTimer) {
       clearTimeout(audioDecodeCheckTimer);
       audioDecodeCheckTimer = null;
@@ -10258,17 +10260,525 @@
     }
   });
 
+  const SEEK_PREVIEW_CACHE_MAX = 140;
+  const SEEK_PREVIEW_CANVAS_MAX_W = 240;
+  const SEEK_PREVIEW_CANVAS_MAX_H = 135;
+  const SEEK_PREVIEW_DEBOUNCE_MS = 140;
+  const SEEK_PREVIEW_LOAD_TIMEOUT_MS = 9000;
+  const SEEK_PREVIEW_SEEK_TIMEOUT_MS = 5000;
+
   let thumbFetchDebounceTimer = null;
+  let pendingThumbDebounceKey = '';
   let lastPreviewSnappedSec = -1;
   let lastPreviewFileId = '';
+  let lastPreviewHoverTimeSec = -1;
+  let isSeekPreviewTooltipVisible = false;
+
+  let seekPreviewVideoEl = null;
+  let seekPreviewVideoSrc = '';
+  let seekPreviewVideoFileId = '';
+  let seekPreviewVideoReady = false;
+  let seekPreviewVideoLoadingPromise = null;
+  let seekPreviewVideoBusy = false;
+  let seekPreviewActiveCaptureKey = '';
+  let seekPreviewPendingJob = null;
+  let seekPreviewCaptureToken = 0;
+  let seekPreviewCanvas = null;
+  const seekPreviewFailureCountByFile = new Map();
+  const seekPreviewUnsupportedFiles = new Set();
+
+  function showSeekPreviewImage(srcUrl, fileId, attrs = {}) {
+    if (!seekPreviewImg || !seekPreviewPlaceholder || !srcUrl) return;
+    seekPreviewImg.dataset.previewFileId = String(fileId || '');
+    if (attrs.tileIndex !== undefined) {
+      seekPreviewImg.dataset.tileIndex = String(attrs.tileIndex);
+    } else {
+      delete seekPreviewImg.dataset.tileIndex;
+    }
+    if (attrs.tileTimestamp !== undefined) {
+      seekPreviewImg.dataset.tileTimestamp = String(attrs.tileTimestamp);
+    } else {
+      delete seekPreviewImg.dataset.tileTimestamp;
+    }
+    seekPreviewImg.src = srcUrl;
+    seekPreviewImg.classList.remove('hidden');
+    seekPreviewPlaceholder.classList.add('hidden');
+  }
+
+  function showSeekPreviewPlaceholder(text = 'Prévia da cena') {
+    if (seekPreviewImg) {
+      seekPreviewImg.classList.add('hidden');
+      seekPreviewImg.removeAttribute('src');
+      delete seekPreviewImg.dataset.previewFileId;
+      delete seekPreviewImg.dataset.tileIndex;
+      delete seekPreviewImg.dataset.tileTimestamp;
+    }
+    if (seekPreviewPlaceholder) {
+      seekPreviewPlaceholder.classList.remove('hidden');
+    }
+    if (seekPreviewStatusText) {
+      seekPreviewStatusText.textContent = text;
+    }
+  }
+
+  if (seekPreviewImg && !seekPreviewImg.dataset.errorBound) {
+    seekPreviewImg.dataset.errorBound = '1';
+    seekPreviewImg.addEventListener('error', () => {
+      showSeekPreviewPlaceholder('Prévia de tempo');
+    });
+  }
+
+  function cachePreviewFrame(cacheKey, dataUrl) {
+    if (!cacheKey || !dataUrl) return;
+    if (clientThumbFrameCache.has(cacheKey)) {
+      clientThumbFrameCache.delete(cacheKey);
+    }
+    clientThumbFrameCache.set(cacheKey, dataUrl);
+    while (clientThumbFrameCache.size > SEEK_PREVIEW_CACHE_MAX) {
+      const oldestKey = clientThumbFrameCache.keys().next().value;
+      const oldestVal = clientThumbFrameCache.get(oldestKey);
+      clientThumbFrameCache.delete(oldestKey);
+      if (typeof oldestVal === 'string' && oldestVal.startsWith('blob:')) {
+        try { URL.revokeObjectURL(oldestVal); } catch (_) {}
+      }
+    }
+  }
+
+  function verifyImageUrl(url) {
+    return new Promise((resolve) => {
+      if (!url) return resolve(false);
+      const probe = new Image();
+      probe.onload = () => resolve(Boolean(probe.naturalWidth > 0 && probe.naturalHeight > 0));
+      probe.onerror = () => resolve(false);
+      probe.src = url;
+    });
+  }
+
+  function resolvePreviewStreamUrl(fileId) {
+    const rawCandidate =
+      activeCustomStreamUrl ||
+      (nativeVideo && (nativeVideo.currentSrc || nativeVideo.src)) ||
+      (fileId ? `/api/videos/${encodeURIComponent(fileId)}/stream` : '');
+    if (!rawCandidate || /\.m3u8(\?|$)/i.test(rawCandidate)) return '';
+    try {
+      const parsed = new URL(rawCandidate, window.location.origin);
+      if (parsed.origin !== window.location.origin) return '';
+      if (/^\/api\/(videos\/[a-zA-Z0-9_-]+\/stream|gdrive\/stream\/[a-zA-Z0-9_-]+)$/.test(parsed.pathname)) {
+        parsed.searchParams.set('chunkMB', '2');
+      }
+      return `${parsed.pathname}${parsed.search}`;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function drawVideoFrameToDataUrl(videoEl) {
+    if (!videoEl || videoEl.readyState < 2 || !videoEl.videoWidth || !videoEl.videoHeight) {
+      return null;
+    }
+    try {
+      const vw = videoEl.videoWidth;
+      const vh = videoEl.videoHeight;
+      const scale = Math.min(SEEK_PREVIEW_CANVAS_MAX_W / vw, SEEK_PREVIEW_CANVAS_MAX_H / vh, 1);
+      const cw = Math.max(80, Math.round(vw * scale));
+      const ch = Math.max(45, Math.round(vh * scale));
+      if (!seekPreviewCanvas) {
+        seekPreviewCanvas = document.createElement('canvas');
+      }
+      if (seekPreviewCanvas.width !== cw) seekPreviewCanvas.width = cw;
+      if (seekPreviewCanvas.height !== ch) seekPreviewCanvas.height = ch;
+      const ctx = seekPreviewCanvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(videoEl, 0, 0, cw, ch);
+      const dataUrl = seekPreviewCanvas.toDataURL('image/jpeg', 0.82);
+      if (!dataUrl || !dataUrl.startsWith('data:image/jpeg;base64,') || dataUrl.length < 300) {
+        return null;
+      }
+      return dataUrl;
+    } catch (err) {
+      if (err && err.name === 'SecurityError') {
+        return 'SECURITY_ERROR';
+      }
+      return null;
+    }
+  }
+
+  function resetSeekPreviewCaptureState() {
+    seekPreviewCaptureToken += 1;
+    if (thumbFetchDebounceTimer) {
+      clearTimeout(thumbFetchDebounceTimer);
+      thumbFetchDebounceTimer = null;
+    }
+    pendingThumbDebounceKey = '';
+    seekPreviewPendingJob = null;
+    seekPreviewActiveCaptureKey = '';
+    seekPreviewVideoBusy = false;
+    seekPreviewVideoReady = false;
+    seekPreviewVideoLoadingPromise = null;
+    lastPreviewFileId = '';
+    lastPreviewSnappedSec = -1;
+    lastPreviewHoverTimeSec = -1;
+
+    if (seekPreviewVideoEl) {
+      try {
+        seekPreviewVideoEl.pause();
+        seekPreviewVideoEl.removeAttribute('src');
+        seekPreviewVideoEl.load();
+      } catch (_) {}
+      seekPreviewVideoEl = null;
+    }
+    seekPreviewVideoSrc = '';
+    seekPreviewVideoFileId = '';
+    hideSeekPreviewTooltip();
+    showSeekPreviewPlaceholder('Prévia da cena');
+  }
+
+  function ensureSeekPreviewVideoLoaded(fileId, streamUrl, token) {
+    if (
+      seekPreviewVideoEl &&
+      seekPreviewVideoReady &&
+      !seekPreviewVideoEl.error &&
+      seekPreviewVideoFileId === fileId &&
+      seekPreviewVideoSrc === streamUrl
+    ) {
+      return Promise.resolve(seekPreviewVideoEl);
+    }
+    if (
+      seekPreviewVideoLoadingPromise &&
+      seekPreviewVideoFileId === fileId &&
+      seekPreviewVideoSrc === streamUrl
+    ) {
+      return seekPreviewVideoLoadingPromise;
+    }
+
+    if (seekPreviewVideoEl) {
+      try {
+        seekPreviewVideoEl.pause();
+        seekPreviewVideoEl.removeAttribute('src');
+        seekPreviewVideoEl.load();
+      } catch (_) {}
+    }
+
+    const v = document.createElement('video');
+    v.muted = true;
+    v.defaultMuted = true;
+    v.volume = 0;
+    v.playsInline = true;
+    v.preload = 'metadata';
+    v.setAttribute('playsinline', '');
+    v.setAttribute('muted', '');
+
+    seekPreviewVideoEl = v;
+    seekPreviewVideoFileId = fileId;
+    seekPreviewVideoSrc = streamUrl;
+    seekPreviewVideoReady = false;
+
+    const loadPromise = new Promise((resolve, reject) => {
+      let settled = false;
+      let timer = null;
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        v.removeEventListener('loadedmetadata', onReady);
+        v.removeEventListener('loadeddata', onReady);
+        v.removeEventListener('error', onError);
+      };
+      const onReady = () => {
+        if (settled) return;
+        if (token !== seekPreviewCaptureToken || seekPreviewVideoEl !== v) {
+          settled = true;
+          cleanup();
+          reject(new Error('Preview aborted'));
+          return;
+        }
+        if (v.readyState >= 1 && Number.isFinite(v.duration) && v.duration > 0) {
+          settled = true;
+          cleanup();
+          seekPreviewVideoReady = true;
+          resolve(v);
+        }
+      };
+      const onError = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        seekPreviewVideoReady = false;
+        if (seekPreviewVideoLoadingPromise === loadPromise) seekPreviewVideoLoadingPromise = null;
+        const code = v.error ? v.error.code : 0;
+        const err = new Error(`Preview video load error (${code})`);
+        err.fatalMedia = code === 3 || code === 4;
+        reject(err);
+      };
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        seekPreviewVideoReady = false;
+        if (seekPreviewVideoLoadingPromise === loadPromise) seekPreviewVideoLoadingPromise = null;
+        reject(new Error('Preview video metadata timeout'));
+      }, SEEK_PREVIEW_LOAD_TIMEOUT_MS);
+
+      v.addEventListener('loadedmetadata', onReady);
+      v.addEventListener('loadeddata', onReady);
+      v.addEventListener('error', onError);
+      v.src = streamUrl;
+      v.load();
+    });
+
+    seekPreviewVideoLoadingPromise = loadPromise;
+    return loadPromise;
+  }
+
+  function waitNextPaintOrTimeout(ms = 45) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      setTimeout(finish, ms);
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => finish());
+      }
+    });
+  }
+
+  async function seekAndCapturePreviewFrame(videoEl, targetSec, token) {
+    if (!videoEl || token !== seekPreviewCaptureToken) return null;
+    const dur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 0;
+    if (dur <= 0) return null;
+
+    const minT = Math.min(0.5, dur * 0.05);
+    const maxT = Math.max(minT, dur - 0.5);
+    const clampedTarget = Math.min(maxT, Math.max(minT, Number(targetSec) || 0));
+
+    if (
+      Math.abs((videoEl.currentTime || 0) - clampedTarget) < 0.2 &&
+      videoEl.readyState >= 2 &&
+      videoEl.videoWidth > 0
+    ) {
+      return drawVideoFrameToDataUrl(videoEl);
+    }
+
+    const seekOk = await new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        videoEl.removeEventListener('seeked', onSeeked);
+        videoEl.removeEventListener('loadeddata', onData);
+        videoEl.removeEventListener('canplay', onData);
+        videoEl.removeEventListener('error', onErr);
+      };
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(ok);
+      };
+      let seekedFired = false;
+      const tryComplete = () => {
+        if (token !== seekPreviewCaptureToken) return finish(false);
+        if (seekedFired && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+          finish(true);
+        }
+      };
+      const onSeeked = () => {
+        seekedFired = true;
+        tryComplete();
+      };
+      const onData = () => {
+        tryComplete();
+      };
+      const onErr = () => finish(false);
+
+      timer = setTimeout(() => {
+        if (token === seekPreviewCaptureToken && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+          finish(true);
+        } else {
+          finish(false);
+        }
+      }, SEEK_PREVIEW_SEEK_TIMEOUT_MS);
+
+      videoEl.addEventListener('seeked', onSeeked);
+      videoEl.addEventListener('loadeddata', onData);
+      videoEl.addEventListener('canplay', onData);
+      videoEl.addEventListener('error', onErr);
+
+      try {
+        videoEl.currentTime = clampedTarget;
+      } catch (_) {
+        finish(false);
+      }
+    });
+
+    if (!seekOk || token !== seekPreviewCaptureToken) return null;
+    await waitNextPaintOrTimeout(45);
+    if (token !== seekPreviewCaptureToken) return null;
+    return drawVideoFrameToDataUrl(videoEl);
+  }
+
+  function isMainPlayerBusyForPreview() {
+    return Boolean(
+      isLoadSequenceActive ||
+        playerState === 'loading' ||
+        playerState === 'buffering' ||
+        playerState === 'seeking' ||
+        playerState === 'processing' ||
+        !nativeVideo ||
+        nativeVideo.readyState < 2
+    );
+  }
+
+  async function fetchServerThumbnailFallback(fileId, snapped, cacheKey, token) {
+    if (!fileId || token !== seekPreviewCaptureToken) return false;
+    const meta = clientThumbMetaCache.get(fileId);
+    if (meta && meta.available === false) return false;
+    if (clientThumbFrameCache.get(cacheKey) === 'loading' || clientThumbFrameCache.get(cacheKey) === 'error') {
+      return false;
+    }
+    clientThumbFrameCache.set(cacheKey, 'loading');
+    try {
+      const res = await fetch(`/api/videos/${encodeURIComponent(fileId)}/thumbnails/frame?t=${snapped}`);
+      if (!res.ok) throw new Error('Thumb unavailable');
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.startsWith('image/')) throw new Error('Non-image thumb response');
+      const blob = await res.blob();
+      if (!blob || blob.size < 100) throw new Error('Empty thumb');
+      const objectUrl = URL.createObjectURL(blob);
+      const valid = await verifyImageUrl(objectUrl);
+      if (!valid) {
+        try { URL.revokeObjectURL(objectUrl); } catch (_) {}
+        throw new Error('Undecodable thumb image');
+      }
+      if (token !== seekPreviewCaptureToken) {
+        try { URL.revokeObjectURL(objectUrl); } catch (_) {}
+        return false;
+      }
+      cachePreviewFrame(cacheKey, objectUrl);
+      if (isSeekPreviewTooltipVisible && lastPreviewFileId === fileId && lastPreviewSnappedSec === snapped) {
+        showSeekPreviewImage(objectUrl, fileId, { tileTimestamp: String(snapped) });
+      }
+      return true;
+    } catch (_) {
+      clientThumbFrameCache.set(cacheKey, 'error');
+      return false;
+    }
+  }
+
+  async function pumpSeekPreviewCaptureQueue() {
+    if (seekPreviewVideoBusy) return;
+    seekPreviewVideoBusy = true;
+
+    try {
+      while (seekPreviewPendingJob) {
+        const job = seekPreviewPendingJob;
+        seekPreviewPendingJob = null;
+
+        if (job.token !== seekPreviewCaptureToken) break;
+        if (!isSeekPreviewTooltipVisible) break;
+        if (isMainPlayerBusyForPreview()) break;
+
+        const existing = clientThumbFrameCache.get(job.cacheKey);
+        if (existing && existing !== 'loading' && existing !== 'error') {
+          if (isSeekPreviewTooltipVisible && lastPreviewFileId === job.fileId && lastPreviewSnappedSec === job.snapped) {
+            showSeekPreviewImage(existing, job.fileId, { tileTimestamp: String(job.snapped) });
+          }
+          continue;
+        }
+
+        seekPreviewActiveCaptureKey = job.cacheKey;
+        let captured = null;
+
+        if (job.streamUrl && !seekPreviewUnsupportedFiles.has(job.fileId)) {
+          try {
+            const v = await ensureSeekPreviewVideoLoaded(job.fileId, job.streamUrl, job.token);
+            if (job.token !== seekPreviewCaptureToken) break;
+            const result = await seekAndCapturePreviewFrame(v, job.snapped, job.token);
+            if (result === 'SECURITY_ERROR') {
+              seekPreviewUnsupportedFiles.add(job.fileId);
+            } else if (result) {
+              captured = result;
+              seekPreviewFailureCountByFile.set(job.fileId, 0);
+            } else {
+              const fails = (seekPreviewFailureCountByFile.get(job.fileId) || 0) + 1;
+              seekPreviewFailureCountByFile.set(job.fileId, fails);
+              if (fails >= 3) seekPreviewUnsupportedFiles.add(job.fileId);
+            }
+          } catch (err) {
+            if (job.token !== seekPreviewCaptureToken) break;
+            if (err && err.fatalMedia) {
+              seekPreviewUnsupportedFiles.add(job.fileId);
+            } else {
+              const fails = (seekPreviewFailureCountByFile.get(job.fileId) || 0) + 1;
+              seekPreviewFailureCountByFile.set(job.fileId, fails);
+              if (fails >= 3) seekPreviewUnsupportedFiles.add(job.fileId);
+            }
+          }
+        }
+
+        if (captured && job.token === seekPreviewCaptureToken) {
+          cachePreviewFrame(job.cacheKey, captured);
+          if (isSeekPreviewTooltipVisible && lastPreviewFileId === job.fileId && lastPreviewSnappedSec === job.snapped) {
+            showSeekPreviewImage(captured, job.fileId, { tileTimestamp: String(job.snapped) });
+          }
+        } else if (job.token === seekPreviewCaptureToken) {
+          const fallbackOk = await fetchServerThumbnailFallback(job.fileId, job.snapped, job.cacheKey, job.token);
+          if (
+            !fallbackOk &&
+            isSeekPreviewTooltipVisible &&
+            lastPreviewFileId === job.fileId &&
+            lastPreviewSnappedSec === job.snapped &&
+            seekPreviewImg &&
+            seekPreviewImg.dataset.previewFileId !== job.fileId
+          ) {
+            showSeekPreviewPlaceholder('Prévia de tempo');
+          }
+        }
+
+        seekPreviewActiveCaptureKey = '';
+      }
+    } finally {
+      seekPreviewActiveCaptureKey = '';
+      seekPreviewVideoBusy = false;
+      if (seekPreviewPendingJob && isSeekPreviewTooltipVisible && !isMainPlayerBusyForPreview()) {
+        pumpSeekPreviewCaptureQueue();
+      }
+    }
+  }
 
   function preloadSpriteImageForFile(fileId, spriteUrl) {
     if (!fileId || !spriteUrl || clientSpriteImageCache.has(fileId)) return;
     clientSpriteImageCache.set(fileId, 'loading');
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    try {
+      const resolved = new URL(spriteUrl, window.location.origin);
+      if (resolved.origin !== window.location.origin) {
+        img.crossOrigin = 'anonymous';
+      }
+    } catch (_) {}
     img.onload = () => {
-      clientSpriteImageCache.set(fileId, img);
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        clientSpriteImageCache.set(fileId, img);
+        if (
+          isSeekPreviewTooltipVisible &&
+          lastPreviewFileId === fileId &&
+          lastPreviewHoverTimeSec >= 0 &&
+          seekPreviewImg &&
+          seekPreviewImg.classList.contains('hidden')
+        ) {
+          const meta = clientThumbMetaCache.get(fileId);
+          const spriteMatch = renderSpriteTileForTimestamp(fileId, lastPreviewHoverTimeSec, meta);
+          if (spriteMatch && spriteMatch.dataUrl) {
+            showSeekPreviewImage(spriteMatch.dataUrl, fileId, {
+              tileIndex: spriteMatch.tileIndex,
+              tileTimestamp: spriteMatch.tileTime
+            });
+          }
+        }
+      } else {
+        clientSpriteImageCache.set(fileId, 'error');
+      }
     };
     img.onerror = () => {
       clientSpriteImageCache.set(fileId, 'error');
@@ -10280,15 +10790,18 @@
     if (!fileId) return;
     const existing = clientThumbMetaCache.get(fileId);
     if (existing) {
-      if (existing.spriteUrl) preloadSpriteImageForFile(fileId, existing.spriteUrl);
+      if (existing.available !== false && existing.spriteUrl) {
+        preloadSpriteImageForFile(fileId, existing.spriteUrl);
+      }
       return;
     }
     try {
       const res = await fetch(`/api/videos/${encodeURIComponent(fileId)}/thumbnails/meta`);
-      if (res.ok) {
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && contentType.includes('application/json')) {
         const meta = await res.json();
         clientThumbMetaCache.set(fileId, meta);
-        if (meta && meta.spriteUrl) {
+        if (meta && meta.available !== false && meta.spriteUrl) {
           preloadSpriteImageForFile(fileId, meta.spriteUrl);
         }
       }
@@ -10296,6 +10809,8 @@
   }
 
   function hideSeekPreviewTooltip() {
+    isSeekPreviewTooltipVisible = false;
+    seekPreviewPendingJob = null;
     if (seekPreviewTooltip) {
       seekPreviewTooltip.classList.add('hidden');
       seekPreviewTooltip.setAttribute('aria-hidden', 'true');
@@ -10304,6 +10819,7 @@
       clearTimeout(thumbFetchDebounceTimer);
       thumbFetchDebounceTimer = null;
     }
+    pendingThumbDebounceKey = '';
   }
 
   function renderSpriteTileForTimestamp(fileId, targetSec, meta) {
@@ -10338,9 +10854,11 @@
       canvas.height = tile.h || tileH;
       const ctx = canvas.getContext('2d');
       ctx.drawImage(img, tile.x || 0, tile.y || 0, tile.w || tileW, tile.h || tileH, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      if (!dataUrl || !dataUrl.startsWith('data:image/jpeg;base64,') || dataUrl.length < 300) return null;
       const tileTime = typeof tile.t === 'number' ? tile.t : 0;
       return {
-        dataUrl: canvas.toDataURL('image/jpeg', 0.85),
+        dataUrl,
         tileIndex: chosenIdx,
         tileTime,
         deltaSec: Math.abs(tileTime - targetSec)
@@ -10356,71 +10874,85 @@
     const snapped = Math.max(0, Math.floor(targetSec / step) * step);
     const cacheKey = `${fileId}:${snapped}`;
 
-    if (lastPreviewFileId === fileId && lastPreviewSnappedSec === snapped) {
-      return;
-    }
     lastPreviewFileId = fileId;
     lastPreviewSnappedSec = snapped;
+    lastPreviewHoverTimeSec = targetSec;
 
+    // Tier 0: quadro exato já em cache (0 ms)
     const cached = clientThumbFrameCache.get(cacheKey);
     if (cached && cached !== 'loading' && cached !== 'error') {
-      seekPreviewImg.src = cached;
-      seekPreviewImg.dataset.tileTimestamp = String(snapped);
-      seekPreviewImg.classList.remove('hidden');
-      seekPreviewPlaceholder.classList.add('hidden');
+      showSeekPreviewImage(cached, fileId, { tileTimestamp: String(snapped) });
       return;
     }
 
-    const meta = clientThumbMetaCache.get(fileId);
-    if (meta && meta.spriteUrl && !clientSpriteImageCache.has(fileId)) {
-      preloadSpriteImageForFile(fileId, meta.spriteUrl);
-    }
-    const spriteMatch = renderSpriteTileForTimestamp(fileId, targetSec, meta);
-    if (spriteMatch && spriteMatch.dataUrl) {
-      seekPreviewImg.src = spriteMatch.dataUrl;
-      seekPreviewImg.dataset.tileIndex = String(spriteMatch.tileIndex);
-      seekPreviewImg.dataset.tileTimestamp = String(spriteMatch.tileTime);
-      seekPreviewImg.classList.remove('hidden');
-      seekPreviewPlaceholder.classList.add('hidden');
-      const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-      if (spriteMatch.deltaSec <= 180 || !isLocal) {
-        clientThumbFrameCache.set(cacheKey, spriteMatch.dataUrl);
+    // Tier 1: se o tempo sob o cursor está próximo do quadro atual do player, captura direta em 0 ms
+    if (
+      nativeVideo &&
+      nativeVideo.readyState >= 2 &&
+      nativeVideo.videoWidth > 0 &&
+      Math.abs((nativeVideo.currentTime || 0) - targetSec) <= 2
+    ) {
+      const liveFrame = drawVideoFrameToDataUrl(nativeVideo);
+      if (liveFrame && liveFrame !== 'SECURITY_ERROR') {
+        cachePreviewFrame(cacheKey, liveFrame);
+        showSeekPreviewImage(liveFrame, fileId, { tileTimestamp: String(snapped) });
         return;
       }
     }
 
-    if (thumbFetchDebounceTimer) clearTimeout(thumbFetchDebounceTimer);
-    
-    if (playerState === 'loading' || playerState === 'buffering' || playerState === 'processing') {
+    // Tier 2: se houver sprite estático carregado, mostra imediatamente enquanto decodifica o quadro exato
+    const meta = clientThumbMetaCache.get(fileId);
+    if (meta && meta.available !== false && meta.spriteUrl && !clientSpriteImageCache.has(fileId)) {
+      preloadSpriteImageForFile(fileId, meta.spriteUrl);
+    }
+    const spriteMatch = renderSpriteTileForTimestamp(fileId, targetSec, meta);
+    if (spriteMatch && spriteMatch.dataUrl) {
+      showSeekPreviewImage(spriteMatch.dataUrl, fileId, {
+        tileIndex: spriteMatch.tileIndex,
+        tileTimestamp: spriteMatch.tileTime
+      });
+      if (spriteMatch.deltaSec <= step) {
+        cachePreviewFrame(cacheKey, spriteMatch.dataUrl);
+        return;
+      }
+    } else if (seekPreviewImg.dataset.previewFileId !== fileId) {
+      showSeekPreviewPlaceholder('Carregando cena...');
+    }
+
+    if (isMainPlayerBusyForPreview()) {
       return;
     }
-    thumbFetchDebounceTimer = setTimeout(async () => {
-      if (clientThumbFrameCache.get(cacheKey) === 'loading') return;
-      clientThumbFrameCache.set(cacheKey, 'loading');
-      if (seekPreviewStatusText) seekPreviewStatusText.textContent = 'Carregando cena...';
 
-      try {
-        const res = await fetch(`/api/videos/${encodeURIComponent(fileId)}/thumbnails/frame?t=${snapped}`);
-        if (!res.ok) throw new Error('Thumb unavailable');
-        const blob = await res.blob();
-        if (!blob || blob.size < 100) throw new Error('Empty thumb');
-        const objectUrl = URL.createObjectURL(blob);
-        clientThumbFrameCache.set(cacheKey, objectUrl);
+    // Não reinicia o debounce se mousemove + pointermove dispararem juntos no mesmo bloco de tempo
+    if (pendingThumbDebounceKey === cacheKey || seekPreviewActiveCaptureKey === cacheKey) {
+      return;
+    }
 
-        if (lastPreviewFileId === fileId && lastPreviewSnappedSec === snapped) {
-          seekPreviewImg.src = objectUrl;
-          seekPreviewImg.classList.remove('hidden');
-          seekPreviewPlaceholder.classList.add('hidden');
-        }
-      } catch (_) {
-        clientThumbFrameCache.set(cacheKey, 'error');
-        if (lastPreviewFileId === fileId && lastPreviewSnappedSec === snapped) {
-          seekPreviewImg.classList.add('hidden');
-          seekPreviewPlaceholder.classList.remove('hidden');
-          if (seekPreviewStatusText) seekPreviewStatusText.textContent = 'Prévia de tempo';
-        }
-      }
-    }, 55);
+    if (thumbFetchDebounceTimer) {
+      clearTimeout(thumbFetchDebounceTimer);
+      thumbFetchDebounceTimer = null;
+    }
+    pendingThumbDebounceKey = cacheKey;
+    const captureToken = seekPreviewCaptureToken;
+    const streamUrl = resolvePreviewStreamUrl(fileId);
+
+    thumbFetchDebounceTimer = setTimeout(() => {
+      thumbFetchDebounceTimer = null;
+      pendingThumbDebounceKey = '';
+      if (captureToken !== seekPreviewCaptureToken || !isSeekPreviewTooltipVisible) return;
+      if (lastPreviewFileId !== fileId || lastPreviewSnappedSec !== snapped) return;
+      if (isMainPlayerBusyForPreview()) return;
+
+      seekPreviewPendingJob = {
+        fileId,
+        cacheKey,
+        streamUrl,
+        snapped,
+        targetSec,
+        token: captureToken
+      };
+      pumpSeekPreviewCaptureQueue();
+    }, SEEK_PREVIEW_DEBOUNCE_MS);
   }
 
   function updateSeekPreviewFromEvent(clientX) {
@@ -10440,22 +10972,30 @@
 
     seekPreviewTooltip.style.left = `${clampedX}px`;
     seekPreviewTime.textContent = formatSeconds(targetSec);
+    isSeekPreviewTooltipVisible = true;
     seekPreviewTooltip.classList.remove('hidden');
     seekPreviewTooltip.setAttribute('aria-hidden', 'false');
 
     const fileId =
-      roomState &&
-      roomState.media &&
-      (roomState.media.driveFileId || extractDriveFileId(roomState.media.rawUrl || roomState.media.streamUrl));
+      (roomState &&
+        roomState.media &&
+        (roomState.media.driveFileId ||
+          extractDriveFileId(
+            roomState.media.rawUrl ||
+              roomState.media.streamUrl ||
+              roomState.media.mediaUrl ||
+              roomState.media.recommendedCustomPlayerUrl
+          ))) ||
+      extractDriveFileId(activeCustomStreamUrl) ||
+      activeCustomStreamUrl ||
+      '';
 
     if (fileId && dur > 0) {
       const meta = clientThumbMetaCache.get(fileId);
       const intervalSec = meta && meta.intervalSeconds ? meta.intervalSeconds : dur > 1800 ? 10 : 5;
       requestSceneThumbnailFrame(fileId, targetSec, intervalSec);
     } else {
-      if (seekPreviewImg) seekPreviewImg.classList.add('hidden');
-      if (seekPreviewPlaceholder) seekPreviewPlaceholder.classList.remove('hidden');
-      if (seekPreviewStatusText) seekPreviewStatusText.textContent = 'Prévia da cena';
+      showSeekPreviewPlaceholder('Prévia da cena');
     }
   }
 
