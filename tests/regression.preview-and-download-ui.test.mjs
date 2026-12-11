@@ -224,7 +224,13 @@ test('Frontend seek preview validates images, binds error fallback, and supports
   assert.ok(appJs.includes('function ensureSeekPreviewVideoLoaded('), 'Client-side hidden video scrubber must exist');
   assert.ok(appJs.includes('function seekAndCapturePreviewFrame('), 'Client-side exact timestamp frame capture must exist');
   assert.ok(appJs.includes('function drawVideoFrameToDataUrl('), 'Canvas frame capture helper must exist');
-  assert.ok(appJs.includes("parsed.searchParams.set('chunkMB', '2')"), 'Preview scrubber must request lightweight 2 MB stream chunks');
+  assert.ok(appJs.includes("parsed.searchParams.set('chunkMB', '4')"), 'Preview scrubber must request bounded 4 MB stream chunks for MKV clusters');
+  assert.ok(appJs.includes("videoEl.preload = 'auto'"), 'Preview scrubber must lift Chromium 128 KB metadata cap during active seeks');
   assert.ok(appJs.includes('function resetSeekPreviewCaptureState('), 'Preview scrubber must clean up on movie change/stop');
+  assert.ok(appJs.includes('function scheduleSeekPreviewPrewarm('), 'Preview video metadata must pre-warm in background after movie loads');
+  assert.ok(appJs.includes('function canCaptureHoverPreview('), 'Active hover preview must not deadlock on transient buffering');
+  assert.ok(appJs.includes('function findNearestCachedPreviewFrame('), 'Nearby cached frame lookup should avoid placeholder flashes');
+  assert.ok(appJs.includes('const SEEK_PREVIEW_LOAD_TIMEOUT_MS = 25000'), 'Metadata timeout must tolerate large 2-4 GB MKV files over Drive');
+  assert.ok(appJs.includes('const SEEK_PREVIEW_SEEK_TIMEOUT_MS = 12000'), 'Seek timeout must tolerate high-bitrate Drive keyframes');
   assert.ok(appJs.includes("seekPreviewTooltip.setAttribute('aria-hidden', 'false')"), 'Tooltip aria-hidden contract preserved');
 });
