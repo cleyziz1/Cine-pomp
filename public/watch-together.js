@@ -1277,8 +1277,9 @@
       this.mountEl.innerHTML = '';
       const iframe = document.createElement('iframe');
       iframe.src = buildLiveEmbedSrc(media);
-      iframe.allow = 'autoplay; fullscreen; picture-in-picture; encrypted-media';
-      iframe.allowFullscreen = true;
+      // Tela cheia só pelo botão da sala (#wtPlayerShell), como no YouTube: evita a "tela cheia pela metade"
+      iframe.allow = 'autoplay; picture-in-picture; encrypted-media';
+      iframe.allowFullscreen = false;
       iframe.setAttribute('scrolling', 'no');
       iframe.title = media.title || (this.provider === 'kick' ? 'Player oficial do Kick' : 'Player oficial da Twitch');
       iframe.onload = () => {
