@@ -1688,6 +1688,61 @@
   cursor: none !important;
 }
 
+/* Player clássico do YouTube em tela cheia: os controles nativos do YouTube
+   ficam no rodapé do vídeo, então o dock da sala vai embaixo (sem sobrepor)
+   e nunca se esconde. */
+.wt-player-shell.wt-classic-yt:fullscreen {
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+.wt-player-shell.wt-classic-yt:fullscreen .wt-player-aspect {
+  position: relative !important;
+  inset: auto !important;
+  flex: 1 1 auto !important;
+  width: 100% !important;
+  height: auto !important;
+  min-height: 0 !important;
+}
+
+.wt-player-shell.wt-classic-yt:fullscreen .wt-controls-dock {
+  position: relative !important;
+  flex: 0 0 auto;
+  background: rgba(6, 7, 11, 0.96);
+  padding: 0.6rem 1.25rem 0.8rem;
+  opacity: 1 !important;
+  transform: none !important;
+  pointer-events: auto !important;
+}
+
+.wt-player-shell.wt-classic-yt:fullscreen .wt-fs-mini-progress {
+  display: none !important;
+}
+
+.wt-player-shell.wt-classic-yt:-webkit-full-screen {
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+.wt-player-shell.wt-classic-yt:-webkit-full-screen .wt-player-aspect {
+  position: relative !important;
+  inset: auto !important;
+  flex: 1 1 auto !important;
+  width: 100% !important;
+  height: auto !important;
+  min-height: 0 !important;
+}
+
+.wt-player-shell.wt-classic-yt:-webkit-full-screen .wt-controls-dock {
+  position: relative !important;
+  flex: 0 0 auto;
+  background: rgba(6, 7, 11, 0.96);
+  padding: 0.6rem 1.25rem 0.8rem;
+  opacity: 1 !important;
+  transform: none !important;
+  pointer-events: auto !important;
+}
+
 .wt-fs-mini-progress {
   display: none;
   position: absolute;
