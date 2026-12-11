@@ -42,8 +42,15 @@
   // 1. Rolagem suave (Lenis) — só no catálogo; modais, fileiras e salas rolam
   //    nativamente.
   // ---------------------------------------------------------------------------
+  // O Lenis só existe enquanto o catálogo está visível. Fora dele (Assistir
+  // Junto, sala de cinema, portal) a instância é destruída: um Lenis apenas
+  // "parado" deixa <html class="lenis-stopped"> com overflow: clip e a página
+  // fica sem barra de rolagem e sem rolar (nem com a roda nem com o clique do meio).
   let lenis = null;
-  if (typeof window.Lenis === 'function') {
+  const lenisAvailable = typeof window.Lenis === 'function';
+
+  function createLenis() {
+    if (lenis || !lenisAvailable) return lenis;
     try {
       lenis = new window.Lenis({
         duration: 1.15,
@@ -58,11 +65,30 @@
           )
       });
       if (ScrollTrigger) lenis.on('scroll', ScrollTrigger.update);
-      gsap.ticker.add((time) => lenis.raf(time * 1000));
-      gsap.ticker.lagSmoothing(0);
     } catch (err) {
       lenis = null;
     }
+    return lenis;
+  }
+
+  function destroyLenis() {
+    if (!lenis) return;
+    try {
+      lenis.destroy();
+    } catch (err) {
+      /* ignora */
+    }
+    lenis = null;
+    document.documentElement.classList.forEach((cls) => {
+      if (cls === 'lenis' || cls.startsWith('lenis-')) document.documentElement.classList.remove(cls);
+    });
+  }
+
+  if (lenisAvailable) {
+    gsap.ticker.add((time) => {
+      if (lenis) lenis.raf(time * 1000);
+    });
+    gsap.ticker.lagSmoothing(0);
   }
 
   function homeVisible() {
@@ -74,9 +100,14 @@
   }
 
   function syncLenis() {
-    if (!lenis) return;
-    if (homeVisible() && !anyModalOpen()) lenis.start();
-    else lenis.stop();
+    if (!lenisAvailable) return;
+    if (!homeVisible()) {
+      destroyLenis();
+      return;
+    }
+    if (!createLenis()) return;
+    if (anyModalOpen()) lenis.stop();
+    else lenis.start();
   }
 
   // Barra de progresso de rolagem no topo do catálogo.
@@ -717,6 +748,7 @@
     let visible = !el.classList.contains('hidden');
     new MutationObserver(() => {
       const now = !el.classList.contains('hidden');
+      syncLenis();
       if (now && !visible) {
         gsap.fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.5, ease: 'power2.out', clearProps: 'opacity,visibility' });
         if (childSel) {
@@ -743,6 +775,8 @@
     heroChange,
     revealRows,
     scrollTrack,
-    lenis
+    get lenis() {
+      return lenis;
+    }
   };
 })();

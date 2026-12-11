@@ -487,7 +487,11 @@
         rel: 0,
         modestbranding: 1,
         controls: nextCustomMode ? 0 : 1,
-        fs: 1,
+        // A tela cheia é sempre a do player da sala (botão "Tela cheia"). A tela
+        // cheia interna do YouTube colocava o iframe sozinho em tela cheia e, ao
+        // repetir sair/entrar, alguns navegadores ficavam num estado "meio tela
+        // cheia" (vídeo esticado na aba com a barra do navegador visível).
+        fs: 0,
         start: startSeconds
       };
       if (nextCustomMode) {
@@ -514,9 +518,11 @@
             try {
               const iframe = typeof this.player.getIframe === 'function' ? this.player.getIframe() : null;
               if (iframe) {
-                iframe.setAttribute('allow', 'autoplay; fullscreen; picture-in-picture; encrypted-media');
-                iframe.setAttribute('allowfullscreen', 'true');
-                iframe.allowFullscreen = true;
+                // Sem permissão de tela cheia no iframe: só o player da sala entra
+                // em tela cheia (tecla "f"/duplo clique do YouTube não prendem mais o iframe).
+                iframe.setAttribute('allow', 'autoplay; picture-in-picture; encrypted-media');
+                iframe.removeAttribute('allowfullscreen');
+                iframe.allowFullscreen = false;
               }
             } catch (_) {}
             if (this.isPlaylistMode && this.player) {
@@ -1792,6 +1798,7 @@
       }
       if (playerShell) {
         playerShell.classList.toggle('wt-custom-player-active', active);
+        playerShell.classList.toggle('wt-classic-yt', isYoutube && !active);
       }
       if (customClickStage) {
         customClickStage.classList.toggle('hidden', !active);
@@ -1874,6 +1881,11 @@
       }
       if (!playerShell || !isFullscreenActive()) {
         if (playerShell) playerShell.classList.remove('wt-fs-hud-hidden');
+        return;
+      }
+      if (playerShell.classList.contains('wt-classic-yt')) {
+        // Player clássico: os controles do YouTube ficam visíveis, nada se esconde.
+        playerShell.classList.remove('wt-fs-hud-hidden');
         return;
       }
       const isPlaying = Boolean(roomState && roomState.playback && roomState.playback.status === 'playing');
@@ -4139,14 +4151,21 @@
       }
     }
 
+    async function exitAnyFullscreen() {
+      if (document.exitFullscreen) await document.exitFullscreen();
+      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+    }
+
     async function toggleFullscreen() {
       if (!playerShell) return;
       try {
-        const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
-        if (isFs) {
-          if (document.exitFullscreen) await document.exitFullscreen();
-          else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+        const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+        if (fsEl === playerShell) {
+          await exitAnyFullscreen();
         } else {
+          // Outro elemento (ex.: iframe do YouTube) preso em tela cheia: sai dele
+          // primeiro e coloca o player inteiro da sala em tela cheia de verdade.
+          if (fsEl) await exitAnyFullscreen();
           if (playerShell.requestFullscreen) await playerShell.requestFullscreen();
           else if (playerShell.webkitRequestFullscreen) playerShell.webkitRequestFullscreen();
           else showOperationalToast('Tela cheia não suportada neste navegador.');
