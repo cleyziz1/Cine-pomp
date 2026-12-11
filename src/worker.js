@@ -2187,7 +2187,7 @@ export default {
           watchTogether: true,
           watchTogetherWebSocket: true,
           watchTogetherDurableObjects: Boolean(env && env.WATCH_TOGETHER_ROOMS),
-          multiProviderEmbed: ['youtube', 'vimeo', 'dailymotion', 'direct_media'],
+          multiProviderEmbed: ['youtube', 'vimeo', 'dailymotion', 'direct_media', 'twitch', 'kick'],
           audiovisualAudit: true
         },
         environment: (env && env.ENVIRONMENT) || 'production',
@@ -3588,7 +3588,8 @@ export default {
       (path === '/filmes' ||
         path.startsWith('/filmes/') ||
         path === '/assistir-junto' ||
-        path.startsWith('/assistir-junto/')) &&
+        path.startsWith('/assistir-junto/') ||
+        path === '/lives') &&
       env &&
       env.ASSETS
     ) {

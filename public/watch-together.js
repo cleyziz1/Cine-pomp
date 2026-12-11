@@ -233,6 +233,14 @@
         if (u.pathname.startsWith('/live/')) return { status: 'youtube', label: 'YouTube Live' };
         return { status: 'youtube', label: 'YouTube (Sync)' };
       }
+      if (/^(www\.|m\.|go\.|player\.|clips\.)?twitch\.tv$/.test(h)) {
+        if (h === 'clips.twitch.tv' || /\/clip\//.test(u.pathname)) return { status: 'youtube', label: 'Clipe Twitch' };
+        if (/^\/videos\//.test(u.pathname)) return { status: 'youtube', label: 'Vídeo Twitch' };
+        return { status: 'youtube', label: '🔴 Twitch Ao Vivo' };
+      }
+      if (/^(www\.|m\.|player\.)?kick\.com$/.test(h)) {
+        return { status: 'youtube', label: '🔴 Kick Ao Vivo' };
+      }
       if (h === 'vimeo.com' || h === 'www.vimeo.com' || h === 'player.vimeo.com') {
         return { status: 'youtube', label: 'Vimeo (Sync)' };
       }
@@ -323,6 +331,9 @@
     if (cleanPath === '/assistir-junto') {
       return { isWatchTogetherRoute: true, roomId: '' };
     }
+    if (cleanPath === '/lives') {
+      return { isWatchTogetherRoute: true, roomId: '', mode: 'lives' };
+    }
     const m = cleanPath.match(/^\/assistir-junto\/([A-Za-z0-9-]+)$/);
     if (m) {
       return { isWatchTogetherRoute: true, roomId: m[1].toUpperCase() };
@@ -410,7 +421,10 @@
         : 0;
       const videoId = String(media.videoId || '').trim();
       const hasValid11CharVideoId = /^[A-Za-z0-9_-]{11}$/.test(videoId);
-      const startSeconds = Math.max(0, Math.floor(Number(options.startSeconds) || 0));
+      // Live do YouTube: sem seek sincronizado (cada um fica no ponto ao vivo) e com controles nativos
+      const isLive = !isPlaylist && media.contentType === 'live';
+      this.capabilities = isLive ? { sync: false, syncLevel: 'live', live: true } : null;
+      const startSeconds = isLive ? 0 : Math.max(0, Math.floor(Number(options.startSeconds) || 0));
 
       // Se já temos um player pronto, só reutilizamos se o modo (VIDEO vs PLAYLIST), modo de controles e a playlistId forem idênticos.
       // Ao trocar PLAYLIST <-> VIDEO, modo de controles ou entre playlists diferentes, recriamos a instância para limpar a fila interna do YouTube.
@@ -1215,7 +1229,91 @@
     }
   }
 
+  // Lives da Twitch / Kick: player oficial incorporado. Numa live todos já estão no ponto ao vivo,
+  // então não há Play/Pause/Seek sincronizado (mesmo modelo "embed_only" do Dailymotion).
+  function buildLiveEmbedSrc(media) {
+    const id = encodeURIComponent(String(media.videoId || ''));
+    if (media.provider === 'kick') {
+      return `https://player.kick.com/${id}?autoplay=true`;
+    }
+    const parent = encodeURIComponent(window.location.hostname || 'localhost');
+    if (media.contentType === 'clip') {
+      return `https://clips.twitch.tv/embed?clip=${id}&parent=${parent}&autoplay=true`;
+    }
+    if (media.contentType === 'vod') {
+      return `https://player.twitch.tv/?video=v${id}&parent=${parent}&autoplay=true`;
+    }
+    return `https://player.twitch.tv/?channel=${id}&parent=${parent}&autoplay=true`;
+  }
+
+  class LiveEmbedAdapter {
+    constructor(provider, mountEl, callbacks = {}) {
+      this.provider = provider;
+      this.capabilities = {
+        embed: true,
+        play: false,
+        pause: false,
+        seek: false,
+        duration: false,
+        currentTime: false,
+        events: false,
+        sync: false,
+        syncLevel: 'live',
+        live: true
+      };
+      this.mountEl = mountEl;
+      this.callbacks = callbacks;
+      this.ready = false;
+      this.destroyed = false;
+    }
+
+    async load(media) {
+      this.mountEl.innerHTML = '';
+      const iframe = document.createElement('iframe');
+      iframe.src = buildLiveEmbedSrc(media);
+      iframe.allow = 'autoplay; fullscreen; picture-in-picture; encrypted-media';
+      iframe.allowFullscreen = true;
+      iframe.setAttribute('scrolling', 'no');
+      iframe.title = media.title || (this.provider === 'kick' ? 'Player oficial do Kick' : 'Player oficial da Twitch');
+      iframe.onload = () => {
+        if (this.destroyed) return;
+        this.ready = true;
+        if (this.callbacks.onReady) this.callbacks.onReady();
+      };
+      this.mountEl.appendChild(iframe);
+    }
+
+    play() {}
+    pause() {}
+    seek() {}
+    getCurrentTime() {
+      return 0;
+    }
+    getDuration() {
+      return 0;
+    }
+    getPlaybackState() {
+      return 'playing';
+    }
+    mute() {}
+    unmute() {}
+    isMuted() {
+      return false;
+    }
+    isPlayingAdHeuristic() {
+      return false;
+    }
+    destroy() {
+      this.destroyed = true;
+      this.ready = false;
+      if (this.mountEl) this.mountEl.innerHTML = '';
+    }
+  }
+
   function createProviderAdapter(provider, mountEl, callbacks) {
+    if (provider === 'twitch' || provider === 'kick') {
+      return new LiveEmbedAdapter(provider, mountEl, callbacks);
+    }
     if (provider === 'youtube') {
       return new YouTubePlayerAdapter(mountEl, callbacks);
     }
@@ -1245,6 +1343,7 @@
     const guestNameInput = document.getElementById('wtGuestNameInput');
     const guestRoomLabel = document.getElementById('wtGuestRoomLabel');
 
+    let entryMode = 'default';
     const urlForm = document.getElementById('wtUrlForm');
     const urlInput = document.getElementById('wtUrlInput');
     const providerPill = document.getElementById('wtProviderPill');
@@ -1560,6 +1659,8 @@
     }
 
     function schedulePauseEnforcement(durationMs = 2400) {
+      // Lives não têm Play/Pause compartilhado: nunca força pausa no player ao vivo
+      if (adapter && adapter.capabilities && adapter.capabilities.live) return;
       if (autoplayCheckTimer) {
         clearTimeout(autoplayCheckTimer);
         autoplayCheckTimer = null;
@@ -1630,7 +1731,8 @@
         state &&
         !state.closed &&
         state.media &&
-        state.media.provider === 'youtube'
+        state.media.provider === 'youtube' &&
+        state.media.contentType !== 'live'
       );
     }
 
@@ -1965,7 +2067,11 @@
     }
 
     function updateUrlPath(roomId) {
-      const targetPath = roomId ? `/assistir-junto/${encodeURIComponent(roomId)}` : '/assistir-junto';
+      const targetPath = roomId
+        ? `/assistir-junto/${encodeURIComponent(roomId)}`
+        : entryMode === 'lives'
+          ? '/lives'
+          : '/assistir-junto';
       if (window.location.pathname !== targetPath) {
         try {
           window.history.pushState({ view: 'watch-together', roomId: roomId || '' }, '', targetPath);
@@ -2310,6 +2416,17 @@
 
       const mediaCaps = (state.media && state.media.capabilities) || (adapter && adapter.capabilities) || null;
       const syncSupported = !mediaCaps || mediaCaps.sync !== false;
+
+      // Sala de live: esconde a linha do tempo/transporte e destaca a aba "Lives" no topo
+      // (links de convite sempre usam /assistir-junto/ID)
+      const isLiveRoom = Boolean(mediaCaps && mediaCaps.live);
+      viewEl.classList.toggle('wt-live-room', isLiveRoom);
+      if (!viewEl.classList.contains('hidden')) {
+        const navLives = document.getElementById('navLivesBtn');
+        const navWt = document.getElementById('navWatchTogetherBtn');
+        if (navLives) navLives.classList.toggle('active', isLiveRoom);
+        if (navWt) navWt.classList.toggle('active', !isLiveRoom);
+      }
 
       if (limitationBanner) {
         if (mediaCaps && mediaCaps.limitationNote) {
@@ -2895,6 +3012,14 @@
                 }
               }
 
+              if (adapter.capabilities && adapter.capabilities.live) {
+                // Live: entra direto no ponto ao vivo, sem depender de Play/Pause da sala
+                sessionState = 'PLAYING';
+                startLivePlayback();
+                updateDebugSnapshot();
+                return;
+              }
+
               if (shouldPlay) {
                 if (target > 1) adapter.seek(target);
                 attemptSynchronizedPlay();
@@ -3005,6 +3130,24 @@
       if (playbackChanged && adapter && adapter.ready) {
         applyPlaybackSnapshotToAdapter(state.playback, forceApply || state.lastPlaybackAction === 'seek');
       }
+    }
+
+    function startLivePlayback() {
+      if (!adapter || !adapter.ready || roomClosedPermanently) return;
+      if (adapter.provider !== 'youtube') return; // Twitch/Kick já iniciam pelo autoplay do iframe
+      clearPauseReinforceTimers();
+      enforcePausedUntil = 0;
+      adapter.play();
+      if (autoplayCheckTimer) clearTimeout(autoplayCheckTimer);
+      autoplayCheckTimer = setTimeout(() => {
+        if (!adapter || !adapter.ready || roomClosedPermanently) return;
+        const st = adapter.getPlaybackState();
+        if (st !== 'playing' && st !== 'buffering') {
+          adapter.mute();
+          adapter.play();
+          if (unmuteSyncBtn) unmuteSyncBtn.classList.remove('hidden');
+        }
+      }, 1150);
     }
 
     function attemptSynchronizedPlay() {
@@ -3818,9 +3961,13 @@
       urlForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         showEntryError('');
-        const rawUrl = (urlInput && urlInput.value || '').trim();
+        const rawUrl = normalizeLiveUrlForEntry((urlInput && urlInput.value || '').trim());
         if (!rawUrl) {
-          showEntryError('Cole o link de um vídeo do YouTube para criar a sessão.');
+          showEntryError(
+            entryMode === 'lives'
+              ? 'Cole o link de uma live da Twitch, do Kick ou do YouTube para criar a sala.'
+              : 'Cole o link de um vídeo do YouTube para criar a sessão.'
+          );
           return;
         }
 
@@ -3829,7 +3976,7 @@
 
         if (submitBtn) {
           submitBtn.disabled = true;
-          submitBtn.textContent = 'Validando vídeo...';
+          submitBtn.textContent = entryMode === 'lives' ? 'Abrindo a live...' : 'Validando vídeo...';
         }
         try {
           const apiRes = await safeApiJsonRequest('/api/watch-together/rooms', {
@@ -3863,7 +4010,7 @@
         } finally {
           if (submitBtn) {
             submitBtn.disabled = false;
-            submitBtn.textContent = '▶ Criar sala e assistir';
+            submitBtn.textContent = entryMode === 'lives' ? '🔴 Criar sala da live' : '▶ Criar sala e assistir';
           }
         }
       });
@@ -4484,6 +4631,7 @@
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible') return;
       if (!roomState || roomState.closed || roomClosedPermanently || !adapter || !adapter.ready) return;
+      if (adapter.capabilities && adapter.capabilities.live) return;
       if (roomState.playback && roomState.playback.status === 'paused') {
         if (adapter.getPlaybackState() === 'playing') {
           setRemoteGuard(900);
@@ -4510,11 +4658,48 @@
       });
     }
 
+    const DEFAULT_URL_PLACEHOLDER = urlInput ? urlInput.getAttribute('placeholder') || '' : '';
+    function setEntryMode(mode) {
+      entryMode = mode === 'lives' ? 'lives' : 'default';
+      viewEl.classList.toggle('is-lives', entryMode === 'lives');
+      viewEl.setAttribute('aria-label', entryMode === 'lives' ? 'Lives' : 'Assistir outros conteúdos');
+      if (urlInput) {
+        urlInput.setAttribute(
+          'placeholder',
+          entryMode === 'lives'
+            ? 'Cole o link da live (twitch.tv/canal, kick.com/canal...)'
+            : DEFAULT_URL_PLACEHOLDER
+        );
+        urlInput.setAttribute('aria-label', entryMode === 'lives' ? 'Link da live' : 'Link do vídeo ou playlist externa');
+      }
+      if (providerPill && !(urlInput && urlInput.value)) {
+        providerPill.textContent = entryMode === 'lives' ? 'Ao vivo' : 'Multiplataforma';
+      }
+      if (submitBtn && !submitBtn.disabled) {
+        submitBtn.textContent = entryMode === 'lives' ? '🔴 Criar sala da live' : '▶ Criar sala e assistir';
+      }
+    }
+
+    // Na aba Lives, um link comum de vídeo do YouTube é tratado como transmissão ao vivo
+    function normalizeLiveUrlForEntry(rawUrl) {
+      if (entryMode !== 'lives') return rawUrl;
+      try {
+        const u = new URL(/^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`);
+        const h = u.hostname.toLowerCase().replace(/^(www\.|m\.)/, '');
+        let id = '';
+        if (h === 'youtube.com' && u.pathname === '/watch') id = u.searchParams.get('v') || '';
+        else if (h === 'youtu.be') id = u.pathname.split('/').filter(Boolean)[0] || '';
+        if (/^[A-Za-z0-9_-]{11}$/.test(id)) return `https://www.youtube.com/live/${id}`;
+      } catch (_) {}
+      return rawUrl;
+    }
+
     // API pública de integração com o roteador principal em public/app.js
     const api = {
       isWatchTogetherPath: getRouteWatchTogetherInfo,
-      async enterView({ roomId = '', pushUrl = true } = {}) {
+      async enterView({ roomId = '', pushUrl = true, mode = 'default' } = {}) {
         viewEl.classList.remove('hidden');
+        setEntryMode(mode);
         const routeInfo = getRouteWatchTogetherInfo();
         const targetRoomId = roomId || routeInfo.roomId || activeRoomId;
 

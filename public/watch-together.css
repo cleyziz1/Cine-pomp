@@ -1946,3 +1946,45 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ===================== ABA LIVES (Twitch / Kick / YouTube ao vivo) ===================== */
+.wt-view:not(.is-lives) .wt-mode-lives-only,
+.wt-view.is-lives .wt-mode-default-only {
+  display: none !important;
+}
+.wt-mode-lives-only {
+  display: contents;
+}
+.wt-view.is-lives .wt-supported-chips.wt-mode-lives-only {
+  display: flex;
+}
+.nav-live-dot {
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-right: 0.4rem;
+  border-radius: 50%;
+  background: #ff3b3b;
+  box-shadow: 0 0 0 0 rgba(255, 59, 59, 0.6);
+  vertical-align: middle;
+  animation: wt-live-pulse 1.8s ease-out infinite;
+}
+.wt-entry-badge-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+}
+@keyframes wt-live-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(255, 59, 59, 0.55); }
+  70% { box-shadow: 0 0 0 0.45rem rgba(255, 59, 59, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(255, 59, 59, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nav-live-dot { animation: none; }
+}
+/* Sala de live: não há linha do tempo nem Play/Pause compartilhado */
+.wt-view.wt-live-room .wt-timeline-row,
+.wt-view.wt-live-room .wt-transport-group,
+.wt-view.wt-live-room #wtResyncBtn {
+  display: none !important;
+}

@@ -1048,8 +1048,10 @@
   const entryPortalView = document.getElementById('entryPortalView');
   const navPortalBtn = document.getElementById('navPortalBtn');
   const navWatchTogetherBtn = document.getElementById('navWatchTogetherBtn');
+  const navLivesBtn = document.getElementById('navLivesBtn');
   const portalCardMovies = document.getElementById('portalCardMovies');
   const portalCardWatchTogether = document.getElementById('portalCardWatchTogether');
+  const portalCardLives = document.getElementById('portalCardLives');
   const roomPillEl = document.querySelector('.room-pill');
 
   let hasLoadedMoviesCatalog = false;
@@ -1773,6 +1775,7 @@
       navCatalogBtn.classList.remove('active');
       navCinemaRoomBtn.classList.remove('active');
       if (navWatchTogetherBtn) navWatchTogetherBtn.classList.remove('active');
+      if (navLivesBtn) navLivesBtn.classList.remove('active');
       updateBrowserRoute('/', pushUrl);
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
@@ -1782,24 +1785,25 @@
     if (entryPortalView) entryPortalView.classList.add('hidden');
     if (navPortalBtn) navPortalBtn.classList.remove('active');
 
-    if (view === 'watch-together') {
-      
+    if (view === 'watch-together' || view === 'lives') {
+      const isLives = view === 'lives';
       stopMoviePlaybackQuietly();
       document.body.classList.remove('experience-movies');
       document.body.classList.add('experience-watch-together');
-      document.title = 'Pompeia — Assistir Outros Conteúdos';
+      document.title = isLives ? 'Pompeia — Lives' : 'Pompeia — Assistir Outros Conteúdos';
 
       streamingHomeView.classList.add('hidden');
       cinemaRoomView.classList.add('hidden');
       navCatalogBtn.classList.remove('active');
       navCinemaRoomBtn.classList.remove('active');
-      if (navWatchTogetherBtn) navWatchTogetherBtn.classList.add('active');
+      if (navWatchTogetherBtn) navWatchTogetherBtn.classList.toggle('active', !isLives);
+      if (navLivesBtn) navLivesBtn.classList.toggle('active', isLives);
       if (lobbyModal && !lobbyModal.classList.contains('hidden')) {
         lobbyModal.classList.add('hidden');
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
       if (window.CineWatchTogether) {
-        window.CineWatchTogether.enterView({ ...options, pushUrl });
+        window.CineWatchTogether.enterView({ ...options, pushUrl, mode: isLives ? 'lives' : 'default' });
       }
       return;
     }
@@ -1812,6 +1816,7 @@
       window.CineWatchTogether.leaveView();
     }
     if (navWatchTogetherBtn) navWatchTogetherBtn.classList.remove('active');
+      if (navLivesBtn) navLivesBtn.classList.remove('active');
 
     ensureMoviesCatalogLoaded();
 
@@ -1864,6 +1869,9 @@
   if (navWatchTogetherBtn) {
     navWatchTogetherBtn.addEventListener('click', () => switchMainView('watch-together', { pushUrl: true }));
   }
+  if (navLivesBtn) {
+    navLivesBtn.addEventListener('click', () => switchMainView('lives', { pushUrl: true }));
+  }
   playerBackToCatalogBtn.addEventListener('click', () => switchMainView('catalog', { pushUrl: true }));
 
   if (portalCardMovies) {
@@ -1890,6 +1898,18 @@
     });
   }
 
+  if (portalCardLives) {
+    portalCardLives.addEventListener('click', (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+      portalCardLives.classList.add('is-activating');
+      setTimeout(() => {
+        portalCardLives.classList.remove('is-activating');
+        switchMainView('lives', { pushUrl: true });
+      }, 90);
+    });
+  }
+
   if (roomPillEl && lobbyModal) {
     roomPillEl.style.cursor = 'pointer';
     roomPillEl.addEventListener('click', () => {
@@ -1906,7 +1926,7 @@
     if (window.CineWatchTogether) {
       const wtInfo = window.CineWatchTogether.isWatchTogetherPath(pathname);
       if (wtInfo && wtInfo.isWatchTogetherRoute) {
-        switchMainView('watch-together', { roomId: wtInfo.roomId, pushUrl: false });
+        switchMainView(wtInfo.mode === 'lives' ? 'lives' : 'watch-together', { roomId: wtInfo.roomId, pushUrl: false });
         return true;
       }
     }

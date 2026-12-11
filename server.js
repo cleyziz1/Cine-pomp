@@ -362,7 +362,7 @@ app.get('/api/health', (_req, res) => {
       entryPortal: true,
       watchTogether: true,
       watchTogetherWebSocket: true,
-      multiProviderEmbed: ['youtube', 'vimeo', 'dailymotion', 'direct_media'],
+      multiProviderEmbed: ['youtube', 'vimeo', 'dailymotion', 'direct_media', 'twitch', 'kick'],
       audiovisualAudit: true
     },
     environment: process.env.NODE_ENV || 'development',
@@ -5355,7 +5355,7 @@ app.use((err, req, res, next) => {
 });
 
 // Rotas SPA internas para /filmes e /assistir-junto sem recarregar nem quebrar assets
-app.get(['/filmes', '/filmes/*', '/assistir-junto', '/assistir-junto/:roomId'], (_req, res) => {
+app.get(['/filmes', '/filmes/*', '/assistir-junto', '/assistir-junto/:roomId', '/lives'], (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
