@@ -19,7 +19,7 @@ test('capas embutidas ganham URL versionada pelo conteúdo (cache longo sem serv
 test('catálogo de Filmes começa a baixar no <head> e é reaproveitado pelo app', () => {
   assert.ok(indexHtml.includes('window.__cpCatalogPrefetch = fetch('));
   assert.ok(indexHtml.includes('<link rel="preconnect" href="https://image.tmdb.org">'));
-  assert.ok(appJs.includes('window.__cpCatalogPrefetch = null;'));
+  assert.ok(appJs.includes('window.__cpCatalogPrefetchAt = 0;'));
   assert.ok(appJs.includes("const CATALOG_SNAPSHOT_KEY = 'cine_pompeia_catalog_snapshot_v1';"));
 });
 
