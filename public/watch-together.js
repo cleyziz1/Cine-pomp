@@ -264,8 +264,12 @@
     let avatar = '🎬';
     try {
       name = localStorage.getItem('cine_pompeia_name') || '';
+      // Conta logada (account.js) define o personagem; sem conta, vale o avatar escolhido no lobby.
+      const accountAvatar = localStorage.getItem('cp_account_token') ? localStorage.getItem('cp_user_avatar') : '';
       const activeAvatarBtn = document.querySelector('#avatarPicker .avatar-btn.active');
-      if (activeAvatarBtn && activeAvatarBtn.dataset.avatar) {
+      if (accountAvatar) {
+        avatar = accountAvatar;
+      } else if (activeAvatarBtn && activeAvatarBtn.dataset.avatar) {
         avatar = activeAvatarBtn.dataset.avatar;
       }
     } catch (_) {}
@@ -4442,7 +4446,7 @@
         } catch (_) {}
         const roomToJoin = pendingInviteRoomId;
         pendingInviteRoomId = '';
-        await enterRoomSession(roomToJoin, { name: chosenName, avatar: '🍿' });
+        await enterRoomSession(roomToJoin, { name: chosenName, avatar: getSavedUserProfile().avatar || '🍿' });
       });
     }
 

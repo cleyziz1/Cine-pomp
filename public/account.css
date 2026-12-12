@@ -1,0 +1,204 @@
+/* Cine Pompeia — tela de login/cadastro e chip da conta */
+.cp-auth-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  overflow-y: auto;
+  background:
+    radial-gradient(circle at 20% 10%, rgba(245, 197, 24, 0.14), transparent 45%),
+    radial-gradient(circle at 85% 90%, rgba(232, 52, 60, 0.16), transparent 50%),
+    rgba(5, 6, 10, 0.86);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.cp-auth-gate.is-open { display: flex; }
+html.cp-auth-open, html.cp-auth-open body { overflow: hidden; }
+
+.cp-auth-card {
+  width: min(640px, 100%);
+  margin: auto;
+  padding: 28px 28px 22px;
+  border-radius: 22px;
+  background: linear-gradient(180deg, rgba(24, 26, 36, 0.96), rgba(12, 13, 19, 0.98));
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+  color: #f3f4f8;
+  font-family: inherit;
+}
+.cp-auth-brand {
+  font-weight: 900;
+  letter-spacing: 0.28em;
+  font-size: 1.05rem;
+  color: var(--accent, #f5c518);
+  text-align: center;
+}
+.cp-auth-title {
+  margin: 8px 0 18px;
+  font-size: 1.35rem;
+  font-weight: 700;
+  text-align: center;
+}
+.cp-auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  margin-bottom: 18px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+}
+.cp-auth-gate[data-mode="edit"] .cp-auth-tabs { display: none; }
+.cp-auth-tab {
+  padding: 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #b9bccb;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cp-auth-tab.is-active { background: var(--accent, #f5c518); color: #08090d; }
+
+.cp-auth-form { display: flex; flex-direction: column; gap: 14px; }
+.cp-field { display: flex; flex-direction: column; gap: 6px; font-size: 0.86rem; color: #c9ccd8; }
+.cp-field input {
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #fff;
+  font: inherit;
+  font-size: 1rem;
+}
+.cp-field input:focus { outline: 2px solid var(--accent-ring, rgba(245, 197, 24, 0.62)); border-color: transparent; }
+
+.cp-auth-gate[data-mode="login"] .cp-only-profile { display: none; }
+.cp-auth-gate[data-mode="edit"] .cp-only-auth { display: none; }
+
+.cp-character-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 10px;
+}
+.cp-character {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px 9px;
+  border-radius: 14px;
+  border: 2px solid transparent;
+  background: rgba(255, 255, 255, 0.04);
+  color: #d6d8e2;
+  font: inherit;
+  font-size: 0.72rem;
+  line-height: 1.15;
+  text-align: center;
+  cursor: pointer;
+  transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.cp-character img { width: 64px; height: 64px; border-radius: 16px; display: block; }
+.cp-character:hover { transform: translateY(-2px); background: rgba(255, 255, 255, 0.08); }
+.cp-character.is-selected { border-color: var(--accent, #f5c518); background: rgba(245, 197, 24, 0.12); color: #fff; }
+
+.cp-auth-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(232, 52, 60, 0.14);
+  border: 1px solid rgba(232, 52, 60, 0.4);
+  color: #ffb3b8;
+  font-size: 0.88rem;
+}
+.cp-auth-submit {
+  padding: 13px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--accent, #f5c518);
+  color: #08090d;
+  font: inherit;
+  font-weight: 800;
+  font-size: 1rem;
+  cursor: pointer;
+}
+.cp-auth-submit:disabled { opacity: 0.6; cursor: wait; }
+.cp-auth-secondary {
+  padding: 8px;
+  border: 0;
+  background: transparent;
+  color: #9a9db0;
+  font: inherit;
+  font-size: 0.86rem;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.cp-auth-secondary[hidden] { display: none; }
+
+/* Chip da conta */
+.cp-account-chip { position: relative; display: inline-flex; z-index: 60; }
+.cp-account-chip.is-floating { position: fixed; top: 16px; right: 18px; z-index: 900; }
+.cp-account-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 4px 4px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(14, 15, 22, 0.72);
+  color: #f3f4f8;
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+.cp-account-btn img { width: 32px; height: 32px; border-radius: 50%; }
+.cp-account-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-account-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 220px;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(18, 19, 27, 0.98);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
+}
+.cp-account-menu[hidden] { display: none; }
+.cp-account-who { padding: 8px 10px; color: #9a9db0; font-size: 0.8rem; }
+.cp-account-menu button {
+  display: block;
+  width: 100%;
+  padding: 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #f3f4f8;
+  font: inherit;
+  font-size: 0.88rem;
+  text-align: left;
+  cursor: pointer;
+}
+.cp-account-menu button:hover { background: rgba(255, 255, 255, 0.07); }
+
+/* Logado: a sala de filmes não pede mais nome nem avatar. */
+html.cp-logged-in #lobbyModal .form-group:has(#userNameInput),
+html.cp-logged-in #lobbyModal .form-group:has(#avatarPicker) { display: none; }
+
+@media (max-width: 680px) {
+  .cp-character-grid { grid-template-columns: repeat(4, 1fr); }
+}
+@media (max-width: 560px) {
+  .cp-auth-card { padding: 22px 16px 16px; border-radius: 18px; }
+  .cp-character-grid { grid-template-columns: repeat(3, 1fr); }
+  .cp-character img { width: 56px; height: 56px; }
+  .cp-account-name { display: none; }
+  .cp-account-btn { padding: 3px; }
+}
