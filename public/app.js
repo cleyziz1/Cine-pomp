@@ -3682,6 +3682,10 @@
 
     allDriveMovies = Array.from(mergedMap.values());
     saveLocalMoviesBackup(allDriveMovies);
+    try {
+      window.__pompeiaCatalogMovies = allDriveMovies;
+      window.dispatchEvent(new CustomEvent('pompeia:catalog', { detail: allDriveMovies }));
+    } catch (_) {}
     renderCatalogFromMoviesList(allDriveMovies, category, query);
   }
 
