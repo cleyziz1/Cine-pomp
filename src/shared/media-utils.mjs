@@ -37,7 +37,7 @@ export function buildCorsHeaders(origin, extraOriginsCsv = '') {
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, Range, If-None-Match, X-Request-Id',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, Range, If-None-Match, X-Request-Id, X-Cine-Session',
     'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, ETag, X-Request-Id, Content-Disposition',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin'

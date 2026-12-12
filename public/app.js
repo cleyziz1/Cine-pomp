@@ -11644,6 +11644,14 @@
     } catch (_) {}
   }
 
+  // Login/cadastro (account.js): o nome e o personagem da conta valem para a sala de filmes.
+  window.addEventListener('cp:account', (ev) => {
+    const user = ev && ev.detail && ev.detail.user;
+    if (!user) return;
+    userNameInput.value = user.displayName;
+    selectedAvatar = user.avatar || selectedAvatar;
+  });
+
   avatarPicker.querySelectorAll('.avatar-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       avatarPicker.querySelectorAll('.avatar-btn').forEach((b) => b.classList.remove('active'));

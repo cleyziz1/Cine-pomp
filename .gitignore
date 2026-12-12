@@ -14,3 +14,4 @@ public/dist/
 # Wrangler local
 .dev.vars
 .wrangler/
+.cine-users.json

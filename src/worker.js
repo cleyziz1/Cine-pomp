@@ -1,6 +1,7 @@
 import { FilmRoom } from './film-room.mjs';
 import { isRetiredPwaPath, isStrictStaticPath, validDriveWebhook } from './shared/backend-security.mjs';
 import { RELEASE } from './generated/release.mjs';
+import { ACCOUNT_SESSION_HEADER, createAuthRateLimiter, createD1AccountStore, handleAccountRequest, isAccountPath } from './shared/user-accounts.mjs';
 import { getTmdbAuthEnv, withTmdbEnv } from './shared/tmdb-env.mjs';
 import { applyCatalogTmdbBackfill, fillLockedMovieMetadata, lookupCatalogTmdb, needsLockedMetadata, tmdbVote, verifyCatalogSelection } from './shared/catalog-tmdb.mjs';
 import { catalogArtwork, catalogArtworkHeaders, catalogArtworkImmutableHeaders, compactCatalogArtwork } from './shared/catalog-artwork.mjs';
@@ -321,6 +322,15 @@ function jsonResponse(data, status = 200, extraHeaders = {}) {
 function workerRelease(env) {
   const sha = [env?.RELEASE_SHA, RELEASE.sha].find((value) => /^[a-f0-9]{40}$/.test(String(value || ''))) || null;
   return { sha, branch: RELEASE.branch || null, builtAt: RELEASE.builtAt || null, source: RELEASE.source || null };
+}
+
+const accountRateLimiter = createAuthRateLimiter();
+let accountStoreCache = { db: null, store: null };
+function accountStoreFor(env) {
+  const db = env && env.USERS_DB;
+  if (!db) return null;
+  if (accountStoreCache.db !== db) accountStoreCache = { db, store: createD1AccountStore(db) };
+  return accountStoreCache.store;
 }
 
 function getClientIp(request) {
@@ -2268,6 +2278,27 @@ export default {
 
     if (path === '/api/release' && request.method === 'GET') {
       return jsonResponse({ ...workerRelease(env), environment: env?.ENVIRONMENT || 'production' });
+    }
+
+    // Contas de usuário (login/cadastro com personagem) guardadas no D1 (binding USERS_DB).
+    if (isAccountPath(path)) {
+      let body = null;
+      if (request.method === 'POST' || request.method === 'PATCH') {
+        if (Number(request.headers.get('content-length')) > 8192) {
+          return jsonResponse({ ok: false, code: 'payload_too_large' }, 413);
+        }
+        body = await request.json().catch(() => null);
+      }
+      const result = await handleAccountRequest({
+        method: request.method,
+        path,
+        token: request.headers.get(ACCOUNT_SESSION_HEADER) || '',
+        body,
+        ip: getClientIp(request),
+        store: accountStoreFor(env),
+        limiter: accountRateLimiter
+      });
+      return jsonResponse(result.body, result.status, result.headers || {});
     }
 
     // 0. Autenticação e RBAC (/api/auth/*) com rate limiting + comparação em tempo constante
