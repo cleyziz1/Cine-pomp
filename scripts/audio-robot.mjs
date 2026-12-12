@@ -70,7 +70,7 @@ export function driveDownloadUrl(fileId) {
 const CHUNK = 8 * 1024 * 1024;
 const workerStreamUrl = (fileId) => `${BACKEND}/api/videos/${encodeURIComponent(fileId)}/stream?raw=1`;
 
-async function fetchRange(fileId, start, end, attempt = 0) {
+export async function fetchRange(fileId, start, end, attempt = 0) {
   try {
     const res = await fetch(workerStreamUrl(fileId), { headers: { Range: `bytes=${start}-${end}` } });
     if (res.status !== 206 && !(res.status === 200 && start === 0)) {
@@ -87,7 +87,7 @@ async function fetchRange(fileId, start, end, attempt = 0) {
 }
 
 /** Builds a sparse local copy holding only the first and last 8 MiB (enough for MKV headers and an MP4 moov at the end). */
-async function sparseHeadTail(fileId, target) {
+export async function sparseHeadTail(fileId, target) {
   const head = await fetchRange(fileId, 0, CHUNK - 1);
   const total = head.total || head.bytes.length;
   const fd = fs.openSync(target, 'w');
@@ -110,7 +110,7 @@ async function sparseHeadTail(fileId, target) {
   return total;
 }
 
-async function downloadFull(fileId, target, total) {
+export async function downloadFull(fileId, target, total) {
   const fd = fs.openSync(target, 'w');
   try {
     const starts = [];
