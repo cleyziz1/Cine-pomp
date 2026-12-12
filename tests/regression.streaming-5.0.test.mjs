@@ -578,9 +578,13 @@ test('Pompeia2gether 6.0: Pompeia visual identity, favicon/logo assets, experien
   const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
   assert.match(html, /<title>Pompeia — Streaming &amp; Sessões Sincronizadas<\/title>/);
   assert.match(html, /rel="icon" type="image\/svg\+xml" href="\/favicon\.svg"/);
-  assert.match(html, /src="\/assets\/pompeia-logo\.svg"/);
+  // 2026-12-12: o dono pediu o nome POMPEIA estilizado como logo, sem ícone ao lado,
+  // e o wordmark grande centralizado no portal no lugar de "BEM-VINDO AO POMPEIA".
   assert.match(html, /<span class="brand-logo-wordmark">POMPEIA<\/span>/);
-  assert.match(html, /BEM-VINDO AO POMPEIA/);
+  assert.match(html, /class="portal-wordmark" role="img" aria-label="Pompeia"/);
+  assert.doesNotMatch(html, /BEM-VINDO AO POMPEIA/);
+  assert.match(html, /id="portalFilmsShowcase"/);
+  assert.match(html, /id="portalLiveCarousel"/);
   assert.match(html, /id="wtBackToPortalBtn"/);
 
   // 2. Experience separation rules in portal.css and app.js

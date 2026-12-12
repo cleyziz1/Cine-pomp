@@ -17,12 +17,12 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://www.youtube-nocookie.com" crossorigin>
   <link rel="preconnect" href="https://i.ytimg.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800&family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800;900&family=Cinzel+Decorative:wght@700;900&family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/design-tokens.css?v=9.1.0" />
   <link rel="stylesheet" href="/style.css?v=9.2.0" />
   <link rel="stylesheet" href="/theme-redesign.css?v=9.2.3" />
   <link rel="stylesheet" href="/watch-together.css?v=9.5.0" />
-  <link rel="stylesheet" href="/portal.css?v=9.2.0" />
+  <link rel="stylesheet" href="/portal.css?v=9.3.0" />
   <link rel="stylesheet" href="/motion/cine-motion.css?v=1.0.0" />
   <script src="/env-config.js?v=6.1.0"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
@@ -671,7 +671,6 @@
   <header class="cinema-topbar">
     <div class="topbar-left">
       <div class="logo-mark" id="logoHomeBtn" style="cursor:pointer;" role="button" tabindex="0" aria-label="Ir para o portal inicial do Pompeia">
-        <img src="/assets/pompeia-logo.svg" alt="Logotipo Pompeia" class="brand-logo-svg" width="28" height="28" />
         <span class="brand-logo-wordmark">POMPEIA</span>
       </div>
 
@@ -728,7 +727,11 @@
   <section id="entryPortalView" class="portal-view" aria-label="Portal de entrada do Pompeia">
     <div class="portal-container">
       <div class="portal-header">
-        <span class="portal-welcome">BEM-VINDO AO POMPEIA</span>
+        <div class="portal-wordmark" role="img" aria-label="Pompeia">
+          <span class="portal-wordmark-rule" aria-hidden="true"></span>
+          <span class="portal-wordmark-text" data-text="POMPEIA" aria-hidden="true">POMPEIA</span>
+          <span class="portal-wordmark-rule" aria-hidden="true"></span>
+        </div>
         <h1 class="portal-title">O que vamos assistir hoje?</h1>
         <p class="portal-subtitle">Escolha sua experiência.</p>
       </div>
@@ -752,6 +755,11 @@
                 fetchpriority="high"
               />
             </picture>
+            <div id="portalFilmsShowcase" class="portal-films-showcase" aria-hidden="true">
+              <div class="portal-films-layer"></div>
+              <div class="portal-films-layer"></div>
+              <span class="portal-films-caption"><span class="portal-films-caption-dot"></span><span class="portal-films-caption-title"></span></span>
+            </div>
             <div class="portal-card-scrim" aria-hidden="true"></div>
           </div>
           <div class="portal-card-body">
@@ -790,6 +798,10 @@
                 fetchpriority="high"
               />
             </picture>
+            <div class="portal-yt-brand" aria-hidden="true">
+              <svg class="portal-yt-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="#ff0000" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814z"/><path fill="#fff" d="M9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>
+              <span class="portal-yt-word">YouTube</span>
+            </div>
             <div class="portal-card-scrim" aria-hidden="true"></div>
           </div>
           <div class="portal-card-body">
@@ -817,14 +829,21 @@
           aria-label="Lives — Assista lives da Twitch, do Kick e do YouTube junto com outras pessoas"
         >
           <div class="portal-card-media portal-live-media" aria-hidden="true">
-            <div class="portal-live-screen">
+            <div id="portalLiveCarousel" class="portal-live-carousel" data-platform="twitch">
               <span class="portal-live-badge"><span class="nav-live-dot"></span>AO VIVO</span>
-              <div class="portal-live-bars">
-                <span></span><span></span><span></span><span></span><span></span>
+              <div class="portal-live-slide is-active" data-platform="twitch">
+                <svg class="portal-live-logo" viewBox="0 0 24 24"><path fill="#fff" d="M11.571 4.714h1.715v5.143H11.57zm4.715 0H18v5.143h-1.714zM6 0L1.714 4.286v15.428h5.143V24l4.286-4.286h3.428L22.286 12V0zm14.571 11.143l-3.428 3.428h-3.429l-3 3v-3H6.857V1.714h13.714Z"/></svg>
+                <span class="portal-live-name">Twitch</span>
               </div>
-              <div class="portal-live-platforms">
-                <span>Twitch</span><span>Kick</span><span>YouTube</span>
+              <div class="portal-live-slide" data-platform="kick">
+                <svg class="portal-live-logo" viewBox="0 0 24 24"><path fill="#53fc18" d="M1.333 0h8v5.333H12V2.667h2.667V0h8v8H20v2.667h-2.667v2.666H20V16h2.667v8h-8v-2.667H12v-2.666H9.333V24h-8Z"/></svg>
+                <span class="portal-live-name">KICK</span>
               </div>
+              <div class="portal-live-slide" data-platform="youtube">
+                <svg class="portal-live-logo" viewBox="0 0 24 24" aria-hidden="true"><path fill="#ff0000" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814z"/><path fill="#fff" d="M9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>
+                <span class="portal-live-name">YouTube</span>
+              </div>
+              <div class="portal-live-dots"><span class="is-active"></span><span></span><span></span></div>
             </div>
             <div class="portal-card-scrim"></div>
           </div>
@@ -1638,6 +1657,7 @@
   <script defer src="/vendor/ScrollTrigger.min.js?v=3.15.1"></script>
   <script defer src="/vendor/lenis.min.js?v=1.3.30"></script>
   <script defer src="/motion/cine-motion.js?v=1.0.0"></script>
+  <script defer src="/portal-showcase.js?v=1.0.0"></script>
   <script defer src="/app.js?v=9.5.0"></script>
 </body>
 </html>
