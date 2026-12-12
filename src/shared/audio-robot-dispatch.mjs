@@ -51,23 +51,28 @@ function defaultCache() {
  * (concurrency), então um disparo genérico garante que nenhum filme novo seja descartado.
  * @returns {Promise<{status: string, detail?: string}>}
  */
-export async function requestAudioRobotRun(env, { fileId = '', reason = '', now = Date.now(), fetchImpl = fetch, cache = defaultCache() } = {}) {
+export async function requestAudioRobotRun(env, {
+  fileId = '', reason = '', now = Date.now(), fetchImpl = fetch, cache = defaultCache(),
+  workflow = AUDIO_ROBOT_WORKFLOW, inputs = { max: '5' }
+} = {}) {
   const token = audioRobotToken(env);
   if (!token) return { status: 'no_token' };
+  // Cada robô (áudio, prévias) tem o próprio limite: um disparo de um não segura o outro.
+  const ns = workflow === AUDIO_ROBOT_WORKFLOW ? '' : workflow + ':';
   if (fileId) {
-    const last = await readStamp('file:' + fileId, cache);
+    const last = await readStamp(ns + 'file:' + fileId, cache);
     if (last !== null && last !== 0 && now - last < PER_FILE_INTERVAL_MS) return { status: 'throttled', detail: 'file' };
   }
-  const lastAny = await readStamp('global', cache);
+  const lastAny = await readStamp(ns + 'global', cache);
   if (lastAny && now - lastAny < GLOBAL_INTERVAL_MS) {
     // Uma execução acabou de ser pedida e vai analisar todos os pendentes, inclusive este filme.
-    if (fileId) await writeStamp('file:' + fileId, now, PER_FILE_INTERVAL_MS, cache);
+    if (fileId) await writeStamp(ns + 'file:' + fileId, now, PER_FILE_INTERVAL_MS, cache);
     return { status: 'throttled', detail: 'global' };
   }
-  await writeStamp('global', now, GLOBAL_INTERVAL_MS, cache);
-  if (fileId) await writeStamp('file:' + fileId, now, PER_FILE_INTERVAL_MS, cache);
+  await writeStamp(ns + 'global', now, GLOBAL_INTERVAL_MS, cache);
+  if (fileId) await writeStamp(ns + 'file:' + fileId, now, PER_FILE_INTERVAL_MS, cache);
 
-  const res = await fetchImpl(`https://api.github.com/repos/${AUDIO_ROBOT_REPO}/actions/workflows/${AUDIO_ROBOT_WORKFLOW}/dispatches`, {
+  const res = await fetchImpl(`https://api.github.com/repos/${AUDIO_ROBOT_REPO}/actions/workflows/${workflow}/dispatches`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -76,17 +81,17 @@ export async function requestAudioRobotRun(env, { fileId = '', reason = '', now 
       'User-Agent': 'cine-pompeia-worker',
       'Content-Type': 'application/json'
     },
-    body: JSON.stringify({ ref: 'main', inputs: { max: '5' } })
+    body: JSON.stringify({ ref: 'main', inputs })
   }).catch((error) => ({ ok: false, status: 0, text: async () => String(error?.message || error) }));
   if (res.ok || res.status === 204) {
-    console.log(JSON.stringify({ event: 'audio_robot_dispatched', fileId, reason }));
+    console.log(JSON.stringify({ event: 'audio_robot_dispatched', workflow, fileId, reason }));
     return { status: 'dispatched' };
   }
   // Libera nova tentativa logo, já que nada foi disparado.
-  memory.delete('global');
-  if (fileId) memory.delete('file:' + fileId);
+  memory.delete(ns + 'global');
+  if (fileId) memory.delete(ns + 'file:' + fileId);
   const detail = String(await res.text().catch(() => '')).slice(0, 200);
-  console.warn(JSON.stringify({ event: 'audio_robot_dispatch_failed', status: res.status, detail, reason }));
+  console.warn(JSON.stringify({ event: 'audio_robot_dispatch_failed', workflow, status: res.status, detail, reason }));
   return { status: 'failed', detail: `HTTP ${res.status}` };
 }
 

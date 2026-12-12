@@ -10407,6 +10407,92 @@
   const seekPreviewFailureCountByFile = new Map();
   const seekPreviewUnsupportedFiles = new Set();
 
+  // Prévias densas da barra (estilo Netflix): pacote com um quadro a cada 10 s gerado pelo robô de prévias.
+  // É baixado assim que o filme abre; o hover só troca a imagem, sem buscar nada no Drive.
+  const TRICKPLAY_MAX_FILES = 3;
+  const TRICKPLAY_RETRY_MISSING_MS = 5 * 60 * 1000;
+  const trickplayByFile = new Map();
+
+  function getTrickplayStore(fileId) {
+    const entry = fileId ? trickplayByFile.get(fileId) : null;
+    return entry && entry.store ? entry.store : null;
+  }
+
+  function applyTrickplayAspect(store) {
+    if (!seekPreviewTooltip || !store || !store.header) return;
+    const w = Number(store.header.width) || 0;
+    const h = Number(store.header.height) || 0;
+    if (w > 0 && h > 0) {
+      // Mantém a proporção do filme (2.39:1, 16:9...) sem cortar as laterais da cena.
+      const ratio = Math.min(2.4, Math.max(1.33, w / h));
+      seekPreviewTooltip.style.setProperty('--seek-preview-ar', String(ratio));
+    }
+  }
+
+  function refreshVisibleTrickplayPreview(fileId) {
+    if (!isSeekPreviewTooltipVisible || lastPreviewFileId !== fileId || lastPreviewHoverTimeSec < 0) return;
+    const store = getTrickplayStore(fileId);
+    if (!store) return;
+    const shownIndex = seekPreviewImg ? seekPreviewImg.dataset.tileIndex : undefined;
+    const hit = store.lookup(lastPreviewHoverTimeSec);
+    if (hit && hit.url && String(hit.index) !== shownIndex) {
+      showSeekPreviewImage(hit.url, fileId, { tileIndex: hit.index, tileTimestamp: hit.time });
+    }
+  }
+
+  function ensureTrickplayForFile(fileId) {
+    const driveId = extractDriveFileId(fileId) || fileId;
+    if (!driveId || !/^[a-zA-Z0-9_-]{10,}$/.test(driveId)) return;
+    if (!window.CineTrickplay || typeof window.CineTrickplay.loadTrickplay !== 'function') return;
+    const existing = trickplayByFile.get(driveId);
+    if (existing) {
+      if (existing.status !== 'missing' && existing.status !== 'error') return;
+      if (Date.now() - existing.at < TRICKPLAY_RETRY_MISSING_MS) return;
+    }
+    const entry = { status: 'loading', store: null, at: Date.now() };
+    trickplayByFile.set(driveId, entry);
+    while (trickplayByFile.size > TRICKPLAY_MAX_FILES) {
+      const oldestKey = trickplayByFile.keys().next().value;
+      const oldest = trickplayByFile.get(oldestKey);
+      if (oldest && oldest.store) oldest.store.dispose();
+      trickplayByFile.delete(oldestKey);
+    }
+    window.CineTrickplay.loadTrickplay(`/api/videos/${encodeURIComponent(driveId)}/trickplay.bin`, {
+      onProgress: (store) => {
+        if (trickplayByFile.get(driveId) !== entry) return;
+        if (!entry.store) {
+          entry.store = store;
+          applyTrickplayAspect(store);
+        }
+        entry.status = store.complete() ? 'ready' : 'streaming';
+        refreshVisibleTrickplayPreview(driveId);
+      }
+    }).then((result) => {
+      if (!result || !result.store) {
+        entry.status = 'missing';
+        entry.at = Date.now();
+        return null;
+      }
+      return result.done.then(() => {
+        entry.status = 'ready';
+        refreshVisibleTrickplayPreview(driveId);
+      });
+    }).catch(() => {
+      // Pacote interrompido: o que já chegou continua valendo; sem nada, volta para a captura antiga.
+      entry.status = entry.store && entry.store.size() > 0 ? 'ready' : 'error';
+      entry.at = Date.now();
+    });
+  }
+
+  function tryShowTrickplayPreview(fileId, targetSec) {
+    const store = getTrickplayStore(extractDriveFileId(fileId) || fileId);
+    if (!store) return false;
+    const hit = store.lookup(targetSec);
+    if (!hit || !hit.url) return false;
+    showSeekPreviewImage(hit.url, fileId, { tileIndex: hit.index, tileTimestamp: hit.time });
+    return true;
+  }
+
   function showSeekPreviewImage(srcUrl, fileId, attrs = {}) {
     if (!seekPreviewImg || !seekPreviewPlaceholder || !srcUrl) return;
     seekPreviewImg.dataset.previewFileId = String(fileId || '');
@@ -11053,6 +11139,7 @@
 
   async function preloadThumbnailMetaForVideo(fileId) {
     if (!fileId) return;
+    ensureTrickplayForFile(fileId);
     const existing = clientThumbMetaCache.get(fileId);
     if (existing) {
       if (existing.available !== false && existing.spriteUrl) {
@@ -11177,6 +11264,14 @@
     lastPreviewSnappedSec = snapped;
     lastPreviewHoverTimeSec = targetSec;
 
+    // Tier P: prévias densas do robô (0 ms). Enquanto o pacote ainda chega, mostra o quadro mais próximo
+    // e a troca para o exato acontece sozinha quando ele baixar (refreshVisibleTrickplayPreview).
+    const trickEntry = trickplayByFile.get(extractDriveFileId(fileId) || fileId);
+    if (tryShowTrickplayPreview(fileId, targetSec)) {
+      return;
+    }
+    if (!trickEntry) ensureTrickplayForFile(fileId);
+
     // Tier 0: quadro exato já em cache (0 ms)
     const cached = clientThumbFrameCache.get(cacheKey);
     if (cached && cached !== 'loading' && cached !== 'error') {
@@ -11273,7 +11368,7 @@
     const dur = getEffectiveDuration();
     const targetSec = dur > 0 ? ratio * dur : 0;
 
-    const halfTooltip = 88;
+    const halfTooltip = Math.max(60, (seekPreviewTooltip.offsetWidth || 176) / 2);
     const minX = Math.min(halfTooltip, rect.width / 2);
     const maxX = Math.max(rect.width - halfTooltip, rect.width / 2);
     const clampedX = Math.min(maxX, Math.max(minX, rawX));

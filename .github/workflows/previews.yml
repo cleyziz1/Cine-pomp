@@ -1,0 +1,70 @@
+name: Robô de prévias da barra
+
+# Gera as prévias da barra de tempo (uma miniatura a cada 10 s, estilo Netflix) de cada
+# filme do catálogo e guarda o pacote no Google Drive do dono, para o hover ser instantâneo.
+# Não usa segredos: o Worker confere o token OIDC deste workflow (branch main).
+
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+    inputs:
+      file_id:
+        description: 'ID do arquivo no Drive (vazio = todos os pendentes)'
+        required: false
+        default: ''
+      prefer:
+        description: 'ID de um filme para processar primeiro (usado pelo site)'
+        required: false
+        default: ''
+      max:
+        description: 'Máximo de filmes processados nesta execução'
+        required: false
+        default: '4'
+      fresh:
+        description: 'Refazer as prévias mesmo dos filmes que já têm'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: preview-robot
+  cancel-in-progress: false
+
+jobs:
+  previews:
+    name: Gerar prévias pendentes
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Instalar FFmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Restaurar falhas anteriores do robô
+        uses: actions/cache/restore@v4
+        with:
+          path: .preview-robot-state.json
+          key: preview-robot-state-${{ github.run_id }}
+          restore-keys: preview-robot-state-
+      - name: Gerar prévias
+        env:
+          PREVIEW_ROBOT_FILE_ID: ${{ inputs.file_id }}
+          PREVIEW_ROBOT_PREFER: ${{ inputs.prefer }}
+          PREVIEW_ROBOT_MAX: ${{ inputs.max || '4' }}
+          PREVIEW_ROBOT_FRESH: ${{ inputs.fresh && '1' || '' }}
+        run: node scripts/preview-robot.mjs
+      - name: Salvar falhas do robô
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .preview-robot-state.json
+          key: preview-robot-state-${{ github.run_id }}
