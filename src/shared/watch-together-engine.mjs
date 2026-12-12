@@ -179,6 +179,7 @@ export function computeExpectedPlaybackPosition(playback, nowMs = Date.now()) {
 export const LIVE_SYNC_LEAD_MS = 1500;
 export const LIVE_SYNC_MIN_INTERVAL_MS = 2500;
 export const LIVE_ANCHOR_DRIFT_SEC = 1;
+export const LIVE_ANCHOR_CLOCK_DRIFT_SEC = 0.3;
 
 export function isLiveRoomMedia(media) {
   if (!media) return false;
@@ -210,8 +211,47 @@ function liveMediaKey(media) {
   return media ? `${media.provider || ''}:${media.videoId || ''}` : '';
 }
 
+// liveTime: posição do player do anfitrião. YouTube ao vivo usa segundos desde o início da transmissão;
+// o player próprio do Kick usa o relógio absoluto do vídeo (EXT-X-PROGRAM-DATE-TIME, segundos Unix).
 function readLiveTime(value) {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value < 60 * 60 * 24 * 30 ? value : null;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value < 1e10 ? value : null;
+}
+
+// Tipo da sala: 'live' (aba Lives) ou 'video' (Assistir outros conteúdos). Nunca mistura os dois:
+// uma sala de live só troca para outra live e não tem fila; uma sala de vídeos não aceita lives.
+export function normalizeRoomKind(value) {
+  return value === 'live' || value === 'video' ? value : '';
+}
+
+export function roomKindOf(room) {
+  const kind = normalizeRoomKind(room && room.roomKind);
+  if (kind) return kind;
+  return isLiveRoomMedia(room && room.media) ? 'live' : 'video';
+}
+
+const LIVE_ONLY_PROVIDERS = new Set(['twitch', 'kick']);
+
+function mediaKindMismatch(roomKind, media) {
+  const live = isLiveRoomMedia(media);
+  const realLive = live && (!media.contentType || media.contentType === 'live');
+  if (roomKind === 'live' && !realLive) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'LIVE_ROOM_ONLY',
+      error: 'Esta é uma sala de live: cole o link de uma live (twitch.tv/canal, kick.com/canal ou YouTube ao vivo). Vídeos e playlists ficam em "Assistir outros conteúdos".'
+    };
+  }
+  // Vídeos gravados do YouTube em /live/ continuam valendo em Outros conteúdos; Twitch/Kick ao vivo não
+  if (roomKind === 'video' && live && LIVE_ONLY_PROVIDERS.has(media && media.provider) && (media.contentType === 'live' || !media.contentType)) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'VIDEO_ROOM_ONLY',
+      error: 'Lives ficam na aba Lives. Aqui em "Assistir outros conteúdos" só entram vídeos e playlists.'
+    };
+  }
+  return null;
 }
 
 export class WatchTogetherManager {
@@ -354,6 +394,7 @@ export class WatchTogetherManager {
       lastActivityAt: now,
       maxParticipants: Math.min(HARD_MAX_PARTICIPANTS, Math.max(2, Number(snap.maxParticipants) || this.defaultMaxParticipants)),
       controlMode: snap.controlMode === 'everyone' ? 'everyone' : 'host_only',
+      roomKind: normalizeRoomKind(snap.roomKind) || (isLiveRoomMedia(snap.media) ? 'live' : 'video'),
       sessionState: status === 'playing' ? SESSION_STATES.PLAYING : SESSION_STATES.PAUSED,
       closed: false,
       closedAt: null,
@@ -449,6 +490,7 @@ export class WatchTogetherManager {
     media,
     maxParticipants,
     controlMode = 'host_only',
+    roomKind: requestedRoomKind = '',
     clientSessionId = '',
     clientIp = 'unknown'
   }) {
@@ -459,6 +501,9 @@ export class WatchTogetherManager {
     if (!media || !media.provider || !media.videoId) {
       return { ok: false, status: 400, error: 'Conteúdo inválido para criar a sala.' };
     }
+    const roomKind = normalizeRoomKind(requestedRoomKind) || (isLiveRoomMedia(media) ? 'live' : 'video');
+    const kindError = mediaKindMismatch(roomKind, media);
+    if (kindError) return { ...kindError, status: 400 };
 
     const now = Date.now();
     let roomId = normalizeWatchTogetherRoomId(forcedRoomId) || generateWatchTogetherRoomId();
@@ -484,6 +529,7 @@ export class WatchTogetherManager {
       lastActivityAt: now,
       maxParticipants: clampedMax,
       controlMode: validControlMode,
+      roomKind,
       sessionState: SESSION_STATES.PAUSED,
       closed: false,
       closedAt: null,
@@ -761,6 +807,9 @@ export class WatchTogetherManager {
     if (!room || !participant || room.closed) {
       return { ok: false, status: 403, code: 'FORBIDDEN', error: 'Sala ativa e participação autorizada são necessárias.' };
     }
+    if (roomKindOf(room) === 'live') {
+      return { ok: false, status: 409, code: 'LIVE_ROOM_NO_QUEUE', error: 'Sala de live não tem fila: use "Reproduzir agora" para trocar de live.' };
+    }
     if (!payload.eventId || typeof payload.eventId !== 'string' || payload.eventId.length > 80) {
       return { ok: false, status: 400, code: 'EVENT_ID_REQUIRED', error: 'Informe um identificador único de evento.' };
     }
@@ -889,6 +938,13 @@ export class WatchTogetherManager {
     }
 
     if (action === 'queue_add') {
+      if (roomKindOf(room) === 'live') {
+        return { ok: false, status: 409, code: 'LIVE_ROOM_NO_QUEUE', error: 'Sala de live não tem fila: use "Reproduzir agora" para trocar de live.' };
+      }
+      for (const media of resolvedQueueItems || []) {
+        const kindError = mediaKindMismatch('video', media);
+        if (kindError) return kindError;
+      }
       if (!eventId) return { ok: false, status: 400, code: 'EVENT_ID_REQUIRED', error: 'Identificador do evento obrigatório.' };
       if (!resolvedQueueItems?.length) return { ok: false, status: 400, code: 'INVALID_QUEUE_MEDIA', error: 'Link da fila não resolvido.' };
       const currentQueue = room.queue || [];
@@ -974,7 +1030,9 @@ export class WatchTogetherManager {
         const ls = room.liveSync;
         const expected =
           typeof ls.anchorSec === 'number' && ls.anchorMediaKey === liveMediaKey(room.media) ? ls.anchorSec + Math.max(0, now - (ls.anchorServerMs || now)) / 1000 : null;
-        if (expected === null || Math.abs(hostLiveTime - expected) >= LIVE_ANCHOR_DRIFT_SEC) {
+        // Relógio absoluto (player próprio do Kick, segundos Unix) é preciso: repassa desvios a partir de 0,3 s
+        const driftLimit = hostLiveTime > 1e9 ? LIVE_ANCHOR_CLOCK_DRIFT_SEC : LIVE_ANCHOR_DRIFT_SEC;
+        if (expected === null || Math.abs(hostLiveTime - expected) >= driftLimit) {
           room.liveSync = { ...ls, anchorSec: hostLiveTime, anchorServerMs: now, anchorMediaKey: liveMediaKey(room.media) };
           room.version += 1;
           clockCorrected = true;
@@ -1449,6 +1507,8 @@ export class WatchTogetherManager {
       if (!nextMedia || !nextMedia.provider || (!nextMedia.videoId && !nextMedia.playlistId)) {
         return { ok: false, status: 400, code: 'INVALID_MEDIA', error: 'Novo conteúdo inválido.' };
       }
+      const kindError = mediaKindMismatch(roomKindOf(room), nextMedia);
+      if (kindError) return kindError;
       room.sessionState = SESSION_STATES.PAUSED;
       // Substitui integralmente o conteúdo e limpa qualquer estado residual de playlist anterior se o novo for VIDEO
       room.queueHistory = [];
@@ -1470,7 +1530,7 @@ export class WatchTogetherManager {
       room.lastPlaybackAction = action;
       room.lastEventId = eventId || `video_${now}`;
       room.lastActivityAt = now;
-      const kindLabel = room.media.mediaKind === 'PLAYLIST' ? 'a playlist' : 'o vídeo';
+      const kindLabel = isLiveRoomMedia(room.media) ? 'a live' : room.media.mediaKind === 'PLAYLIST' ? 'a playlist' : 'o vídeo';
       this.pushSystemMessage(room, `${participant.name} trocou para ${kindLabel} "${room.media.title}".`, now);
       return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
     }
@@ -1568,6 +1628,7 @@ export class WatchTogetherManager {
       serverNowMs: now,
       maxParticipants: room.maxParticipants,
       controlMode: room.controlMode,
+      roomKind: roomKindOf(room),
       sessionState: room.closed ? SESSION_STATES.CLOSED : room.sessionState || SESSION_STATES.PAUSED,
       closed: Boolean(room.closed),
       closedAt: room.closedAt || null,

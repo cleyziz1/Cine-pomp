@@ -2222,3 +2222,20 @@
 @media (prefers-reduced-motion: reduce) {
   #wtLiveAutoBtn.is-on .wt-btn-ico { animation: none; }
 }
+
+/* Sala de live: sem fila nem "Adicionar à fila" — só o link da live e "Reproduzir agora" */
+.wt-view.wt-live-room #wtQueuePanel,
+.wt-view.wt-live-room #wtAddToQueueBtn,
+.wt-view.wt-live-room #wtQueueImportStatus {
+  display: none !important;
+}
+.wt-view.wt-live-room #wtPlayNowBtn {
+  background: var(--wt-accent, #f5c518);
+  border-color: var(--wt-accent, #f5c518);
+  color: #111;
+}
+
+/* Qualidade da live (player próprio do Kick) */
+#wtLiveQualityWrap.hidden { display: none !important; }
+.wt-quality-menu { min-width: 150px; }
+.wt-quality-menu .wt-menu-item[aria-checked='true'] { color: #f5c518; }
