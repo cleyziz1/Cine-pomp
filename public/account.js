@@ -238,7 +238,7 @@
     const res = await api(path, { method, body });
     submit.disabled = false;
     if (!res.ok) {
-      if (res.status === 0 || res.status === 503) {
+      if (res.status === 0 || res.status === 404 || res.status >= 500) {
         serviceDown = true;
         gate.querySelector('[data-action="guest"]').hidden = mode === 'edit';
       }
