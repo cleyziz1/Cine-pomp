@@ -172,6 +172,48 @@ export function computeExpectedPlaybackPosition(playback, nowMs = Date.now()) {
   return Math.max(0, expected);
 }
 
+// ===== Sincronia de lives (Twitch / Kick / YouTube ao vivo) =====
+// Quem controla a sala aperta "Sincronizar live": todos reiniciam/ajustam o player no MESMO instante
+// (applyAtMs, relógio do servidor). No YouTube ao vivo também levamos a posição do anfitrião (anchorSec)
+// para alinhar ao segundo; Twitch/Kick não expõem tempo pelo embed, então todos recarregam juntos no ponto ao vivo.
+export const LIVE_SYNC_LEAD_MS = 1500;
+export const LIVE_SYNC_MIN_INTERVAL_MS = 2500;
+export const LIVE_ANCHOR_DRIFT_SEC = 1;
+
+export function isLiveRoomMedia(media) {
+  if (!media) return false;
+  if (media.capabilities && media.capabilities.live === true) return true;
+  return media.contentType === 'live';
+}
+
+function defaultLiveSync() {
+  return { seq: 0, auto: false, applyAtMs: 0, anchorSec: null, anchorServerMs: 0, by: '' };
+}
+
+function serializeLiveSync(room) {
+  const ls = { ...defaultLiveSync(), ...(room.liveSync || {}) };
+  return {
+    seq: ls.seq,
+    auto: Boolean(ls.auto),
+    applyAtMs: ls.applyAtMs,
+    // A âncora só vale para a mesma live em que foi medida (troca de canal zera)
+    anchorSec:
+      typeof ls.anchorSec === 'number' && ls.anchorMediaKey === liveMediaKey(room.media)
+        ? Number(ls.anchorSec.toFixed(3))
+        : null,
+    anchorServerMs: ls.anchorServerMs,
+    by: ls.by
+  };
+}
+
+function liveMediaKey(media) {
+  return media ? `${media.provider || ''}:${media.videoId || ''}` : '';
+}
+
+function readLiveTime(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value < 60 * 60 * 24 * 30 ? value : null;
+}
+
 export class WatchTogetherManager {
   constructor(options = {}) {
     this.rooms = new Map(); // roomId -> roomRecord
@@ -921,6 +963,23 @@ export class WatchTogetherManager {
           clockCorrected = true;
         }
       }
+      const hostLiveTime = readLiveTime(payload.liveTime);
+      if (
+        hostLiveTime !== null &&
+        participant.participantId === room.hostId &&
+        isLiveRoomMedia(room.media) &&
+        room.liveSync &&
+        room.liveSync.auto
+      ) {
+        const ls = room.liveSync;
+        const expected =
+          typeof ls.anchorSec === 'number' && ls.anchorMediaKey === liveMediaKey(room.media) ? ls.anchorSec + Math.max(0, now - (ls.anchorServerMs || now)) / 1000 : null;
+        if (expected === null || Math.abs(hostLiveTime - expected) >= LIVE_ANCHOR_DRIFT_SEC) {
+          room.liveSync = { ...ls, anchorSec: hostLiveTime, anchorServerMs: now, anchorMediaKey: liveMediaKey(room.media) };
+          room.version += 1;
+          clockCorrected = true;
+        }
+      }
       return { ok: true, status: 200, heartbeat: !clockCorrected, clockCorrected, state: this.serializeRoomState(room, now) };
     }
 
@@ -972,6 +1031,52 @@ export class WatchTogetherManager {
         code: 'HOST_ONLY',
         error: 'Apenas o anfitrião pode controlar a reprodução nesta sala.'
       };
+    }
+
+    if (action === 'live_sync' || action === 'live_sync_mode') {
+      if (!isLiveRoomMedia(room.media)) {
+        return { ok: false, status: 400, code: 'NOT_LIVE', error: 'A sincronia de live só funciona com uma live na sala.' };
+      }
+      const ls = { ...defaultLiveSync(), ...(room.liveSync || {}) };
+      if (action === 'live_sync_mode') {
+        ls.auto = Boolean(payload.auto);
+        if (ls.auto) {
+          // Ligar o modo tempo real já dispara uma sincronia para todos
+          ls.seq += 1;
+          ls.applyAtMs = now + LIVE_SYNC_LEAD_MS;
+          ls.anchorSec = readLiveTime(payload.liveTime);
+          ls.anchorServerMs = now;
+          ls.anchorMediaKey = liveMediaKey(room.media);
+          ls.by = participant.name;
+        }
+        room.liveSync = ls;
+        room.version += 1;
+        room.lastEventId = eventId || `live_mode_${now}`;
+        room.lastActivityAt = now;
+        this.pushSystemMessage(
+          room,
+          ls.auto
+            ? `🔴 ${participant.name} ligou a live em tempo real: todos ficam no mesmo ponto automaticamente.`
+            : `${participant.name} desligou a sincronia automática da live.`,
+          now
+        );
+        return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
+      }
+      if (ls.applyAtMs && now < ls.applyAtMs - LIVE_SYNC_LEAD_MS + LIVE_SYNC_MIN_INTERVAL_MS) {
+        return { ok: true, status: 200, unchanged: true, state: this.serializeRoomState(room, now) };
+      }
+      ls.seq += 1;
+      ls.applyAtMs = now + LIVE_SYNC_LEAD_MS;
+      ls.anchorSec = readLiveTime(payload.liveTime);
+      ls.anchorServerMs = now;
+      ls.anchorMediaKey = liveMediaKey(room.media);
+      ls.by = participant.name;
+      room.liveSync = ls;
+      room.version += 1;
+      room.lastEventId = eventId || `live_sync_${now}`;
+      room.lastActivityAt = now;
+      if (!payload.automatic) this.pushSystemMessage(room, `🔴 ${participant.name} sincronizou a live para todos.`, now);
+      return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
     }
 
     if (action === 'queue_remove' || action === 'queue_reorder') {
@@ -1478,6 +1583,7 @@ export class WatchTogetherManager {
       currentQueueItemId: this.getCurrentQueueItemId(room),
       queue: (room.queue || []).map(({ id, media, addedBy }) => ({ id, media: { ...media }, addedBy })),
       lastEventId: room.lastEventId,
+      liveSync: serializeLiveSync(room),
       media: { ...room.media },
       playback: {
         ...room.playback,

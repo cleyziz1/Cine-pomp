@@ -1301,6 +1301,7 @@
     }
 
     async load(media) {
+      this.media = media;
       this.mountEl.innerHTML = '';
       const iframe = document.createElement('iframe');
       iframe.src = buildLiveEmbedSrc(media);
@@ -1336,6 +1337,16 @@
     }
     isPlayingAdHeuristic() {
       return false;
+    }
+    // Sincronia de live: recarrega o player oficial para entrar no ponto ao vivo neste exato instante.
+    // Como todos recarregam no mesmo horário do servidor, a sala inteira fica no mesmo ponto da transmissão.
+    resyncLive() {
+      if (this.destroyed || this.suspendedSrc || !this.media) return false;
+      const iframe = this.mountEl && this.mountEl.querySelector('iframe');
+      if (!iframe) return false;
+      iframe.src = 'about:blank';
+      iframe.src = buildLiveEmbedSrc(this.media);
+      return true;
     }
     // Lives não têm pause pela API do embed: a única forma de calar o som é descarregar o iframe.
     suspend() {
@@ -1433,6 +1444,9 @@
     const forwardBtn = document.getElementById('wtForwardBtn');
     const resyncBtn = document.getElementById('wtResyncBtn');
     const controlModeBtn = document.getElementById('wtControlModeBtn');
+    const liveSyncBtn = document.getElementById('wtLiveSyncBtn');
+    const liveAutoBtn = document.getElementById('wtLiveAutoBtn');
+    const liveSyncNotice = document.getElementById('wtLiveSyncNotice');
     const changeVideoToggleBtn = document.getElementById('wtChangeVideoToggleBtn');
     const changeVideoBar = document.getElementById('wtChangeVideoBar');
     const changeVideoInput = document.getElementById('wtChangeVideoInput');
@@ -2225,6 +2239,7 @@
         clearInterval(hostSyncTimer);
         hostSyncTimer = null;
       }
+      stopLiveSyncTimers();
       if (clockRecalTimer) {
         clearInterval(clockRecalTimer);
         clockRecalTimer = null;
@@ -3027,7 +3042,9 @@
 
       if (state.closed) {
         sessionState = 'CLOSED';
+        stopLiveSyncTimers();
         renderRoomMetadataAndSocial(state);
+        renderLiveSyncControls(state);
         return;
       }
 
@@ -3044,6 +3061,7 @@
       }
 
       renderRoomMetadataAndSocial(state);
+      handleLiveSyncState(state);
 
       const expectedSec = computeServerExpectedSec(state.playback);
 
@@ -3256,6 +3274,241 @@
 
       if (playbackChanged && adapter && adapter.ready) {
         applyPlaybackSnapshotToAdapter(state.playback, forceApply || state.lastPlaybackAction === 'seek');
+      }
+    }
+
+    // ============================================================================
+    // SINCRONIA DE LIVES (Twitch / Kick / YouTube ao vivo)
+    // "Sincronizar live": o servidor marca um instante (applyAtMs) e todos ajustam o player juntos.
+    //  - YouTube ao vivo: vai para a posição do anfitrião (anchorSec) — alinhamento ao segundo.
+    //  - Twitch / Kick: o embed não expõe tempo, então todos recarregam o player no mesmo instante
+    //    e entram juntos no ponto ao vivo.
+    // "Tempo real" (auto): YouTube corrige quem se afastar mais de 1,5 s do anfitrião; Twitch/Kick
+    //  sincronizam de novo quando alguém entra na sala e a cada 10 minutos.
+    // ============================================================================
+    const LIVE_AUTO_TICK_MS = 2000;
+    const LIVE_AUTO_DRIFT_SEC = 1.5;
+    const LIVE_AUTO_SEEK_COOLDOWN_MS = 5000;
+    const LIVE_HOST_ANCHOR_MS = 3000;
+    const LIVE_EMBED_AUTO_RESYNC_MS = 10 * 60 * 1000;
+    const LIVE_EMBED_JOIN_RESYNC_DELAY_MS = 4000;
+    const LIVE_SYNC_STALE_MS = 5000;
+    let liveSyncRoomId = '';
+    let lastLiveSyncSeq = null;
+    let liveSyncApplyTimer = null;
+    let liveAutoTimer = null;
+    let liveJoinResyncTimer = null;
+    let liveNoticeTimer = null;
+    let liveLastAutoSeekAt = 0;
+    let liveLastHostAnchorAt = 0;
+    let liveLastEmbedSyncAt = 0;
+    let liveKnownParticipantIds = null;
+
+    function isLiveState(state) {
+      const media = state && state.media;
+      if (!media) return false;
+      return Boolean((media.capabilities && media.capabilities.live) || media.contentType === 'live');
+    }
+
+    function estimatedServerNowMs() {
+      return Date.now() + serverClockOffsetMs;
+    }
+
+    function liveAnchorTargetSec(ls) {
+      if (!ls || typeof ls.anchorSec !== 'number') return null;
+      const nowMs = estimatedServerNowMs();
+      const ref = Number(ls.anchorServerMs) || nowMs;
+      return ls.anchorSec + Math.max(0, nowMs - ref) / 1000;
+    }
+
+    function readMyLiveTime() {
+      if (!adapter || !adapter.ready || adapter.provider !== 'youtube') return undefined;
+      if (!adapter.capabilities || !adapter.capabilities.live) return undefined;
+      const t = adapter.getCurrentTime();
+      return t > 0 ? Number(t.toFixed(3)) : undefined;
+    }
+
+    function showLiveSyncNotice(text, ms = 3500) {
+      if (!liveSyncNotice) return;
+      liveSyncNotice.textContent = text;
+      liveSyncNotice.classList.remove('hidden');
+      if (liveNoticeTimer) clearTimeout(liveNoticeTimer);
+      liveNoticeTimer = setTimeout(() => {
+        liveNoticeTimer = null;
+        liveSyncNotice.classList.add('hidden');
+      }, ms);
+    }
+
+    function stopLiveSyncTimers() {
+      if (liveSyncApplyTimer) {
+        clearTimeout(liveSyncApplyTimer);
+        liveSyncApplyTimer = null;
+      }
+      if (liveAutoTimer) {
+        clearInterval(liveAutoTimer);
+        liveAutoTimer = null;
+      }
+      if (liveJoinResyncTimer) {
+        clearTimeout(liveJoinResyncTimer);
+        liveJoinResyncTimer = null;
+      }
+    }
+
+    function renderLiveSyncControls(state) {
+      const live = isLiveState(state) && !(state && state.closed);
+      const ls = (state && state.liveSync) || {};
+      const canCtrl = live && iCanControl();
+      if (liveSyncBtn) {
+        liveSyncBtn.classList.toggle('hidden', !canCtrl);
+        liveSyncBtn.disabled = !canCtrl;
+      }
+      if (liveAutoBtn) {
+        const on = Boolean(ls.auto);
+        // Convidados sem controle veem o estado (desabilitado); quem controla pode alternar
+        liveAutoBtn.classList.toggle('hidden', !live);
+        liveAutoBtn.disabled = !canCtrl;
+        liveAutoBtn.classList.toggle('is-on', on);
+        liveAutoBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        const lbl = liveAutoBtn.querySelector('.wt-btn-label');
+        if (lbl) lbl.textContent = on ? ' Tempo real: ligado' : ' Tempo real: desligado';
+        liveAutoBtn.title = canCtrl
+          ? on
+            ? 'Desligar a sincronia automática da live'
+            : 'Manter todos no mesmo ponto da live automaticamente'
+          : on
+          ? 'O anfitrião mantém todos no mesmo ponto da live'
+          : 'Só quem controla a sala pode ligar o tempo real';
+      }
+    }
+
+    function performLiveSync(ls) {
+      if (!adapter || !adapter.ready || roomClosedPermanently) return false;
+      if (!adapter.capabilities || !adapter.capabilities.live) return false;
+      if (adapter.provider === 'youtube') {
+        const target = liveAnchorTargetSec(ls);
+        const edge = adapter.getDuration();
+        const goal = target !== null ? (edge > 0 ? Math.min(target, edge) : target) : edge;
+        const cur = adapter.getCurrentTime();
+        // Quem já está no ponto (ex.: o próprio anfitrião) não faz seek, evitando rebuffer à toa
+        if (goal > 0 && !(cur > 0 && Math.abs(cur - goal) < 0.35)) adapter.seek(goal);
+        liveLastAutoSeekAt = Date.now();
+        startLivePlayback();
+        return true;
+      }
+      if (typeof adapter.resyncLive === 'function') {
+        liveLastEmbedSyncAt = Date.now();
+        return adapter.resyncLive();
+      }
+      return false;
+    }
+
+    function handleLiveSyncState(state) {
+      renderLiveSyncControls(state);
+      const ls = state && state.liveSync;
+      if (!ls || state.closed) {
+        stopLiveSyncTimers();
+        return;
+      }
+      if (liveSyncRoomId !== state.roomId) {
+        stopLiveSyncTimers();
+        liveSyncRoomId = state.roomId;
+        lastLiveSyncSeq = null;
+        liveKnownParticipantIds = null;
+        liveLastEmbedSyncAt = Date.now();
+      }
+      const seq = Number(ls.seq) || 0;
+      if (lastLiveSyncSeq === null || seq < lastLiveSyncSeq) {
+        // Primeira leitura ao entrar: quem acabou de carregar já está no ponto ao vivo, não recarrega
+        lastLiveSyncSeq = seq;
+      } else if (seq > lastLiveSyncSeq) {
+        lastLiveSyncSeq = seq;
+        const serverNow = estimatedServerNowMs();
+        const applyAt = Number(ls.applyAtMs) || serverNow;
+        if (isLiveState(state) && serverNow - applyAt < LIVE_SYNC_STALE_MS) {
+          if (liveSyncApplyTimer) clearTimeout(liveSyncApplyTimer);
+          showLiveSyncNotice(`📡 ${ls.by || 'Anfitrião'} sincronizou a live…`, Math.max(1800, applyAt - serverNow + 1500));
+          liveSyncApplyTimer = setTimeout(() => {
+            liveSyncApplyTimer = null;
+            const current = (roomState && roomState.liveSync) || ls;
+            if (performLiveSync(current)) showLiveSyncNotice('📡 Live sincronizada para todos', 2600);
+          }, Math.max(0, applyAt - serverNow));
+        }
+      }
+      ensureLiveAutoLoop(state);
+    }
+
+    function ensureLiveAutoLoop(state) {
+      const wantLoop = isLiveState(state) && Boolean(state.liveSync && state.liveSync.auto);
+      if (!wantLoop) {
+        if (liveAutoTimer) {
+          clearInterval(liveAutoTimer);
+          liveAutoTimer = null;
+        }
+        liveKnownParticipantIds = null;
+        return;
+      }
+      if (!liveAutoTimer) {
+        liveLastEmbedSyncAt = Math.max(liveLastEmbedSyncAt, Date.now());
+        liveAutoTimer = setInterval(liveAutoTick, LIVE_AUTO_TICK_MS);
+      }
+      // Twitch/Kick: quem entra depois carrega o player em outro instante — o anfitrião ressincroniza todos
+      const ids = new Set(((state && state.participants) || []).map(p => p.participantId));
+      if (liveKnownParticipantIds) {
+        let someoneJoined = false;
+        ids.forEach(id => {
+          if (!liveKnownParticipantIds.has(id)) someoneJoined = true;
+        });
+        if (someoneJoined && iAmHost() && state.media && state.media.provider !== 'youtube') {
+          if (liveJoinResyncTimer) clearTimeout(liveJoinResyncTimer);
+          liveJoinResyncTimer = setTimeout(() => {
+            liveJoinResyncTimer = null;
+            requestAutomaticLiveSync();
+          }, LIVE_EMBED_JOIN_RESYNC_DELAY_MS);
+        }
+      }
+      liveKnownParticipantIds = ids;
+    }
+
+    function requestAutomaticLiveSync() {
+      if (!roomState || roomState.closed || !isLiveState(roomState)) return;
+      if (!roomState.liveSync || !roomState.liveSync.auto || !iAmHost()) return;
+      liveLastEmbedSyncAt = Date.now();
+      sendRoomCommand('live_sync', { automatic: true, liveTime: readMyLiveTime() });
+    }
+
+    function liveAutoTick() {
+      if (!roomState || roomState.closed || roomClosedPermanently || !isLiveState(roomState)) return;
+      const ls = roomState.liveSync;
+      if (!ls || !ls.auto || !adapter || !adapter.ready) return;
+      if (!adapter.capabilities || !adapter.capabilities.live) return;
+      if (liveSyncApplyTimer) return; // sincronia em andamento
+      const now = Date.now();
+      if (adapter.provider === 'youtube') {
+        if (iAmHost()) {
+          // Anfitrião é a referência: envia a posição dele; o servidor só repassa se mudou >1 s
+          if (now - liveLastHostAnchorAt >= LIVE_HOST_ANCHOR_MS && adapter.getPlaybackState() === 'playing') {
+            liveLastHostAnchorAt = now;
+            const liveTime = readMyLiveTime();
+            if (liveTime !== undefined) sendRoomCommand('heartbeat', { liveTime, durationSec: 0 });
+          }
+          return;
+        }
+        const target = liveAnchorTargetSec(ls);
+        if (target === null) return;
+        const st = adapter.getPlaybackState();
+        if (st === 'buffering' || now - liveLastAutoSeekAt < LIVE_AUTO_SEEK_COOLDOWN_MS) return;
+        const cur = adapter.getCurrentTime();
+        const edge = adapter.getDuration();
+        const goal = edge > 0 ? Math.min(target, edge) : target;
+        if (cur > 0 && Math.abs(cur - goal) > LIVE_AUTO_DRIFT_SEC) {
+          liveLastAutoSeekAt = now;
+          adapter.seek(goal);
+          if (st !== 'playing') startLivePlayback();
+        }
+        return;
+      }
+      if (iAmHost() && now - liveLastEmbedSyncAt >= LIVE_EMBED_AUTO_RESYNC_MS) {
+        requestAutomaticLiveSync();
       }
     }
 
@@ -4555,6 +4808,25 @@
           adapter.play();
         }
         unmuteSyncBtn.classList.add('hidden');
+      });
+    }
+
+    if (liveSyncBtn) {
+      liveSyncBtn.addEventListener('click', async () => {
+        if (!roomState || !isLiveState(roomState) || !iCanControl()) return;
+        liveSyncBtn.disabled = true;
+        const res = await sendRoomCommand('live_sync', { liveTime: readMyLiveTime() });
+        if (res && res.ok === false && res.error) showLiveSyncNotice(`⚠️ ${res.error}`, 3500);
+        setTimeout(() => renderLiveSyncControls(roomState), 1500);
+      });
+    }
+
+    if (liveAutoBtn) {
+      liveAutoBtn.addEventListener('click', async () => {
+        if (!roomState || !isLiveState(roomState) || !iCanControl()) return;
+        const nextAuto = !(roomState.liveSync && roomState.liveSync.auto);
+        const res = await sendRoomCommand('live_sync_mode', { auto: nextAuto, liveTime: readMyLiveTime() });
+        if (res && res.ok === false && res.error) showLiveSyncNotice(`⚠️ ${res.error}`, 3500);
       });
     }
 
