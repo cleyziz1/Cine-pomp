@@ -58,7 +58,9 @@ export function _resetJwksCacheForTests() {
  * Valida o token OIDC do GitHub Actions: assinatura RS256, emissor, audiência,
  * validade, repositório, branch main e o arquivo exato do workflow do robô.
  */
-export async function verifyAudioRobotToken(authorizationHeader, env = {}, { fetcher = fetch, now = Date.now() } = {}) {
+export async function verifyAudioRobotToken(authorizationHeader, env = {}, {
+  fetcher = fetch, now = Date.now(), audience = AUDIO_ROBOT_AUDIENCE, workflow = AUDIO_ROBOT_WORKFLOW
+} = {}) {
   const match = /^Bearer\s+([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(String(authorizationHeader || '').trim());
   if (!match) throw new AudioRobotError(401, 'oidc_missing', 'Token do robô ausente.');
   let header;
@@ -81,10 +83,10 @@ export async function verifyAudioRobotToken(authorizationHeader, env = {}, { fet
   const seconds = Math.floor(now / 1000);
   const repository = String(env.AUDIO_ROBOT_REPOSITORY || DEFAULT_REPOSITORY);
   const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-  const expectedWorkflow = `${repository}/${AUDIO_ROBOT_WORKFLOW}@refs/heads/main`;
+  const expectedWorkflow = `${repository}/${workflow}@refs/heads/main`;
   const problems = [];
   if (claims.iss !== GITHUB_ISSUER) problems.push('iss');
-  if (!aud.includes(AUDIO_ROBOT_AUDIENCE)) problems.push('aud');
+  if (!aud.includes(audience)) problems.push('aud');
   if (!(Number(claims.exp) > seconds)) problems.push('exp');
   if (Number(claims.nbf) && Number(claims.nbf) > seconds + 60) problems.push('nbf');
   if (String(claims.repository || '').toLowerCase() !== repository.toLowerCase()) problems.push('repository');

@@ -35,6 +35,7 @@ import { driveCatalogOperations } from './shared/drive-catalog-ops.mjs';
 import { parseMkvTracks, planMkvAudio } from './shared/mkv-tracks.mjs';
 import { applyPreparedAudioToDiagnostics, findPreparedAudio, handleAudioRobotUploadSession, handlePreparedAudioStream } from './shared/prepared-audio.mjs';
 import { audioRobotToken, requestAudioRobotRun } from './shared/audio-robot-dispatch.mjs';
+import { handleTrickplayStream, handleTrickplayRobotUploadSession, TRICKPLAY_ROBOT_WORKFLOW_FILE } from './shared/trickplay.mjs';
 import {
   buildStoryboardVtt,
   findPreparedStoryboard,
@@ -96,6 +97,13 @@ async function loadStoredDriveToken(env, force = false) {
     storedDriveToken = { value: typeof data?.refreshToken === 'string' ? data.refreshToken : null, loadedAt: Date.now() };
   } catch { /* Mantém o último valor conhecido. */ }
   return storedDriveToken.value;
+}
+
+// Pede o robô de trickplay, começando pelo filme que alguém acabou de abrir ou enviar.
+function requestTrickplayRobotRun(env, fileId, reason) {
+  return requestAudioRobotRun(env, {
+    fileId, reason, workflow: TRICKPLAY_ROBOT_WORKFLOW_FILE, inputs: { max: '4', prefer: fileId || '' }
+  }).catch(() => {});
 }
 
 function adminDriveClient(env) {
@@ -2211,8 +2219,8 @@ export default {
   async _handleRequest(request, env, ctx, requestId) {
     const url = new URL(request.url);
     const path = url.pathname;
-    if (path.startsWith('/api/admin/') || path.startsWith('/api/drive/') || path.startsWith('/api/audio-robot/') || path.startsWith('/api/preview-robot/') ||
-        /^\/api\/(videos\/[a-zA-Z0-9_-]+\/(diagnostics|audio-pt\.m4a|stream|storyboard\.jpg|thumbnails\/meta|thumbnails\.vtt)|gdrive\/stream\/[a-zA-Z0-9_-]+)$/.test(path)) {
+    if (path.startsWith('/api/admin/') || path.startsWith('/api/drive/') || path.startsWith('/api/audio-robot/') || path.startsWith('/api/preview-robot/') || path.startsWith('/api/trickplay-robot/') ||
+        /^\/api\/(videos\/[a-zA-Z0-9_-]+\/(diagnostics|audio-pt\.m4a|stream|trickplay\.bin|storyboard\.jpg|thumbnails\/meta|thumbnails\.vtt)|gdrive\/stream\/[a-zA-Z0-9_-]+)$/.test(path)) {
       // Rotas do áudio em português e storyboards de preview também usam a conta Google conectada no painel (cache de 60 s).
       await loadStoredDriveToken(env);
     }
@@ -2446,6 +2454,32 @@ export default {
     if (robotUploadMatch && request.method === 'POST') {
       const catalog = await getCatalog(env, request.url);
       return handleAudioRobotUploadSession(request, robotUploadMatch[1], {
+        env,
+        client: adminDriveClient(env),
+        catalogFolderIds: driveFolders(catalog, env),
+        isCatalogMovie: async (id) => (catalog.movies || []).some((m) => m && m.driveFileId === id)
+      });
+    }
+
+    // 2b-2t. Trickplay: prévias densas (1 quadro/10 s) geradas pelo robô de trickplay, guardadas no Drive
+    const trickplayMatch = path.match(/^\/api\/videos\/([a-zA-Z0-9_-]+)\/trickplay\.bin$/);
+    if (trickplayMatch && (request.method === 'GET' || request.method === 'HEAD')) {
+      if (!isValidDriveFileId(trickplayMatch[1])) return jsonResponse({ error: 'ID de arquivo inválido.' }, 400);
+      return handleTrickplayStream(request, trickplayMatch[1], {
+        client: adminDriveClient(env),
+        onMissing: (id) => {
+          if (ctx && typeof ctx.waitUntil === 'function') {
+            ctx.waitUntil(requestTrickplayRobotRun(env, id, 'player_missing_trickplay'));
+          }
+        }
+      });
+    }
+
+    // 2b-2u. Robô de trickplay (GitHub Actions via OIDC) abre o upload do pacote no Drive
+    const trickplayRobotMatch = path.match(/^\/api\/trickplay-robot\/([a-zA-Z0-9_-]+)\/upload-session$/);
+    if (trickplayRobotMatch && request.method === 'POST') {
+      const catalog = await getCatalog(env, request.url);
+      return handleTrickplayRobotUploadSession(request, trickplayRobotMatch[1], {
         env,
         client: adminDriveClient(env),
         catalogFolderIds: driveFolders(catalog, env),
@@ -3032,6 +3066,7 @@ export default {
         if (ctx && typeof ctx.waitUntil === 'function') {
           ctx.waitUntil(requestAudioRobotRun(env, { fileId: file.id, reason: 'admin_replace' }).catch(() => {}));
           ctx.waitUntil(requestPreviewRobotRun(env, { fileId: file.id, reason: 'admin_replace' }).catch(() => {}));
+          ctx.waitUntil(requestTrickplayRobotRun(env, file.id, 'admin_replace'));
         }
         return jsonResponse({ success: true, movie: publicCatalogMovie(replaced.movie), oldFile });
       }
@@ -3043,6 +3078,7 @@ export default {
         if (ctx && typeof ctx.waitUntil === 'function') {
           ctx.waitUntil(requestAudioRobotRun(env, { fileId: file.id, reason: 'admin_upload' }).catch(() => {}));
           ctx.waitUntil(requestPreviewRobotRun(env, { fileId: file.id, reason: 'admin_upload' }).catch(() => {}));
+          ctx.waitUntil(requestTrickplayRobotRun(env, file.id, 'admin_upload'));
         }
       }
       return created;
