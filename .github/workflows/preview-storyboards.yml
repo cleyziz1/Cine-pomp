@@ -54,8 +54,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .preview-robot-state.json
-          key: preview-robot-state-${{ github.run_id }}
-          restore-keys: preview-robot-state-
+          key: preview-robot-state-v2-${{ github.run_id }}
+          restore-keys: preview-robot-state-v2-
       - name: Gerar storyboards
         env:
           PREVIEW_ROBOT_FILE_ID: ${{ inputs.file_id }}
@@ -68,4 +68,4 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .preview-robot-state.json
-          key: preview-robot-state-${{ github.run_id }}
+          key: preview-robot-state-v2-${{ github.run_id }}
