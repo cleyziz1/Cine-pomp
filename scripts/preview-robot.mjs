@@ -42,7 +42,8 @@ const CONCURRENCY = Math.max(1, Math.min(10, Number(process.env.PREVIEW_ROBOT_CO
 const TILE_W = 160;
 const TILE_H = 90;
 const MAX_TILES = 144; // 12x12 = 1920x1080 (~250-350 KB JPEG)
-const HEAD_TAIL_BYTES = 4 * 1024 * 1024;
+const HEAD_TAIL_BYTES = 8 * 1024 * 1024;
+const MID_CHUNK_BYTES = 2 * 1024 * 1024;
 const STATE_PATH = process.env.PREVIEW_ROBOT_STATE || path.join(process.cwd(), '.preview-robot-state.json');
 
 const log = (...m) => console.log('[preview-robot]', ...m);
@@ -125,16 +126,16 @@ async function fetchRange(fileId, start, end, chunkMB = 4, attempt = 0) {
   }
 }
 
-/** Baixa só início (4 MiB) + fim (4 MiB) para cache em RAM do proxy local (sem alocar arquivo de GB em disco). */
+/** Baixa início (8 MiB) + fim (8 MiB) para cache em RAM do proxy local (cobre MKV Cues e MP4 moov completos). */
 async function loadHeadTailCache(fileId) {
-  const head = await fetchRange(fileId, 0, HEAD_TAIL_BYTES - 1, 4);
+  const head = await fetchRange(fileId, 0, HEAD_TAIL_BYTES - 1, 8);
   const total = head.total || head.bytes.length;
   let tailStart = total;
   let tailBytes = Buffer.alloc(0);
 
   if (total > head.bytes.length) {
     tailStart = Math.max(head.bytes.length, total - HEAD_TAIL_BYTES);
-    const tail = await fetchRange(fileId, tailStart, total - 1, 4);
+    const tail = await fetchRange(fileId, tailStart, total - 1, 8);
     tailBytes = tail.bytes;
   }
 
@@ -142,16 +143,25 @@ async function loadHeadTailCache(fileId) {
 }
 
 /**
- * Proxy HTTP Range local que serve head/tail da RAM em <1ms e busca só os trechos
- * intermediários no Worker (?chunkMB=2), acelerando extração em ~5x e economizando Drive.
+ * Proxy HTTP Range local que serve head/tail completos da RAM em <1ms (evitando truncar
+ * átomo moov de MP4s) e encaminha apenas os trechos intermediários ao Worker (?chunkMB=2).
  */
 function startCachedRangeProxy(fileId, cache) {
   const { total, contentType, headBytes, tailStart, tailBytes } = cache;
   const server = http.createServer(async (req, res) => {
     try {
+      if (req.method === 'HEAD') {
+        res.writeHead(200, {
+          'Content-Type': contentType,
+          'Content-Length': String(total),
+          'Accept-Ranges': 'bytes'
+        });
+        return res.end();
+      }
+
       const range = req.headers.range;
       let start = 0;
-      let end = Math.min(total - 1, 2 * 1024 * 1024 - 1);
+      let end = total - 1;
       if (range) {
         const m = /^bytes=(\d*)-(\d*)$/.exec(range);
         if (m) {
@@ -161,7 +171,7 @@ function startCachedRangeProxy(fileId, cache) {
             end = total - 1;
           } else {
             start = parseInt(m[1], 10) || 0;
-            end = m[2] ? Math.min(total - 1, parseInt(m[2], 10)) : Math.min(total - 1, start + 2 * 1024 * 1024 - 1);
+            end = m[2] ? Math.min(total - 1, parseInt(m[2], 10)) : total - 1;
           }
         }
       }
@@ -170,7 +180,7 @@ function startCachedRangeProxy(fileId, cache) {
         return res.end();
       }
 
-      // Hit no início (head)
+      // Hit no início (head — até 8 MiB completos, incluindo MP4 faststart moov)
       if (start < headBytes.length) {
         const sliceEnd = Math.min(end, headBytes.length - 1);
         const body = headBytes.subarray(start, sliceEnd + 1);
@@ -183,7 +193,7 @@ function startCachedRangeProxy(fileId, cache) {
         return res.end(body);
       }
 
-      // Hit no fim (tail — MKV Cues / MP4 moov)
+      // Hit no fim (tail — até 8 MiB completos até EOF, incluindo MP4 moov no fim e MKV Cues)
       if (tailBytes.length && start >= tailStart && start < tailStart + tailBytes.length) {
         const relStart = start - tailStart;
         const sliceEnd = Math.min(end, tailStart + tailBytes.length - 1);
@@ -198,8 +208,11 @@ function startCachedRangeProxy(fileId, cache) {
         return res.end(body);
       }
 
-      // Trecho do meio: encaminha apenas 2 MiB do Worker
-      const part = await fetchRange(fileId, start, Math.min(total - 1, start + 2 * 1024 * 1024 - 1), 2);
+      // Trecho do meio: encaminha 2 MiB (ou até 8 MiB se estiver perto do fim lendo moov grande)
+      const nearTail = total - start <= 16 * 1024 * 1024;
+      const chunkBytes = nearTail ? HEAD_TAIL_BYTES : MID_CHUNK_BYTES;
+      const chunkMB = nearTail ? 8 : 2;
+      const part = await fetchRange(fileId, start, Math.min(end, start + chunkBytes - 1), chunkMB);
       const actualEnd = start + part.bytes.length - 1;
       res.writeHead(206, {
         'Content-Type': contentType,
@@ -339,7 +352,11 @@ async function processMovie(movie, workDir) {
     let framePaths;
 
     try {
-      const durationSec = (await probeDurationSec(proxy.url).catch(() => 0)) || Number(movie.duration) || 0;
+      const durationSec =
+        (await probeDurationSec(proxy.url).catch(() => 0)) ||
+        (await probeDurationSec(workerStreamUrl(fileId, 8)).catch(() => 0)) ||
+        Number(movie.duration) ||
+        0;
       if (durationSec < 10) {
         warn(`Duração inválida para ${label} (${durationSec}s).`);
         return 'probe_failed';
@@ -476,7 +493,6 @@ async function main() {
           blockedInARow = 0;
           delete state[movie.driveFileId];
         } else if (result === 'probe_failed' || result === 'extract_failed') {
-          blockedInARow += 1;
           state[movie.driveFileId] = { result: 'failed', at: Date.now() };
         }
       } catch (err) {
