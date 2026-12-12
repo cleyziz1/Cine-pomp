@@ -2048,6 +2048,47 @@
   display: none !important;
 }
 
+/* Benefícios da Twitch: botão e painel só em sala da Twitch */
+.wt-view:not(.wt-twitch-room) .wt-twitch-only,
+.wt-view:not(.wt-twitch-room) .wt-twitch-account-panel {
+  display: none !important;
+}
+.wt-twitch-account-panel {
+  margin: 0.75rem 0;
+  padding: 0.9rem 1rem;
+  border-radius: 14px;
+  background: rgba(145, 70, 255, 0.12);
+  border: 1px solid rgba(145, 70, 255, 0.45);
+  color: #ece6ff;
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+.wt-twitch-account-panel.hidden { display: none; }
+.wt-twitch-account-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.4rem;
+}
+.wt-twitch-account-text { margin: 0 0 0.7rem; }
+.wt-twitch-account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.wt-twitch-account-actions a.wt-ctrl-btn {
+  text-decoration: none;
+  background: #9146ff;
+  border-color: #9146ff;
+  color: #fff;
+}
+.wt-twitch-account-tip {
+  margin: 0.7rem 0 0;
+  font-size: 0.8rem;
+  color: rgba(236, 230, 255, 0.72);
+}
+
 /* Sincronia de lives: botões só aparecem em sala de live */
 .wt-view:not(.wt-live-room) .wt-live-only {
   display: none !important;
