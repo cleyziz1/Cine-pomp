@@ -3609,18 +3609,81 @@
     persistStoredTombstones(removedTombstones);
   }
 
+  // Última resposta do catálogo guardada no navegador: a aba Filmes desenha as capas na hora a partir dela
+  // e só redesenha quando o servidor devolver algo diferente.
+  const CATALOG_SNAPSHOT_KEY = 'cine_pompeia_catalog_snapshot_v1';
+  let catalogSnapshotUsed = false;
+
+  function readCatalogSnapshot() {
+    try {
+      return localStorage.getItem(CATALOG_SNAPSHOT_KEY) || '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function writeCatalogSnapshot(rawText) {
+    try {
+      if (rawText && rawText.length < 1_500_000) localStorage.setItem(CATALOG_SNAPSHOT_KEY, rawText);
+    } catch (_) {}
+  }
+
+  function renderCatalogSnapshot(snapshotText, category, query) {
+    if (!snapshotText) return false;
+    try {
+      const data = JSON.parse(snapshotText);
+      if (!Array.isArray(data?.movies) || data.movies.length === 0) return false;
+      const list = data.movies.filter(
+        (m) => m && m.id && m.id !== 'demo_1' && m.id !== 'demo_2' && m.status !== 'unavailable'
+      );
+      if (list.length === 0) return false;
+      serverHomeRows = Array.isArray(data.homeRows) ? data.homeRows : null;
+      allDriveMovies = list;
+      try {
+        window.__pompeiaCatalogMovies = allDriveMovies;
+        window.dispatchEvent(new CustomEvent('pompeia:catalog', { detail: allDriveMovies }));
+      } catch (_) {}
+      renderCatalogFromMoviesList(allDriveMovies, category, query);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function fetchCatalogPayloadText() {
+    // index.html já disparou esta requisição no <head>, antes de baixar os scripts.
+    const early = window.__cpCatalogPrefetch;
+    const earlyFresh = Date.now() - (Number(window.__cpCatalogPrefetchAt) || 0) < 60_000;
+    window.__cpCatalogPrefetch = null;
+    if (early && earlyFresh && typeof early.then === 'function') {
+      const text = await early.catch(() => null);
+      if (text) return text;
+    }
+    const params = new URLSearchParams({ category: 'all', query: '', layout: 'ids' });
+    const res = await fetch(`/api/drive/catalog?${params}`, { cache: 'no-cache' });
+    return res && res.ok ? res.text() : '';
+  }
+
   async function loadDriveStreamingCatalog(category = 'all', query = '') {
     currentCategory = category;
     let loadedFromServer = false;
     const mergedMap = new Map();
+    let snapshotText = '';
+    let renderedFromSnapshot = false;
+    if (!catalogSnapshotUsed) {
+      catalogSnapshotUsed = true;
+      snapshotText = readCatalogSnapshot();
+      renderedFromSnapshot = renderCatalogSnapshot(snapshotText, category, query);
+    }
+    let serverRawText = '';
 
     try {
-      serverHomeRows = null;
-      const params = new URLSearchParams({ category: 'all', query: '', layout: 'ids' });
-      const res = await fetch(`/api/drive/catalog?${params}`, { cache: 'no-cache' });
-      if (res && res.ok) {
-        const rawText = await res.text();
+      if (!renderedFromSnapshot) serverHomeRows = null;
+      const rawText = await fetchCatalogPayloadText();
+      {
         if (rawText) {
+          serverRawText = rawText;
+          serverHomeRows = null;
           const data = JSON.parse(rawText);
           if (Array.isArray(data.homeRows)) {
             serverHomeRows = data.homeRows;
@@ -3655,7 +3718,7 @@
       }
     } catch (_) {}
 
-    if (!loadedFromServer) {
+    if (!loadedFromServer && !renderedFromSnapshot) {
       try {
         const staticRes = await fetch('/drive_catalog.json', { cache: 'no-store' });
         if (staticRes.ok) {
@@ -3672,7 +3735,7 @@
       } catch (_) {}
     }
 
-    if (!loadedFromServer) {
+    if (!loadedFromServer && !renderedFromSnapshot) {
       const localSaved = loadLocalMoviesBackup();
       for (const m of localSaved) {
         if (m && m.id && m.status !== 'unavailable' && !isMovieTombstonedLocally(m.id, m.driveFileId)) {
@@ -3681,13 +3744,17 @@
       }
     }
 
+    if (renderedFromSnapshot && !loadedFromServer) return;
     allDriveMovies = Array.from(mergedMap.values());
     saveLocalMoviesBackup(allDriveMovies);
+    if (serverRawText) writeCatalogSnapshot(serverRawText);
     try {
       window.__pompeiaCatalogMovies = allDriveMovies;
       window.dispatchEvent(new CustomEvent('pompeia:catalog', { detail: allDriveMovies }));
     } catch (_) {}
-    renderCatalogFromMoviesList(allDriveMovies, category, query);
+    // Mesmo conteúdo que já está na tela (vindo do cache local): não redesenha nem reinicia animações.
+    if (renderedFromSnapshot && serverRawText && serverRawText === snapshotText) return;
+    renderCatalogFromMoviesList(allDriveMovies, currentCategory, query);
   }
 
   function buildDefaultPompeiaPosterSvg(title) {
@@ -3836,7 +3903,7 @@
     streamingRowsContainer.innerHTML = rows
       .filter((r) => Array.isArray(r.items) && r.items.length > 0)
       .map((row, rowIdx) => {
-        const cardsHtml = row.items.map((item, itemIdx) => createPosterCardHtml(item, rowIdx === 0 && itemIdx < 4)).join('');
+        const cardsHtml = row.items.map((item, itemIdx) => createPosterCardHtml(item, rowIdx === 0 && itemIdx < 8)).join('');
 
         return `
           <div class="catalog-row" data-row-id="${escapeHtml(row.id || '')}" data-row-kind="${escapeHtml(row.kind || 'genre')}">
@@ -8900,6 +8967,25 @@
     }, 15000);
   }
 
+  // Cada requisição ao Drive espera ~1-1,5 s antes do primeiro byte. Com blocos de 8 MB o navegador só
+  // mantinha ~30 s de filme à frente e qualquer atraso do Drive virava travada. Blocos de 32 MB deixam
+  // minutos de buffer com 4x menos esperas. A prévia de cena continua com blocos pequenos (?chunkMB=4).
+  const MAIN_PLAYER_STREAM_CHUNK_MB = 32;
+
+  function withMainPlayerStreamChunk(url) {
+    if (!url || typeof url !== 'string') return url;
+    try {
+      const parsed = new URL(url, window.location.origin);
+      if (parsed.origin !== window.location.origin) return url;
+      if (!/^\/api\/(videos\/[a-zA-Z0-9_-]+\/stream|gdrive\/stream\/[a-zA-Z0-9_-]+)$/.test(parsed.pathname)) return url;
+      if (parsed.searchParams.has('chunkMB')) return url;
+      parsed.searchParams.set('chunkMB', String(MAIN_PLAYER_STREAM_CHUNK_MB));
+      return `${parsed.pathname}${parsed.search}`;
+    } catch (_) {
+      return url;
+    }
+  }
+
   function loadUrlIntoCustomPlayer(url, playbackState, preserveCurrentTime = false) {
     if (!url) return;
     const prevCustomStreamUrl = activeCustomStreamUrl;
@@ -9033,7 +9119,7 @@
     }
 
     setNativeLoading(true, '⏳ Carregando mídia no Player Personalizado...');
-    nativeVideo.src = url;
+    nativeVideo.src = withMainPlayerStreamChunk(url);
     nativeVideo.load();
     finalizeSynchronizedLoad();
   }

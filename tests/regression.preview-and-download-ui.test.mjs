@@ -214,7 +214,7 @@ test('Worker handleStream respects bounded chunkMB query param for lightweight p
     {}
   );
   assert.equal(clampedRes.status, 206);
-  assert.equal(upstreamRanges[1], `bytes=0-${8 * 1024 * 1024 - 1}`, 'chunkMB must stay capped at 8 MB');
+  assert.equal(upstreamRanges[1], `bytes=0-${64 * 1024 * 1024 - 1}`, 'chunkMB must stay capped at 64 MB');
 });
 
 test('Frontend seek preview validates images, binds error fallback, and supports client-side video frame capture', () => {
