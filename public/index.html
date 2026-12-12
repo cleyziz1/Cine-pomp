@@ -1502,6 +1502,9 @@
               <button type="button" id="wtLiveAutoBtn" class="wt-ctrl-btn wt-util-btn wt-live-only" title="Mantém todos no mesmo ponto da live automaticamente" aria-label="Live em tempo real para todos" aria-pressed="false">
                 <span class="wt-btn-ico" aria-hidden="true">⏱</span><span class="wt-btn-label"> Tempo real: desligado</span>
               </button>
+              <button type="button" id="wtTwitchAccountBtn" class="wt-ctrl-btn wt-util-btn wt-twitch-only" title="Use seu Turbo / sub da Twitch nesta live" aria-label="Minha conta Twitch" aria-expanded="false" aria-controls="wtTwitchAccountPanel">
+                <span class="wt-btn-ico" aria-hidden="true">💜</span><span class="wt-btn-label"> Minha Twitch</span>
+              </button>
               <button type="button" id="wtControlModeBtn" class="wt-ctrl-btn wt-util-btn hidden" title="Alternar quem pode controlar a sala" aria-label="Modo de controle">
                 <span class="wt-btn-ico" aria-hidden="true">👑</span><span class="wt-btn-label"> Só anfitrião</span>
               </button>
@@ -1533,6 +1536,23 @@
               </div>
             </div>
           </div>
+
+          <section id="wtTwitchAccountPanel" class="wt-twitch-account-panel hidden" aria-labelledby="wtTwitchAccountTitle">
+            <div class="wt-twitch-account-head">
+              <strong id="wtTwitchAccountTitle">💜 Seus benefícios da Twitch nesta live</strong>
+              <button type="button" id="wtTwitchAccountCloseBtn" class="wt-ctrl-btn wt-icon-btn" aria-label="Fechar">✕</button>
+            </div>
+            <p class="wt-twitch-account-text">
+              O player desta sala é o oficial da Twitch. Cada pessoa assiste com a <b>própria conta</b>: quem tem
+              <b>Turbo</b> ou é <b>sub</b> do canal (com “sem anúncios”) não vê propaganda, igual ao YouTube Premium em
+              “Outros conteúdos”. Basta estar logado na Twitch <b>neste navegador</b>.
+            </p>
+            <div class="wt-twitch-account-actions">
+              <a id="wtTwitchLoginLink" class="wt-ctrl-btn primary" href="https://www.twitch.tv/login" target="_blank" rel="noopener noreferrer">Entrar na Twitch</a>
+              <button type="button" id="wtTwitchReloadBtn" class="wt-ctrl-btn">🔄 Já entrei: recarregar meu player</button>
+            </div>
+            <p id="wtTwitchBrowserTip" class="wt-twitch-account-tip"></p>
+          </section>
 
           <form id="wtChangeVideoBar" class="wt-change-video-bar hidden">
             <input

@@ -1310,7 +1310,9 @@
       const iframe = document.createElement('iframe');
       iframe.src = buildLiveEmbedSrc(media);
       // Tela cheia só pelo botão da sala (#wtPlayerShell), como no YouTube: evita a "tela cheia pela metade"
-      iframe.allow = 'autoplay; picture-in-picture; encrypted-media';
+      // storage-access: deixa o player da Twitch/Kick pedir os cookies da própria conta do espectador
+      // (Turbo / sub sem anúncios) em navegadores que isolam cookies de sites incorporados.
+      iframe.allow = 'autoplay; picture-in-picture; encrypted-media; storage-access';
       iframe.allowFullscreen = false;
       iframe.setAttribute('scrolling', 'no');
       iframe.title = media.title || (this.provider === 'kick' ? 'Player oficial do Kick' : 'Player oficial da Twitch');
@@ -1451,6 +1453,12 @@
     const liveSyncBtn = document.getElementById('wtLiveSyncBtn');
     const liveAutoBtn = document.getElementById('wtLiveAutoBtn');
     const liveSyncNotice = document.getElementById('wtLiveSyncNotice');
+    const twitchAccountBtn = document.getElementById('wtTwitchAccountBtn');
+    const twitchAccountPanel = document.getElementById('wtTwitchAccountPanel');
+    const twitchAccountCloseBtn = document.getElementById('wtTwitchAccountCloseBtn');
+    const twitchLoginLink = document.getElementById('wtTwitchLoginLink');
+    const twitchReloadBtn = document.getElementById('wtTwitchReloadBtn');
+    const twitchBrowserTip = document.getElementById('wtTwitchBrowserTip');
     const changeVideoToggleBtn = document.getElementById('wtChangeVideoToggleBtn');
     const changeVideoBar = document.getElementById('wtChangeVideoBar');
     const changeVideoInput = document.getElementById('wtChangeVideoInput');
@@ -2562,6 +2570,10 @@
       // (links de convite sempre usam /assistir-junto/ID)
       const isLiveRoom = Boolean(mediaCaps && mediaCaps.live);
       viewEl.classList.toggle('wt-live-room', isLiveRoom);
+      const isTwitchRoom = Boolean(state.media && state.media.provider === 'twitch');
+      viewEl.classList.toggle('wt-twitch-room', isTwitchRoom);
+      if (!isTwitchRoom) setTwitchAccountPanelOpen(false);
+      else maybeHintTwitchBenefits();
       if (!viewEl.classList.contains('hidden')) {
         const navLives = document.getElementById('navLivesBtn');
         const navWt = document.getElementById('navWatchTogetherBtn');
@@ -3331,6 +3343,88 @@
       const t = adapter.getCurrentTime();
       return t > 0 ? Number(t.toFixed(3)) : undefined;
     }
+
+    // ============================================================================
+    // BENEFÍCIOS DA TWITCH (Turbo / sub): cada espectador assiste com a própria conta.
+    // O player oficial incorporado reconhece a sessão da twitch.tv deste navegador; ninguém
+    // "empresta" a conta para a sala. Aqui só ajudamos cada um a entrar e recarregar o próprio player.
+    // ============================================================================
+    var twitchLoginPending = false; // var: o render pode rodar antes desta linha
+
+    function detectBrowserFamily() {
+      const ua = navigator.userAgent || '';
+      if (navigator.brave) return 'brave';
+      if (/firefox|fxios/i.test(ua)) return 'firefox';
+      if (/edg\//i.test(ua)) return 'edge';
+      if (/opr\/|opera/i.test(ua)) return 'opera';
+      if (/safari/i.test(ua) && !/chrome|chromium|crios|android/i.test(ua)) return 'safari';
+      return 'chrome';
+    }
+
+    function twitchBrowserTipText(family) {
+      switch (family) {
+        case 'safari':
+          return 'Safari: ele isola os cookies de sites incorporados. Depois de entrar na Twitch, recarregue o player; se o anúncio continuar, o Safari está bloqueando o login dentro do player (Ajustes › Safari › desmarque “Impedir rastreamento entre sites”) ou use Chrome/Edge.';
+        case 'firefox':
+          return 'Firefox: se o anúncio continuar depois de entrar, clique no escudo ao lado do endereço do Cine Pompeia e desative a “Proteção aprimorada contra rastreamento” só para este site.';
+        case 'brave':
+          return 'Brave: o Shields bloqueia o login dentro do player. Clique no leão ao lado do endereço e desative o Shields só para o Cine Pompeia.';
+        case 'edge':
+          return 'Edge: se o anúncio continuar, em Configurações › Cookies e permissões de site, confira se cookies de terceiros não estão bloqueados ou adicione [*.]twitch.tv como permitido.';
+        default:
+          return 'Chrome: se o anúncio continuar, em Configurações › Privacidade › Cookies de terceiros, permita cookies de terceiros ou adicione [*.]twitch.tv em “Sites que podem usar cookies de terceiros”. Janela anônima não leva o seu login.';
+      }
+    }
+
+    function setTwitchAccountPanelOpen(open) {
+      if (!twitchAccountPanel) return;
+      twitchAccountPanel.classList.toggle('hidden', !open);
+      if (twitchAccountBtn) twitchAccountBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (open && twitchBrowserTip && !twitchBrowserTip.textContent) {
+        twitchBrowserTip.textContent = twitchBrowserTipText(detectBrowserFamily());
+      }
+      if (open) {
+        try { twitchAccountPanel.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {}
+      }
+    }
+
+    function reloadMyTwitchPlayer() {
+      // Recarrega só o player desta pessoa (não mexe na sala). Volta ao ponto ao vivo.
+      if (!adapter || adapter.provider !== 'twitch' || typeof adapter.resyncLive !== 'function') return false;
+      return adapter.resyncLive();
+    }
+
+    function maybeHintTwitchBenefits() {
+      let seen = false;
+      try { seen = localStorage.getItem('wt_twitch_benefits_hint_v1') === '1'; } catch (_) {}
+      if (seen) return;
+      try { localStorage.setItem('wt_twitch_benefits_hint_v1', '1'); } catch (_) {}
+      setTimeout(() => showLiveSyncNotice('💜 Tem Turbo ou sub? Toque em “Minha Twitch” para assistir sem anúncios.', 6500), 2500);
+    }
+
+    if (twitchAccountBtn) {
+      twitchAccountBtn.addEventListener('click', () => {
+        setTwitchAccountPanelOpen(twitchAccountPanel ? twitchAccountPanel.classList.contains('hidden') : false);
+      });
+    }
+    if (twitchAccountCloseBtn) twitchAccountCloseBtn.addEventListener('click', () => setTwitchAccountPanelOpen(false));
+    if (twitchLoginLink) {
+      twitchLoginLink.addEventListener('click', () => {
+        twitchLoginPending = true;
+      });
+    }
+    if (twitchReloadBtn) {
+      twitchReloadBtn.addEventListener('click', () => {
+        twitchLoginPending = false;
+        if (reloadMyTwitchPlayer()) showLiveSyncNotice('💜 Player recarregado com a sua conta da Twitch', 3200);
+      });
+    }
+    // Voltou da aba de login da Twitch: recarrega o próprio player para ele já pegar a sessão nova.
+    window.addEventListener('focus', () => {
+      if (!twitchLoginPending) return;
+      twitchLoginPending = false;
+      if (reloadMyTwitchPlayer()) showLiveSyncNotice('💜 Player recarregado com a sua conta da Twitch', 3200);
+    });
 
     function showLiveSyncNotice(text, ms = 3500) {
       if (!liveSyncNotice) return;
