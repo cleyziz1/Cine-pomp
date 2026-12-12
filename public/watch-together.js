@@ -2279,6 +2279,8 @@
       }
       if (guestPrompt) guestPrompt.classList.toggle('hidden', stage !== 'guest');
       if (roomStage) roomStage.classList.toggle('hidden', stage !== 'room');
+      // O botão "Voltar ao portal" acompanha a largura da coluna visível
+      viewEl.setAttribute('data-wt-stage', stage);
     }
 
     let queueRenderKey = '';
@@ -2546,6 +2548,8 @@
         const navWt = document.getElementById('navWatchTogetherBtn');
         if (navLives) navLives.classList.toggle('active', isLiveRoom);
         if (navWt) navWt.classList.toggle('active', !isLiveRoom);
+        // Só a seção atual aparece no topo (sala de live → Lives; vídeo → Outros conteúdos)
+        document.body.classList.toggle('wt-section-lives', isLiveRoom);
       }
 
       if (limitationBanner) {

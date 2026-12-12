@@ -17,6 +17,13 @@ body.experience-movies #navLivesBtn {
   display: none !important;
 }
 
+/* Em "Outros conteúdos" a aba Lives some, e em "Lives" a aba Outros conteúdos some:
+   só a seção em que a pessoa está aparece no topo. */
+body.experience-watch-together:not(.wt-section-lives) #navLivesBtn,
+body.experience-watch-together.wt-section-lives #navWatchTogetherBtn {
+  display: none !important;
+}
+
 body.experience-watch-together #navCatalogBtn,
 body.experience-watch-together #navCinemaRoomBtn,
 body.experience-watch-together .topbar-search,
@@ -63,11 +70,21 @@ body.portal-active .cinema-topbar {
 }
 
 .wt-portal-return-row {
-  max-width: 1180px;
+  /* Mesma coluna do conteúdo abaixo: alinhado à borda esquerda do card de link
+     na tela inicial e à borda esquerda do cabeçalho da sala dentro da sala. */
+  max-width: 780px;
   margin: 0 auto 0.65rem;
-  padding: 0 1.25rem;
+  padding: 0;
   display: flex;
   align-items: center;
+}
+
+.wt-view[data-wt-stage='guest'] .wt-portal-return-row {
+  max-width: 440px;
+}
+
+.wt-view[data-wt-stage='room'] .wt-portal-return-row {
+  max-width: 1620px;
 }
 
 .wt-back-portal-btn {
