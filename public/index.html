@@ -1416,6 +1416,7 @@
           <div id="wtAmbientBackdrop" class="wt-ambient-backdrop" aria-hidden="true"></div>
           <div class="wt-player-aspect">
             <div id="wtPlayerMount" class="wt-player-mount"></div>
+            <div id="wtLiveSyncNotice" class="wt-live-sync-notice hidden" role="status" aria-live="polite"></div>
             <div id="wtCustomClickStage" class="wt-custom-click-stage hidden" title="Clique para reproduzir/pausar • Duplo clique para tela cheia">
               <div id="wtCustomCenterFeedback" class="wt-custom-center-feedback" aria-hidden="true">▶</div>
             </div>
@@ -1493,6 +1494,12 @@
             <div class="wt-btn-group wt-group-right wt-room-actions-group">
               <button type="button" id="wtResyncBtn" class="wt-ctrl-btn wt-util-btn" title="Ressincronizar com o tempo atual da sala" aria-label="Ressincronizar">
                 <span class="wt-btn-ico" aria-hidden="true">🔄</span><span class="wt-btn-label"> Ressincronizar</span>
+              </button>
+              <button type="button" id="wtLiveSyncBtn" class="wt-ctrl-btn wt-util-btn wt-live-only" title="Coloca todo mundo da sala no mesmo ponto da live agora" aria-label="Sincronizar live para todos">
+                <span class="wt-btn-ico" aria-hidden="true">📡</span><span class="wt-btn-label"> Sincronizar live</span>
+              </button>
+              <button type="button" id="wtLiveAutoBtn" class="wt-ctrl-btn wt-util-btn wt-live-only" title="Mantém todos no mesmo ponto da live automaticamente" aria-label="Live em tempo real para todos" aria-pressed="false">
+                <span class="wt-btn-ico" aria-hidden="true">⏱</span><span class="wt-btn-label"> Tempo real: desligado</span>
               </button>
               <button type="button" id="wtControlModeBtn" class="wt-ctrl-btn wt-util-btn hidden" title="Alternar quem pode controlar a sala" aria-label="Modo de controle">
                 <span class="wt-btn-ico" aria-hidden="true">👑</span><span class="wt-btn-label"> Só anfitrião</span>

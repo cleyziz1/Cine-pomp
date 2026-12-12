@@ -2047,3 +2047,39 @@
 .wt-view.wt-live-room #wtResyncBtn {
   display: none !important;
 }
+
+/* Sincronia de lives: botões só aparecem em sala de live */
+.wt-view:not(.wt-live-room) .wt-live-only {
+  display: none !important;
+}
+#wtLiveAutoBtn.is-on {
+  border-color: rgba(255, 59, 59, 0.7);
+  background: rgba(255, 59, 59, 0.18);
+  color: #fff;
+}
+#wtLiveAutoBtn.is-on .wt-btn-ico {
+  animation: wt-live-pulse 1.8s ease-out infinite;
+  border-radius: 999px;
+}
+.wt-live-sync-notice {
+  position: absolute;
+  bottom: 0.9rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  padding: 0.45rem 0.9rem;
+  border-radius: 999px;
+  background: rgba(12, 12, 16, 0.82);
+  border: 1px solid rgba(255, 59, 59, 0.55);
+  color: #fff;
+  font-size: 0.85rem;
+  font-weight: 600;
+  pointer-events: none;
+  white-space: nowrap;
+  max-width: calc(100% - 2rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (prefers-reduced-motion: reduce) {
+  #wtLiveAutoBtn.is-on .wt-btn-ico { animation: none; }
+}
