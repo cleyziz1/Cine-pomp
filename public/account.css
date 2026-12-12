@@ -102,9 +102,19 @@ html.cp-auth-open, html.cp-auth-open body { overflow: hidden; }
   cursor: pointer;
   transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
-.cp-character img { width: 64px; height: 64px; border-radius: 16px; display: block; }
+.cp-character img {
+  width: 68px;
+  height: 68px;
+  border-radius: 16px;
+  display: block;
+  object-fit: cover;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
 .cp-character:hover { transform: translateY(-2px); background: rgba(255, 255, 255, 0.08); }
+.cp-character:hover img { transform: scale(1.04); }
 .cp-character.is-selected { border-color: var(--accent, #f5c518); background: rgba(245, 197, 24, 0.12); color: #fff; }
+.cp-character.is-selected img { box-shadow: 0 0 0 2px rgba(245, 197, 24, 0.55), 0 8px 20px rgba(0, 0, 0, 0.55); }
 
 .cp-auth-error {
   margin: 0;
@@ -158,7 +168,7 @@ html.cp-auth-open, html.cp-auth-open body { overflow: hidden; }
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
 }
-.cp-account-btn img { width: 32px; height: 32px; border-radius: 50%; }
+.cp-account-btn img { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; }
 .cp-account-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cp-account-menu {
   position: absolute;

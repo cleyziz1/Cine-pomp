@@ -21,7 +21,12 @@
     { id: 'polvo', name: 'Polvo DJ', emoji: '🐙' },
     { id: 'alien', name: 'Alien Pipoqueiro', emoji: '👽' }
   ];
-  const characterImage = (id) => `/assets/characters/${encodeURIComponent(id)}.svg`;
+  const WEBP_CHARACTERS = new Set(['pipoca', 'claquete', 'raposa', 'coruja', 'astronauta', 'robo', 'gata']);
+  const characterSvg = (id) => `/assets/characters/${encodeURIComponent(id)}.svg`;
+  const characterImage = (id) =>
+    WEBP_CHARACTERS.has(id)
+      ? `/assets/characters/${encodeURIComponent(id)}.webp?v=2`
+      : characterSvg(id);
   const findCharacter = (id) => CHARACTERS.find((c) => c.id === id) || CHARACTERS[0];
 
   const store = {
@@ -140,7 +145,13 @@
     const grid = gate.querySelector('.cp-character-grid');
     CHARACTERS.forEach((c) => {
       const btn = el('button', { type: 'button', class: 'cp-character', role: 'radio', 'data-character': c.id, title: c.name, 'aria-label': c.name });
-      btn.appendChild(el('img', { src: characterImage(c.id), alt: '', loading: 'lazy', width: '72', height: '72' }));
+      const avatarImg = el('img', { src: characterImage(c.id), alt: '', loading: 'lazy', width: '72', height: '72' });
+      avatarImg.addEventListener('error', () => {
+        if (avatarImg.dataset.fallbackApplied) return;
+        avatarImg.dataset.fallbackApplied = '1';
+        avatarImg.src = characterSvg(c.id);
+      });
+      btn.appendChild(avatarImg);
       btn.appendChild(el('span', { text: c.name }));
       btn.addEventListener('click', () => selectCharacter(c.id));
       grid.appendChild(btn);
@@ -316,7 +327,14 @@
       });
       chip.querySelector('[data-action="logout"]').addEventListener('click', logout);
     }
-    chip.querySelector('img').src = characterImage(user.character);
+    const chipImg = chip.querySelector('img');
+    delete chipImg.dataset.fallbackApplied;
+    chipImg.onerror = () => {
+      if (chipImg.dataset.fallbackApplied) return;
+      chipImg.dataset.fallbackApplied = '1';
+      chipImg.src = characterSvg(user.character);
+    };
+    chipImg.src = characterImage(user.character);
     chip.querySelector('.cp-account-name').textContent = user.displayName;
     chip.querySelector('.cp-account-who').textContent = `@${user.username}`;
     placeChip();

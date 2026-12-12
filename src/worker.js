@@ -35,6 +35,15 @@ import { driveCatalogOperations } from './shared/drive-catalog-ops.mjs';
 import { parseMkvTracks, planMkvAudio } from './shared/mkv-tracks.mjs';
 import { applyPreparedAudioToDiagnostics, findPreparedAudio, handleAudioRobotUploadSession, handlePreparedAudioStream } from './shared/prepared-audio.mjs';
 import { audioRobotToken, requestAudioRobotRun } from './shared/audio-robot-dispatch.mjs';
+import {
+  buildStoryboardVtt,
+  findPreparedStoryboard,
+  handlePreparedStoryboardImage,
+  handlePreviewRobotUploadSession,
+  isDenseStoryboardMeta,
+  storyboardRecordToMeta
+} from './shared/prepared-storyboards.mjs';
+import { previewRobotToken, requestPreviewRobotRun } from './shared/preview-robot-dispatch.mjs';
 import { readUploadRequest, uploadFolder, uploadMovieBody, replaceMovieFile, addUploadedFileFields } from './shared/drive-upload.mjs';
 import { DriveOAuthError, driveOAuthAvailable, driveEnv, allowedReturnOrigin, signOAuthState, verifyOAuthState,
   consentUrl, exchangeOAuthCode } from './shared/drive-oauth.mjs';
@@ -2202,9 +2211,9 @@ export default {
   async _handleRequest(request, env, ctx, requestId) {
     const url = new URL(request.url);
     const path = url.pathname;
-    if (path.startsWith('/api/admin/') || path.startsWith('/api/drive/') || path.startsWith('/api/audio-robot/') ||
-        /^\/api\/(videos\/[a-zA-Z0-9_-]+\/(diagnostics|audio-pt\.m4a|stream)|gdrive\/stream\/[a-zA-Z0-9_-]+)$/.test(path)) {
-      // Rotas do áudio em português também usam a conta Google conectada no painel (cache de 60 s).
+    if (path.startsWith('/api/admin/') || path.startsWith('/api/drive/') || path.startsWith('/api/audio-robot/') || path.startsWith('/api/preview-robot/') ||
+        /^\/api\/(videos\/[a-zA-Z0-9_-]+\/(diagnostics|audio-pt\.m4a|stream|storyboard\.jpg|thumbnails\/meta|thumbnails\.vtt)|gdrive\/stream\/[a-zA-Z0-9_-]+)$/.test(path)) {
+      // Rotas do áudio em português e storyboards de preview também usam a conta Google conectada no painel (cache de 60 s).
       await loadStoredDriveToken(env);
     }
 
@@ -2444,11 +2453,39 @@ export default {
       });
     }
 
-    // 2c. Previews da linha do tempo no deploy (FASE 4: /thumbnails/meta, /thumbnails.vtt, /thumbnails/frame)
+    // 2b-3. Storyboard denso de preview preparado pelo robô (/api/videos/:id/storyboard.jpg)
+    const storyboardImgMatch = path.match(/^\/api\/videos\/([a-zA-Z0-9_-]+)\/storyboard\.jpg$/);
+    if (storyboardImgMatch && (request.method === 'GET' || request.method === 'HEAD')) {
+      if (!isValidDriveFileId(storyboardImgMatch[1])) return jsonResponse({ error: 'ID de arquivo inválido.' }, 400);
+      return handlePreparedStoryboardImage(request, storyboardImgMatch[1], { client: adminDriveClient(env), ctx });
+    }
+
+    // 2b-4. Robô de storyboards (GitHub Actions via OIDC) abre sessão de upload do sprite JPEG no Drive
+    const previewRobotUploadMatch = path.match(/^\/api\/preview-robot\/([a-zA-Z0-9_-]+)\/upload-session$/);
+    if (previewRobotUploadMatch && request.method === 'POST') {
+      const catalog = await getCatalog(env, request.url);
+      return handlePreviewRobotUploadSession(request, previewRobotUploadMatch[1], {
+        env,
+        client: adminDriveClient(env),
+        catalogFolderIds: driveFolders(catalog, env),
+        isCatalogMovie: async (id) => (catalog.movies || []).some((m) => m && m.driveFileId === id)
+      });
+    }
+
+    // 2c. Previews da linha do tempo no deploy (FASE 4 + Storyboards Netflix: /thumbnails/meta, /thumbnails.vtt, /thumbnails/frame)
     const thumbMetaMatch = path.match(/^\/api\/videos\/([a-zA-Z0-9_-]+)\/thumbnails\/meta$/);
     if (thumbMetaMatch) {
       const fileId = thumbMetaMatch[1];
       if (!isValidDriveFileId(fileId)) return jsonResponse({ available: false }, 400);
+
+      // 1) Prioridade máxima: storyboard denso (até 144 cenas) pré-gerado no Drive pelo robô
+      const preparedSb = await findPreparedStoryboard(fileId, adminDriveClient(env));
+      if (preparedSb) {
+        return jsonResponse(storyboardRecordToMeta(fileId, preparedSb));
+      }
+
+      // 2) Fallback: meta estático pré-embutido em public/media_cache/<id>/meta.json
+      let staticMeta = null;
       if (env && env.ASSETS) {
         const assetUrl = new URL(`/media_cache/${fileId}/meta.json`, request.url);
         const assetRes = await env.ASSETS.fetch(new Request(assetUrl.toString()));
@@ -2458,13 +2495,31 @@ export default {
           try {
             const data = await assetRes.json();
             if (data && typeof data === 'object') {
-              return jsonResponse(data);
+              staticMeta = { ...data, dense: isDenseStoryboardMeta(data), clientCaptureSupported: true };
             }
           } catch (_) {}
         } else {
           await assetRes.body?.cancel().catch(() => {});
         }
       }
+
+      // Sem storyboard denso ainda: dispara o robô em segundo plano se o filme estiver no catálogo
+      const autoTriggerPreview = Boolean(previewRobotToken(env));
+      if ((!staticMeta || !staticMeta.dense) && autoTriggerPreview && ctx && typeof ctx.waitUntil === 'function') {
+        ctx.waitUntil(
+          (async () => {
+            const cat = await getCatalog(env, request.url);
+            if ((cat.movies || []).some((m) => m && m.driveFileId === fileId)) {
+              await requestPreviewRobotRun(env, { fileId, reason: 'thumbnails_meta' });
+            }
+          })().catch(() => {})
+        );
+      }
+
+      if (staticMeta) {
+        return jsonResponse({ ...staticMeta, previewRobot: { autoTrigger: autoTriggerPreview } });
+      }
+
       const reg = await getMediaRegistry(env, request.url);
       const entry = reg && reg.files && reg.files[fileId];
       const duration = Number(entry && entry.durationSec) || 0;
@@ -2479,6 +2534,7 @@ export default {
       }
       return jsonResponse({
         available: hasStaticSprite,
+        dense: false,
         fileId,
         duration,
         interval,
@@ -2489,7 +2545,8 @@ export default {
         thumb0Url: hasStaticSprite ? `/media_cache/${fileId}/thumb_0.jpg` : null,
         vttUrl: hasStaticSprite ? `/api/videos/${fileId}/thumbnails.vtt` : null,
         frameEndpoint: hasStaticSprite ? `/api/videos/${fileId}/thumbnails/frame` : null,
-        clientCaptureSupported: true
+        clientCaptureSupported: true,
+        previewRobot: { autoTrigger: autoTriggerPreview }
       });
     }
 
@@ -2500,6 +2557,16 @@ export default {
         return new Response('WEBVTT\n\n', {
           status: 400,
           headers: { 'Content-Type': 'text/vtt; charset=utf-8' }
+        });
+      }
+      const preparedSb = await findPreparedStoryboard(fileId, adminDriveClient(env));
+      if (preparedSb) {
+        return new Response(buildStoryboardVtt(fileId, preparedSb), {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/vtt; charset=utf-8',
+            'Cache-Control': 'public, max-age=3600'
+          }
         });
       }
       if (env && env.ASSETS) {
@@ -2962,15 +3029,21 @@ export default {
           metaCache.delete(replaced.oldFileId);
           if (env?.MEDIA) await env.MEDIA.delete('prepared/' + replaced.oldFileId + '.mp4').catch(() => {});
         }
-        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(requestAudioRobotRun(env, { fileId: file.id, reason: 'admin_replace' }).catch(() => {}));
+        if (ctx && typeof ctx.waitUntil === 'function') {
+          ctx.waitUntil(requestAudioRobotRun(env, { fileId: file.id, reason: 'admin_replace' }).catch(() => {}));
+          ctx.waitUntil(requestPreviewRobotRun(env, { fileId: file.id, reason: 'admin_replace' }).catch(() => {}));
+        }
         return jsonResponse({ success: true, movie: publicCatalogMovie(replaced.movie), oldFile });
       }
       const created = await createWorkerDriveMovie(env, request.url, ctx, uploadMovieBody(upload, file));
       if (created.ok) {
         const withFile = addUploadedFileFields(await getCatalog(env, request.url), file, folder);
         if (withFile) await persistCatalogToDO(env, withFile).catch(() => {});
-        // Filme novo: o robô confere logo se o português precisa de conversão.
-        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(requestAudioRobotRun(env, { fileId: file.id, reason: 'admin_upload' }).catch(() => {}));
+        // Filme novo: dispara o robô de áudio PT e o robô de storyboards de preview.
+        if (ctx && typeof ctx.waitUntil === 'function') {
+          ctx.waitUntil(requestAudioRobotRun(env, { fileId: file.id, reason: 'admin_upload' }).catch(() => {}));
+          ctx.waitUntil(requestPreviewRobotRun(env, { fileId: file.id, reason: 'admin_upload' }).catch(() => {}));
+        }
       }
       return created;
     }
