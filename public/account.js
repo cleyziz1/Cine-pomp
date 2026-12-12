@@ -21,12 +21,8 @@
     { id: 'polvo', name: 'Polvo DJ', emoji: '🐙' },
     { id: 'alien', name: 'Alien Pipoqueiro', emoji: '👽' }
   ];
-  const WEBP_CHARACTERS = new Set(['pipoca', 'claquete', 'raposa', 'coruja', 'astronauta', 'robo', 'gata']);
   const characterSvg = (id) => `/assets/characters/${encodeURIComponent(id)}.svg`;
-  const characterImage = (id) =>
-    WEBP_CHARACTERS.has(id)
-      ? `/assets/characters/${encodeURIComponent(id)}.webp?v=2`
-      : characterSvg(id);
+  const characterImage = (id) => `/assets/characters/${encodeURIComponent(id)}.webp?v=2`;
   const findCharacter = (id) => CHARACTERS.find((c) => c.id === id) || CHARACTERS[0];
 
   const store = {

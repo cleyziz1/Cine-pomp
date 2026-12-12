@@ -1,7 +1,7 @@
 # Contas de usuário (login, cadastro e personagem)
 
 - Tela de entrada em `public/account.js` + `public/account.css`. Sem conta, o site abre a tela "Entrar / Criar conta".
-- Cadastro pede usuário, senha, nome de exibição e um dos 12 personagens originais (`public/assets/characters/<id>.webp` nos personagens ilustrados com fallback automático para `<id>.svg`).
+- Cadastro pede usuário, senha, nome de exibição e um dos 12 personagens originais ilustrados (`public/assets/characters/<id>.webp`, com fallback automático para `<id>.svg`).
 - Logado, o nome e o emoji do personagem são gravados nas chaves que as salas já usam
   (`cp_user_name`, `cine_pompeia_name`, `cp_user_avatar`, `cp_identity_confirmed`), então Filmes, Outros conteúdos e Lives
   entram direto, inclusive por link de convite.
