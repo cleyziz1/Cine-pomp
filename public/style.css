@@ -402,6 +402,14 @@ body {
   justify-content: center;
 }
 
+.seek-preview-sprite {
+  width: 100%;
+  height: 100%;
+  background-repeat: no-repeat;
+  background-color: #0b0e19;
+  will-change: background-position;
+}
+
 .seek-preview-img {
   width: 100%;
   height: 100%;
