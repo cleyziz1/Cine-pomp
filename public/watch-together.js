@@ -1941,8 +1941,12 @@
       }
     }
 
+    function getFullscreenElement() {
+      return document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement || null;
+    }
+
     function isFullscreenActive() {
-      return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+      return Boolean(getFullscreenElement());
     }
 
     function scheduleFsHudAutoHide() {
@@ -1959,7 +1963,8 @@
         playerShell.classList.remove('wt-fs-hud-hidden');
         return;
       }
-      const isPlaying = Boolean(roomState && roomState.playback && roomState.playback.status === 'playing');
+      const isLiveRoom = Boolean(viewEl && viewEl.classList.contains('wt-live-room'));
+      const isPlaying = isLiveRoom || Boolean(roomState && roomState.playback && roomState.playback.status === 'playing');
       const menuOpen = Boolean(moreMenuPopover && !moreMenuPopover.classList.contains('hidden'));
       if (!isPlaying || isPointerOverFsControls || isSeekingSlider || isVolumeDragging || menuOpen) {
         playerShell.classList.remove('wt-fs-hud-hidden');
@@ -1967,7 +1972,8 @@
       }
       fsHudHideTimer = setTimeout(() => {
         if (!playerShell || !isFullscreenActive()) return;
-        const stillPlaying = Boolean(roomState && roomState.playback && roomState.playback.status === 'playing');
+        const stillLive = Boolean(viewEl && viewEl.classList.contains('wt-live-room'));
+        const stillPlaying = stillLive || Boolean(roomState && roomState.playback && roomState.playback.status === 'playing');
         const stillMenuOpen = Boolean(moreMenuPopover && !moreMenuPopover.classList.contains('hidden'));
         if (stillPlaying && !isPointerOverFsControls && !isSeekingSlider && !isVolumeDragging && !stillMenuOpen) {
           playerShell.classList.add('wt-fs-hud-hidden');
@@ -2572,8 +2578,12 @@
       viewEl.classList.toggle('wt-live-room', isLiveRoom);
       const isTwitchRoom = Boolean(state.media && state.media.provider === 'twitch');
       viewEl.classList.toggle('wt-twitch-room', isTwitchRoom);
-      if (!isTwitchRoom) setTwitchAccountPanelOpen(false);
-      else maybeHintTwitchBenefits();
+      if (!isTwitchRoom) {
+        setTwitchAccountPanelOpen(false);
+      } else {
+        syncTwitchPanelLink(state.media);
+        maybeHintTwitchBenefits();
+      }
       if (!viewEl.classList.contains('hidden')) {
         const navLives = document.getElementById('navLivesBtn');
         const navWt = document.getElementById('navWatchTogetherBtn');
@@ -3345,11 +3355,9 @@
     }
 
     // ============================================================================
-    // BENEFÍCIOS DA TWITCH (Turbo / sub): cada espectador assiste com a própria conta.
-    // O player oficial incorporado reconhece a sessão da twitch.tv deste navegador; ninguém
-    // "empresta" a conta para a sala. Aqui só ajudamos cada um a entrar e recarregar o próprio player.
+    // BENEFÍCIOS DA TWITCH (Turbo / sub): a Twitch não libera OAuth externo no player
+    // incorporado; aqui exibimos o link direto para a live na Twitch e dicas por navegador.
     // ============================================================================
-    var twitchLoginPending = false; // var: o render pode rodar antes desta linha
 
     function detectBrowserFamily() {
       const ua = navigator.userAgent || '';
@@ -3364,26 +3372,44 @@
     function twitchBrowserTipText(family) {
       switch (family) {
         case 'safari':
-          return 'Safari: ele isola os cookies de sites incorporados. Depois de entrar na Twitch, recarregue o player; se o anúncio continuar, o Safari está bloqueando o login dentro do player (Ajustes › Safari › desmarque “Impedir rastreamento entre sites”) ou use Chrome/Edge.';
+          return 'Safari: ele isola os cookies de sites incorporados (Ajustes › Safari › “Impedir rastreamento entre sites”). Se o player incorporado ainda mostrar anúncio mesmo com Turbo, use “Abrir esta live direto na Twitch”.';
         case 'firefox':
-          return 'Firefox: se o anúncio continuar depois de entrar, clique no escudo ao lado do endereço do Cine Pompeia e desative a “Proteção aprimorada contra rastreamento” só para este site.';
+          return 'Firefox: 1) clique no escudo (🛡️) à esquerda do endereço de cine-pomp.vercel.app e desative a “Proteção aprimorada contra rastreamento” só para este site (e pause uBlock/ad-blockers aqui); 2) clique em “Recarregar meu player”. Se a própria Twitch ainda limitar o player incorporado, use “Abrir esta live direto na Twitch” para garantir seu Turbo.';
         case 'brave':
-          return 'Brave: o Shields bloqueia o login dentro do player. Clique no leão ao lado do endereço e desative o Shields só para o Cine Pompeia.';
+          return 'Brave: o Shields bloqueia os cookies da Twitch no player incorporado. Clique no leão ao lado do endereço, desative o Shields só para o Cine Pompeia e clique em “Recarregar meu player” — ou abra a live direto na Twitch.';
         case 'edge':
-          return 'Edge: se o anúncio continuar, em Configurações › Cookies e permissões de site, confira se cookies de terceiros não estão bloqueados ou adicione [*.]twitch.tv como permitido.';
+          return 'Edge: permita cookies de terceiros para [*.]twitch.tv em Configurações › Cookies e pause extensões de ad-block neste site; depois clique em “Recarregar meu player” — ou abra a live direto na Twitch.';
         default:
-          return 'Chrome: se o anúncio continuar, em Configurações › Privacidade › Cookies de terceiros, permita cookies de terceiros ou adicione [*.]twitch.tv em “Sites que podem usar cookies de terceiros”. Janela anônima não leva o seu login.';
+          return 'Chrome: em Configurações › Privacidade › Cookies de terceiros, adicione [*.]twitch.tv como permitido, pause extensões de ad-block neste site e clique em “Recarregar meu player” — ou abra a live direto na Twitch.';
       }
+    }
+
+    function twitchDirectUrl(media) {
+      if (!media || media.provider !== 'twitch') return 'https://www.twitch.tv/';
+      if (typeof media.canonicalUrl === 'string' && /^https:\/\/(www\.|clips\.)?twitch\.tv\//i.test(media.canonicalUrl)) {
+        return media.canonicalUrl;
+      }
+      const id = encodeURIComponent(String(media.videoId || '').trim());
+      if (!id) return 'https://www.twitch.tv/';
+      if (media.contentType === 'vod') return `https://www.twitch.tv/videos/${id}`;
+      if (media.contentType === 'clip') return `https://clips.twitch.tv/${id}`;
+      return `https://www.twitch.tv/${id}`;
+    }
+
+    function syncTwitchPanelLink(media) {
+      if (!twitchLoginLink) return;
+      twitchLoginLink.href = twitchDirectUrl(media);
     }
 
     function setTwitchAccountPanelOpen(open) {
       if (!twitchAccountPanel) return;
       twitchAccountPanel.classList.toggle('hidden', !open);
       if (twitchAccountBtn) twitchAccountBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-      if (open && twitchBrowserTip && !twitchBrowserTip.textContent) {
-        twitchBrowserTip.textContent = twitchBrowserTipText(detectBrowserFamily());
-      }
       if (open) {
+        if (roomState && roomState.media) syncTwitchPanelLink(roomState.media);
+        if (twitchBrowserTip && !twitchBrowserTip.textContent) {
+          twitchBrowserTip.textContent = twitchBrowserTipText(detectBrowserFamily());
+        }
         try { twitchAccountPanel.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {}
       }
     }
@@ -3399,32 +3425,26 @@
       try { seen = localStorage.getItem('wt_twitch_benefits_hint_v1') === '1'; } catch (_) {}
       if (seen) return;
       try { localStorage.setItem('wt_twitch_benefits_hint_v1', '1'); } catch (_) {}
-      setTimeout(() => showLiveSyncNotice('💜 Tem Turbo ou sub? Toque em “Minha Twitch” para assistir sem anúncios.', 6500), 2500);
+      setTimeout(() => showLiveSyncNotice('💜 Tem Turbo ou sub? Veja dicas ou abra a live em “Minha Twitch”.', 6000), 2500);
     }
 
     if (twitchAccountBtn) {
-      twitchAccountBtn.addEventListener('click', () => {
-        setTwitchAccountPanelOpen(twitchAccountPanel ? twitchAccountPanel.classList.contains('hidden') : false);
+      twitchAccountBtn.addEventListener('click', async () => {
+        const willOpen = twitchAccountPanel ? twitchAccountPanel.classList.contains('hidden') : false;
+        if (willOpen && isFullscreenActive()) {
+          // Sai da tela cheia antes de abrir o painel fora do player, evitando qualquer corte no vídeo.
+          await exitAnyFullscreen().catch(() => {});
+        }
+        setTwitchAccountPanelOpen(willOpen);
       });
     }
     if (twitchAccountCloseBtn) twitchAccountCloseBtn.addEventListener('click', () => setTwitchAccountPanelOpen(false));
-    if (twitchLoginLink) {
-      twitchLoginLink.addEventListener('click', () => {
-        twitchLoginPending = true;
-      });
-    }
     if (twitchReloadBtn) {
       twitchReloadBtn.addEventListener('click', () => {
-        twitchLoginPending = false;
-        if (reloadMyTwitchPlayer()) showLiveSyncNotice('💜 Player recarregado com a sua conta da Twitch', 3200);
+        setTwitchAccountPanelOpen(false);
+        if (reloadMyTwitchPlayer()) showLiveSyncNotice('💜 Player da Twitch recarregado', 3200);
       });
     }
-    // Voltou da aba de login da Twitch: recarrega o próprio player para ele já pegar a sessão nova.
-    window.addEventListener('focus', () => {
-      if (!twitchLoginPending) return;
-      twitchLoginPending = false;
-      if (reloadMyTwitchPlayer()) showLiveSyncNotice('💜 Player recarregado com a sua conta da Twitch', 3200);
-    });
 
     function showLiveSyncNotice(text, ms = 3500) {
       if (!liveSyncNotice) return;
@@ -4635,20 +4655,23 @@
     async function exitAnyFullscreen() {
       if (document.exitFullscreen) await document.exitFullscreen();
       else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      else if (document.mozCancelFullScreen) document.mozCancelFullScreen();
     }
 
     async function toggleFullscreen() {
       if (!playerShell) return;
       try {
-        const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+        const fsEl = getFullscreenElement();
         if (fsEl === playerShell) {
           await exitAnyFullscreen();
         } else {
           // Outro elemento (ex.: iframe do YouTube) preso em tela cheia: sai dele
           // primeiro e coloca o player inteiro da sala em tela cheia de verdade.
           if (fsEl) await exitAnyFullscreen();
+          setTwitchAccountPanelOpen(false);
           if (playerShell.requestFullscreen) await playerShell.requestFullscreen();
           else if (playerShell.webkitRequestFullscreen) playerShell.webkitRequestFullscreen();
+          else if (playerShell.mozRequestFullScreen) playerShell.mozRequestFullScreen();
           else showOperationalToast('Tela cheia não suportada neste navegador.');
         }
       } catch (_) {
@@ -4717,7 +4740,10 @@
 
     if (fullscreenBtn && playerShell) {
       const updateFsLabel = () => {
-        const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+        const fsEl = getFullscreenElement();
+        const isFs = Boolean(fsEl);
+        playerShell.classList.toggle('wt-is-fullscreen', fsEl === playerShell);
+        if (isFs) setTwitchAccountPanelOpen(false);
         const ico = fullscreenBtn.querySelector('.wt-btn-ico');
         const lbl = fullscreenBtn.querySelector('.wt-btn-label');
         if (ico && lbl) {
@@ -4729,14 +4755,14 @@
       };
       document.addEventListener('fullscreenchange', updateFsLabel);
       document.addEventListener('webkitfullscreenchange', updateFsLabel);
+      document.addEventListener('mozfullscreenchange', updateFsLabel);
       document.addEventListener('fullscreenerror', () => {
         showOperationalToast('Não foi possível ativar tela cheia neste navegador.');
       });
       if (fsExitBtn) {
         fsExitBtn.addEventListener('click', async () => {
           try {
-            if (document.exitFullscreen) await document.exitFullscreen();
-            else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+            await exitAnyFullscreen();
           } catch (_) {}
         });
       }
@@ -4968,6 +4994,7 @@
       });
       document.addEventListener('fullscreenchange', () => showFsHud());
       document.addEventListener('webkitfullscreenchange', () => showFsHud());
+      document.addEventListener('mozfullscreenchange', () => showFsHud());
     }
 
     for (const hoverEl of [controlsDock, fsExitBtn]) {

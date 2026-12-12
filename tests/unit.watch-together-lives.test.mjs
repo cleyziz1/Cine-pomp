@@ -91,3 +91,36 @@ test('Aba Lives existe ao lado de "Assistir outros conteúdos"', () => {
   const lives = html.indexOf('id="navLivesBtn"');
   assert.ok(wt > 0 && lives > wt);
 });
+
+test('Tela cheia não combina :fullscreen com :-webkit-full-screen (compatibilidade Firefox) e painel Twitch fica fora do playerShell', () => {
+  const html = fs.readFileSync('public/index.html', 'utf8');
+  const css = fs.readFileSync('public/watch-together.css', 'utf8');
+  const js = fs.readFileSync('public/watch-together.js', 'utf8');
+
+  // Nunca combinar :fullscreen e :-webkit-full-screen no mesmo bloco (Firefox descarta a regra inteira)
+  const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const blocks = cssNoComments.split('{');
+  for (let i = 0; i < blocks.length - 1; i += 1) {
+    const selector = blocks[i].split('}').pop() || '';
+    const hasStd = /:fullscreen\b/.test(selector);
+    const hasWebkit = /:-webkit-full-screen\b/.test(selector);
+    assert.equal(hasStd && hasWebkit, false, `Seletor combina :fullscreen e :-webkit-full-screen: ${selector.trim()}`);
+  }
+  assert.ok(css.includes('.wt-player-shell.wt-is-fullscreen'), 'CSS deve suportar classe .wt-is-fullscreen sincronizada por JS');
+
+  // #wtTwitchAccountPanel deve ficar fora de #wtPlayerShell para nunca distorcer a tela cheia
+  const shellStart = html.indexOf('<div id="wtPlayerShell"');
+  const panelPos = html.indexOf('<section id="wtTwitchAccountPanel"');
+  const limitationPos = html.indexOf('id="wtLimitationBanner"');
+  assert.ok(shellStart > 0 && panelPos > shellStart && limitationPos > panelPos);
+  const betweenShellAndPanel = html.slice(shellStart, panelPos);
+  const opens = (betweenShellAndPanel.match(/<div\b/g) || []).length;
+  const closes = (betweenShellAndPanel.match(/<\/div>/g) || []).length;
+  assert.equal(opens, closes, `#wtPlayerShell deve estar fechado antes de #wtTwitchAccountPanel (opens=${opens}, closes=${closes})`);
+
+  // Link da Twitch aponta para a live atual (não mais /login que redireciona usuário já logado)
+  assert.equal(html.includes('href="https://www.twitch.tv/login"'), false);
+  assert.ok(js.includes('function twitchDirectUrl('), 'JS deve montar URL direta da live na Twitch');
+  assert.ok(js.includes("playerShell.classList.toggle('wt-is-fullscreen'"), 'JS deve sincronizar classe .wt-is-fullscreen');
+  assert.ok(js.includes("document.addEventListener('mozfullscreenchange'"), 'JS deve ouvir mozfullscreenchange');
+});
