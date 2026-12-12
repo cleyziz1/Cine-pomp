@@ -1503,6 +1503,12 @@
               <button type="button" id="wtLiveAutoBtn" class="wt-ctrl-btn wt-util-btn wt-live-only" title="Mantém todos no mesmo ponto da live automaticamente" aria-label="Live em tempo real para todos" aria-pressed="false">
                 <span class="wt-btn-ico" aria-hidden="true">⏱</span><span class="wt-btn-label"> Tempo real: desligado</span>
               </button>
+              <div id="wtLiveQualityWrap" class="wt-more-menu-wrap wt-live-only hidden">
+                <button type="button" id="wtLiveQualityBtn" class="wt-ctrl-btn wt-util-btn" title="Escolher a qualidade da live" aria-label="Qualidade da live" aria-haspopup="true" aria-expanded="false" aria-controls="wtLiveQualityMenu">
+                  <span class="wt-btn-ico" aria-hidden="true">⚙</span><span class="wt-btn-label"> Qualidade: Auto</span>
+                </button>
+                <div id="wtLiveQualityMenu" class="wt-more-menu-popover wt-quality-menu hidden" role="menu" aria-label="Qualidade da live"></div>
+              </div>
               <button type="button" id="wtTwitchAccountBtn" class="wt-ctrl-btn wt-util-btn wt-twitch-only" title="Use seu Turbo / sub da Twitch nesta live" aria-label="Minha conta Twitch" aria-expanded="false" aria-controls="wtTwitchAccountPanel">
                 <span class="wt-btn-ico" aria-hidden="true">💜</span><span class="wt-btn-label"> Minha Twitch</span>
               </button>
@@ -1543,6 +1549,8 @@
               type="url"
               id="wtChangeVideoInput"
               placeholder="Cole o link do YouTube para a fila ou use Reproduzir agora"
+              data-video-placeholder="Cole o link do YouTube para a fila ou use Reproduzir agora"
+              data-live-placeholder="Cole o link da live (twitch.tv/canal, kick.com/canal ou YouTube ao vivo)"
               aria-label="Link de vídeo ou playlist"
               autocomplete="off"
             />

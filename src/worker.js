@@ -3,6 +3,7 @@ import { isRetiredPwaPath, isStrictStaticPath, validDriveWebhook } from './share
 import { RELEASE } from './generated/release.mjs';
 import { ACCOUNT_SESSION_HEADER, createAuthRateLimiter, createD1AccountStore, handleAccountRequest, isAccountPath } from './shared/user-accounts.mjs';
 import { getTmdbAuthEnv, withTmdbEnv } from './shared/tmdb-env.mjs';
+import { fetchKickPlaylist, KICK_PLAYLIST_HEADERS } from './shared/kick-live.mjs';
 import { applyCatalogTmdbBackfill, fillLockedMovieMetadata, lookupCatalogTmdb, needsLockedMetadata, tmdbVote, verifyCatalogSelection } from './shared/catalog-tmdb.mjs';
 import { catalogArtwork, catalogArtworkHeaders, catalogArtworkImmutableHeaders, compactCatalogArtwork } from './shared/catalog-artwork.mjs';
 import { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
@@ -3466,6 +3467,14 @@ export default {
       });
     }
 
+    // Lives do Kick no player próprio: devolve a playlist do stream (a principal só libera CORS para o Kick)
+    if (path === '/api/lives/kick/playlist' && request.method === 'GET') {
+      const kind = url.searchParams.get('kind') === 'variant' ? 'variant' : 'master';
+      const result = await fetchKickPlaylist(url.searchParams.get('src') || '', kind);
+      if (!result.ok) return jsonResponse(result, result.status || 502);
+      return new Response(result.body, { status: 200, headers: KICK_PLAYLIST_HEADERS });
+    }
+
     if (path === '/api/watch-together/validate' && request.method === 'POST') {
       let body = {};
       try {
@@ -3505,6 +3514,7 @@ export default {
               media: verified.media,
               maxParticipants: body.maxParticipants,
               controlMode: body.controlMode,
+              roomKind: body.roomKind,
               clientIp
             })
           })
@@ -3517,6 +3527,7 @@ export default {
         media: verified.media,
         maxParticipants: body.maxParticipants,
         controlMode: body.controlMode,
+        roomKind: body.roomKind,
         clientIp
       });
       if (!created.ok) return jsonResponse(created, created.status || 400);

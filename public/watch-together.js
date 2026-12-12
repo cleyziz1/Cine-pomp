@@ -1312,7 +1312,7 @@
       // Tela cheia só pelo botão da sala (#wtPlayerShell), como no YouTube: evita a "tela cheia pela metade"
       // storage-access: deixa o player da Twitch/Kick pedir os cookies da própria conta do espectador
       // (Turbo / sub sem anúncios) em navegadores que isolam cookies de sites incorporados.
-      iframe.allow = 'autoplay; picture-in-picture; encrypted-media; storage-access';
+      iframe.allow = LIVE_IFRAME_ALLOW;
       iframe.allowFullscreen = false;
       iframe.setAttribute('scrolling', 'no');
       iframe.title = media.title || (this.provider === 'kick' ? 'Player oficial do Kick' : 'Player oficial da Twitch');
@@ -1375,9 +1375,651 @@
     }
   }
 
+
+  // Carrega um script externo uma única vez (player JS da Twitch)
+  const externalScriptPromises = new Map();
+  function loadExternalScriptOnce(src, isReady, timeoutMs = 9000) {
+    if (isReady()) return Promise.resolve();
+    if (externalScriptPromises.has(src)) return externalScriptPromises.get(src);
+    const promise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = src;
+      script.async = true;
+      const timer = setTimeout(() => reject(new Error('timeout')), timeoutMs);
+      script.onload = () => {
+        clearTimeout(timer);
+        if (isReady()) resolve();
+        else reject(new Error('script sem API'));
+      };
+      script.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error('falha ao carregar script'));
+      };
+      document.head.appendChild(script);
+    }).catch((err) => {
+      externalScriptPromises.delete(src);
+      throw err;
+    });
+    externalScriptPromises.set(src, promise);
+    return promise;
+  }
+
+  const LIVE_IFRAME_ALLOW = 'autoplay; picture-in-picture; encrypted-media; storage-access';
+
+  // Lives da Twitch pelo player JS oficial (Twitch.Player): permite "voltar ao ponto ao vivo" sem recarregar
+  // o iframe (pause + play numa live entra de novo no ao vivo) e ler o andamento do vídeo para perceber
+  // quando a pessoa ficou para trás (ex.: depois de um anúncio). Se o script da Twitch falhar, usa o iframe simples.
+  class TwitchLiveAdapter extends LiveEmbedAdapter {
+    constructor(mountEl, callbacks = {}) {
+      super('twitch', mountEl, callbacks);
+      this.capabilities = { ...this.capabilities, liveEdge: true };
+      this.player = null;
+      this.playerState = 'loading';
+    }
+
+    async load(media) {
+      this.media = media;
+      if (media.contentType === 'clip' || media.contentType === 'vod') return super.load(media);
+      try {
+        await loadExternalScriptOnce('https://player.twitch.tv/js/embed/v1.js', () => Boolean(window.Twitch && window.Twitch.Player));
+      } catch (_) {
+        this.capabilities = { ...this.capabilities, liveEdge: false };
+        return super.load(media);
+      }
+      if (this.destroyed) return;
+      this.mountEl.innerHTML = '';
+      const holder = document.createElement('div');
+      holder.className = 'wt-twitch-js-holder';
+      holder.style.cssText = 'width:100%;height:100%;';
+      this.mountEl.appendChild(holder);
+      const TwitchPlayer = window.Twitch.Player;
+      this.player = new TwitchPlayer(holder, {
+        channel: String(media.videoId || ''),
+        parent: [window.location.hostname || 'localhost'],
+        width: '100%',
+        height: '100%',
+        autoplay: true,
+        muted: false
+      });
+      // Mesmo iframe do modo simples: sem tela cheia própria (só pela sala) e com storage-access para Turbo/sub
+      const iframe = holder.querySelector('iframe');
+      if (iframe) {
+        iframe.setAttribute('allow', LIVE_IFRAME_ALLOW);
+        iframe.allowFullscreen = false;
+        iframe.removeAttribute('allowfullscreen');
+        iframe.title = media.title || 'Player oficial da Twitch';
+        const src = iframe.src;
+        iframe.src = src; // aplica as permissões acima já no primeiro carregamento
+      }
+      const E = TwitchPlayer;
+      const on = (ev, fn) => {
+        if (ev) {
+          try {
+            this.player.addEventListener(ev, fn);
+          } catch (_) {}
+        }
+      };
+      on(E.READY, () => {
+        if (this.destroyed || this.ready) return;
+        this.ready = true;
+        if (this.callbacks.onReady) this.callbacks.onReady();
+      });
+      on(E.PLAYING, () => {
+        this.playerState = 'playing';
+      });
+      on(E.PLAY, () => {
+        this.playerState = 'playing';
+      });
+      on(E.PAUSE, () => {
+        this.playerState = 'paused';
+      });
+      on(E.OFFLINE, () => {
+        this.playerState = 'offline';
+      });
+      on(E.ONLINE, () => {
+        if (this.playerState === 'offline') this.playerState = 'loading';
+      });
+    }
+
+    getCurrentTime() {
+      if (!this.player) return 0;
+      try {
+        const t = Number(this.player.getCurrentTime());
+        return Number.isFinite(t) && t > 0 ? t : 0;
+      } catch (_) {
+        return 0;
+      }
+    }
+
+    getPlaybackState() {
+      if (!this.player) return 'playing';
+      try {
+        const st = this.player.getPlayerState && this.player.getPlayerState();
+        const playback = st && st.playback;
+        if (playback === 'Playing') return 'playing';
+        if (playback === 'Buffering') return 'buffering';
+        if (playback === 'Idle' || playback === 'Ready') return this.playerState === 'offline' ? 'offline' : 'paused';
+      } catch (_) {}
+      return this.playerState;
+    }
+
+    // Volta ao ponto ao vivo sem recarregar a página do player: numa live, pause + play entra no ao vivo de novo
+    jumpToLive() {
+      if (!this.player || this.destroyed || this.suspendedSrc || this.suspended) return this.resyncLive();
+      try {
+        this.player.pause();
+        setTimeout(() => {
+          if (this.player && !this.destroyed && !this.suspended) {
+            try {
+              this.player.play();
+            } catch (_) {}
+          }
+        }, 160);
+        return true;
+      } catch (_) {
+        return this.resyncLive();
+      }
+    }
+
+    // Recarrega o player inteiro (usado pelo "Recarregar meu player" do painel Minha Twitch: pega o login atualizado)
+    resyncLive() {
+      if (!this.player) return super.resyncLive();
+      if (this.destroyed || this.suspended) return false;
+      const iframe = this.mountEl && this.mountEl.querySelector('iframe');
+      if (!iframe) return false;
+      const src = iframe.src;
+      iframe.src = 'about:blank';
+      iframe.src = src;
+      return true;
+    }
+
+    suspend() {
+      if (!this.player) return super.suspend();
+      this.suspended = true;
+      try {
+        this.player.pause();
+      } catch (_) {}
+    }
+
+    resume() {
+      if (!this.player) return super.resume();
+      if (!this.suspended) return;
+      this.suspended = false;
+      try {
+        this.player.play();
+      } catch (_) {}
+    }
+
+    mute() {
+      if (this.player) {
+        try {
+          this.player.setMuted(true);
+        } catch (_) {}
+      }
+    }
+
+    unmute() {
+      if (this.player) {
+        try {
+          this.player.setMuted(false);
+        } catch (_) {}
+      }
+    }
+
+    isMuted() {
+      if (!this.player) return false;
+      try {
+        return Boolean(this.player.getMuted());
+      } catch (_) {
+        return false;
+      }
+    }
+
+    destroy() {
+      this.player = null;
+      super.destroy();
+    }
+  }
+
+  // Lives do Kick no player próprio (hls.js): todas as qualidades do stream (o player incorporado do Kick
+  // fica preso em baixa resolução) e relógio absoluto do vídeo (EXT-X-PROGRAM-DATE-TIME), que permite
+  // deixar todo mundo no MESMO segundo da live. Se algo falhar, volta para o player oficial do Kick.
+  const KICK_QUALITY_KEY = 'wt_kick_quality_v1';
+
+  function kickLevelLabel(level) {
+    const h = Number(level && level.height) || 0;
+    const fps = Number(level && (level.frameRate || (level.attrs && level.attrs['FRAME-RATE']))) || 0;
+    if (!h) return 'Qualidade';
+    return `${h}p${fps >= 50 ? '60' : ''}`;
+  }
+
+  class KickHlsAdapter extends LiveEmbedAdapter {
+    constructor(mountEl, callbacks = {}) {
+      super('kick', mountEl, callbacks);
+      this.mode = 'hls';
+      this.capabilities = { ...this.capabilities, liveClock: true, qualities: true };
+      this.video = null;
+      this.hls = null;
+      this.lastState = 'buffering';
+      this.proxyVariants = false;
+      this.masterUrl = '';
+    }
+
+    async load(media) {
+      this.media = media;
+      this.mountEl.innerHTML = '';
+      try {
+        await this.startHls(media);
+      } catch (err) {
+        console.warn('[WT_KICK] player próprio indisponível, usando o player oficial do Kick:', err && err.message);
+        this.useEmbedFallback(media);
+      }
+    }
+
+    useEmbedFallback(media) {
+      if (this.destroyed || this.mode === 'embed') return;
+      this.teardownHls();
+      this.mode = 'embed';
+      this.capabilities = { ...this.capabilities, liveClock: false, qualities: false };
+      this.ready = false;
+      if (this.callbacks.onModeChange) this.callbacks.onModeChange('embed');
+      super.load(media);
+    }
+
+    async fetchMasterUrl(slug) {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+      try {
+        const kickRes = await fetch(`https://kick.com/api/v2/channels/${encodeURIComponent(slug)}/playback-url`, {
+          credentials: 'omit',
+          cache: 'no-store',
+          signal: controller ? controller.signal : undefined
+        });
+        if (!kickRes.ok) throw new Error(`Kick respondeu ${kickRes.status}`);
+        const json = await kickRes.json().catch(() => null);
+        const url = json && typeof json.data === 'string' ? json.data : '';
+        if (!/^https:\/\/[a-z0-9.-]+\.live-video\.net\//i.test(url)) throw new Error('live offline ou sem stream');
+        return url;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    async startHls(media) {
+      const slug = String(media.videoId || '').trim();
+      if (!slug) throw new Error('canal inválido');
+      const masterUrl = await this.fetchMasterUrl(slug);
+      if (this.destroyed) return;
+      this.masterUrl = masterUrl;
+      const video = document.createElement('video');
+      video.playsInline = true;
+      video.controls = true;
+      video.autoplay = true;
+      video.setAttribute('controlsList', 'nofullscreen nodownload noremoteplayback');
+      video.disablePictureInPicture = false;
+      video.style.cssText = 'width:100%;height:100%;background:#000;display:block;';
+      this.video = video;
+      this.mountEl.innerHTML = '';
+      this.mountEl.appendChild(video);
+      video.addEventListener('playing', () => {
+        this.lastState = 'playing';
+      });
+      video.addEventListener('pause', () => {
+        this.lastState = 'paused';
+      });
+      video.addEventListener('waiting', () => {
+        this.lastState = 'buffering';
+      });
+
+      const Hls = window.Hls;
+      if (Hls && Hls.isSupported()) {
+        await this.attachHls(video, masterUrl);
+        return;
+      }
+      // Safari/iOS: HLS nativo lê a playlist sem CORS (sem seletor de qualidade, mas com relógio da live)
+      if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        this.capabilities = { ...this.capabilities, qualities: false };
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('timeout')), 15000);
+          video.addEventListener('loadedmetadata', () => {
+            clearTimeout(timer);
+            resolve();
+          }, { once: true });
+          video.addEventListener('error', () => {
+            clearTimeout(timer);
+            reject(new Error('erro no HLS nativo'));
+          }, { once: true });
+          video.src = masterUrl;
+        });
+        this.markReady();
+        return;
+      }
+      throw new Error('navegador sem suporte a HLS');
+    }
+
+    attachHls(video, masterUrl) {
+      const Hls = window.Hls;
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (err) reject(err);
+          else resolve();
+        };
+        const timer = setTimeout(() => finish(new Error('o stream demorou para responder')), 15000);
+        const proxyBase = '/api/lives/kick/playlist';
+        const self = this;
+        const BaseLoader = Hls.DefaultConfig.loader;
+        // Playlist principal sempre pelo servidor (CORS só libera domínios do Kick). As de qualidade vão direto;
+        // se o navegador não conseguir lê-las, passam também pelo servidor.
+        class KickPlaylistLoader extends BaseLoader {
+          load(context, config, callbacks) {
+            const url = String(context.url || '');
+            if (url === masterUrl) {
+              context.url = `${proxyBase}?kind=master&src=${encodeURIComponent(url)}`;
+            } else if (self.proxyVariants && /\.playlist\.live-video\.net\//i.test(url)) {
+              context.url = `${proxyBase}?kind=variant&src=${encodeURIComponent(url)}`;
+            }
+            super.load(context, config, callbacks);
+          }
+        }
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          liveSyncDuration: 4,
+          liveMaxLatencyDuration: 40,
+          maxLiveSyncPlaybackRate: 1,
+          backBufferLength: 30,
+          maxBufferLength: 20,
+          pLoader: KickPlaylistLoader
+        });
+        this.hls = hls;
+        let levelErrors = 0;
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          const saved = this.readSavedQuality();
+          if (saved !== null) this.applyQuality(saved, false);
+          const p = video.play();
+          if (p && p.catch) {
+            p.catch(() => {
+              video.muted = true;
+              video.play().catch(() => {});
+              if (this.callbacks.onAutoplayMuted) this.callbacks.onAutoplayMuted();
+            });
+          }
+        });
+        hls.on(Hls.Events.LEVEL_LOADED, () => {
+          if (this.ready) return;
+          this.markReady();
+          finish();
+        });
+        hls.on(Hls.Events.LEVELS_UPDATED, () => this.notifyQualities());
+        hls.on(Hls.Events.LEVEL_SWITCHED, () => this.notifyQualities());
+        hls.on(Hls.Events.ERROR, (_ev, data) => {
+          if (!data) return;
+          const levelLoadFail =
+            data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+            (data.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR || data.details === Hls.ErrorDetails.LEVEL_LOAD_TIMEOUT);
+          if (levelLoadFail && !this.proxyVariants) {
+            levelErrors += 1;
+            if (levelErrors >= 2 || data.fatal) {
+              this.proxyVariants = true;
+              hls.startLoad(-1);
+            }
+            return;
+          }
+          if (!data.fatal) return;
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            try {
+              hls.recoverMediaError();
+              return;
+            } catch (_) {}
+          }
+          if (!this.ready) {
+            finish(new Error(`erro fatal do stream (${data.details || data.type})`));
+            return;
+          }
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            // Queda momentânea de rede: tenta continuar; se a live caiu de vez, volta ao player oficial
+            this.networkRetries = (this.networkRetries || 0) + 1;
+            if (this.networkRetries <= 4) {
+              setTimeout(() => {
+                if (this.hls === hls) hls.startLoad(-1);
+              }, 1500 * this.networkRetries);
+              return;
+            }
+          }
+          this.useEmbedFallback(this.media);
+        });
+        hls.loadSource(masterUrl);
+        hls.attachMedia(video);
+      });
+    }
+
+    markReady() {
+      if (this.destroyed || this.ready) return;
+      this.ready = true;
+      this.notifyQualities();
+      if (this.callbacks.onReady) this.callbacks.onReady();
+    }
+
+    notifyQualities() {
+      if (this.callbacks.onQualitiesChange) this.callbacks.onQualitiesChange();
+    }
+
+    teardownHls() {
+      if (this.hls) {
+        try {
+          this.hls.destroy();
+        } catch (_) {}
+        this.hls = null;
+      }
+      if (this.video) {
+        try {
+          this.video.pause();
+          this.video.removeAttribute('src');
+          this.video.load();
+        } catch (_) {}
+        this.video = null;
+      }
+    }
+
+    // ---- Relógio da live (segundos Unix do quadro exibido) ----
+    getCurrentTime() {
+      if (this.mode !== 'hls' || !this.video) return 0;
+      if (this.hls) {
+        const d = this.hls.playingDate;
+        return d && Number.isFinite(d.getTime()) ? d.getTime() / 1000 : 0;
+      }
+      if (typeof this.video.getStartDate === 'function') {
+        const start = this.video.getStartDate();
+        const ms = start && start.getTime();
+        if (Number.isFinite(ms) && ms > 0) return ms / 1000 + this.video.currentTime;
+      }
+      return 0;
+    }
+
+    // Ponto mais novo disponível da live, no mesmo relógio
+    getDuration() {
+      if (this.mode !== 'hls' || !this.video) return 0;
+      const cur = this.getCurrentTime();
+      if (!cur) return 0;
+      const seekable = this.video.seekable;
+      if (!seekable || !seekable.length) return cur;
+      const end = seekable.end(seekable.length - 1);
+      return cur + Math.max(0, end - this.video.currentTime);
+    }
+
+    seek(targetSec) {
+      if (this.mode !== 'hls' || !this.video) return;
+      const cur = this.getCurrentTime();
+      if (!cur || !Number.isFinite(Number(targetSec))) return;
+      let next = this.video.currentTime + (Number(targetSec) - cur);
+      const seekable = this.video.seekable;
+      if (seekable && seekable.length) {
+        const start = seekable.start(0) + 0.3;
+        const end = seekable.end(seekable.length - 1) - 0.25;
+        next = Math.min(end, Math.max(start, next));
+      }
+      try {
+        this.video.currentTime = next;
+      } catch (_) {}
+    }
+
+    play() {
+      if (this.mode === 'hls' && this.video) this.video.play().catch(() => {});
+    }
+
+    pause() {
+      if (this.mode === 'hls' && this.video) this.video.pause();
+    }
+
+    getPlaybackState() {
+      if (this.mode !== 'hls') return 'playing';
+      if (!this.video) return 'buffering';
+      if (this.video.paused) return 'paused';
+      return this.lastState === 'buffering' ? 'buffering' : 'playing';
+    }
+
+    getPlaybackRate() {
+      return this.video && this.video.playbackRate > 0 ? this.video.playbackRate : 1;
+    }
+
+    setPlaybackRate(rate) {
+      if (this.video && Number(rate) > 0) {
+        try {
+          this.video.playbackRate = Number(rate);
+        } catch (_) {}
+      }
+    }
+
+    // ---- Qualidade ----
+    getQualityLevels() {
+      if (this.mode !== 'hls' || !this.hls || !Array.isArray(this.hls.levels)) return [];
+      const list = this.hls.levels.map((level, index) => ({
+        index,
+        label: kickLevelLabel(level),
+        height: Number(level.height) || 0,
+        bitrate: Number(level.bitrate) || 0
+      }));
+      list.sort((a, b) => b.height - a.height || b.bitrate - a.bitrate);
+      return [{ index: -1, label: 'Automática', height: 0, bitrate: 0 }, ...list];
+    }
+
+    getQualityIndex() {
+      if (!this.hls) return -1;
+      return this.hls.autoLevelEnabled ? -1 : this.hls.currentLevel;
+    }
+
+    getActiveQualityLabel() {
+      if (!this.hls || !Array.isArray(this.hls.levels)) return '';
+      const level = this.hls.levels[this.hls.currentLevel];
+      return level ? kickLevelLabel(level) : '';
+    }
+
+    readSavedQuality() {
+      try {
+        const raw = localStorage.getItem(KICK_QUALITY_KEY);
+        if (raw === null) return null;
+        const height = Number(raw);
+        return Number.isFinite(height) ? height : null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    // height <= 0 → automática; senão a qualidade mais próxima dessa altura
+    applyQuality(height, persist = true) {
+      if (!this.hls || !Array.isArray(this.hls.levels) || !this.hls.levels.length) return;
+      if (!(height > 0)) {
+        this.hls.currentLevel = -1;
+      } else {
+        let best = -1;
+        let bestDiff = Infinity;
+        this.hls.levels.forEach((level, index) => {
+          const diff = Math.abs((Number(level.height) || 0) - height);
+          if (diff < bestDiff || (diff === bestDiff && best >= 0 && level.bitrate > this.hls.levels[best].bitrate)) {
+            best = index;
+            bestDiff = diff;
+          }
+        });
+        if (best >= 0) this.hls.currentLevel = best;
+      }
+      if (persist) {
+        try {
+          localStorage.setItem(KICK_QUALITY_KEY, String(height > 0 ? height : 0));
+        } catch (_) {}
+      }
+      this.notifyQualities();
+    }
+
+    setQuality(index) {
+      if (!this.hls) return;
+      if (index < 0) return this.applyQuality(0);
+      const level = this.hls.levels[index];
+      if (level) this.applyQuality(Number(level.height) || 0);
+    }
+
+    // ---- Som ----
+    mute() {
+      if (this.mode !== 'hls') return;
+      if (this.video) this.video.muted = true;
+    }
+    unmute() {
+      if (this.mode !== 'hls') return;
+      if (this.video) this.video.muted = false;
+    }
+    isMuted() {
+      return Boolean(this.mode === 'hls' && this.video && this.video.muted);
+    }
+    setVolume(value) {
+      if (this.mode === 'hls' && this.video) this.video.volume = Math.min(1, Math.max(0, Number(value) / 100 || 0));
+    }
+    getVolume() {
+      return this.mode === 'hls' && this.video ? Math.round(this.video.volume * 100) : 100;
+    }
+
+    resyncLive() {
+      if (this.mode !== 'hls') return super.resyncLive();
+      return this.jumpToLive();
+    }
+
+    jumpToLive() {
+      if (this.mode !== 'hls' || !this.video) return super.resyncLive();
+      const edge = this.getDuration();
+      if (edge > 0) this.seek(edge - 4);
+      this.play();
+      return true;
+    }
+
+    suspend() {
+      if (this.mode !== 'hls') return super.suspend();
+      this.suspended = true;
+      if (this.video) this.video.pause();
+      if (this.hls) this.hls.stopLoad();
+    }
+
+    resume() {
+      if (this.mode !== 'hls') return super.resume();
+      if (!this.suspended) return;
+      this.suspended = false;
+      if (this.hls) this.hls.startLoad(-1);
+      this.jumpToLive();
+    }
+
+    destroy() {
+      this.teardownHls();
+      super.destroy();
+    }
+  }
+
   function createProviderAdapter(provider, mountEl, callbacks) {
-    if (provider === 'twitch' || provider === 'kick') {
-      return new LiveEmbedAdapter(provider, mountEl, callbacks);
+    if (provider === 'twitch') {
+      return new TwitchLiveAdapter(mountEl, callbacks);
+    }
+    if (provider === 'kick') {
+      return new KickHlsAdapter(mountEl, callbacks);
     }
     if (provider === 'youtube') {
       return new YouTubePlayerAdapter(mountEl, callbacks);
@@ -1764,6 +2406,19 @@
         }
       }
     }
+
+    // Diagnóstico da live (laboratório de sincronia): relógio do player, ponto ao vivo, velocidade e qualidade
+    window.__cineWatchTogetherLive = () => ({
+      provider: adapter ? adapter.provider : null,
+      mode: adapter && adapter.mode ? adapter.mode : null,
+      liveClock: hasLiveClock(),
+      clockSec: adapter && adapter.ready ? adapter.getCurrentTime() : 0,
+      edgeSec: adapter && adapter.ready ? adapter.getDuration() : 0,
+      rate: adapter && typeof adapter.getPlaybackRate === 'function' ? adapter.getPlaybackRate() : 1,
+      quality: adapter && typeof adapter.getActiveQualityLabel === 'function' ? adapter.getActiveQualityLabel() : '',
+      serverNowMs: estimatedServerNowMs(),
+      section: roomState ? roomSection(roomState) : null
+    });
 
     function updateDebugSnapshot() {
       window.__cineWatchTogetherState = {
@@ -2297,11 +2952,102 @@
       }
     }
 
+    // Sala de live (aba Lives) x sala de vídeos (Assistir outros conteúdos): nunca se misturam
+    function roomIsLive(state) {
+      if (!state) return false;
+      if (state.roomKind === 'live' || state.roomKind === 'video') return state.roomKind === 'live';
+      const caps = state.media && state.media.capabilities;
+      return Boolean((caps && caps.live) || (state.media && state.media.contentType === 'live'));
+    }
+
+    function roomSection(state) {
+      return roomIsLive(state) ? 'lives' : 'default';
+    }
+
+    let changeBarLiveMode = null;
+    function applyChangeBarMode(isLiveRoom) {
+      if (changeBarLiveMode === isLiveRoom) return;
+      changeBarLiveMode = isLiveRoom;
+      if (changeVideoInput) {
+        const ph = isLiveRoom ? changeVideoInput.dataset.livePlaceholder : changeVideoInput.dataset.videoPlaceholder;
+        if (ph) changeVideoInput.setAttribute('placeholder', ph);
+        changeVideoInput.setAttribute('aria-label', isLiveRoom ? 'Link da live' : 'Link de vídeo ou playlist');
+      }
+      if (changeVideoToggleBtn) {
+        const spans = changeVideoToggleBtn.querySelectorAll('span');
+        if (spans[0]) spans[0].textContent = isLiveRoom ? '📡' : '➕';
+        if (spans[1]) spans[1].textContent = isLiveRoom ? 'Trocar de live' : 'Adicionar / Trocar';
+        changeVideoToggleBtn.title = isLiveRoom ? 'Colocar outra live para todos agora' : 'Adicionar vídeo à fila ou trocar agora';
+      }
+      if (changeVideoError) changeVideoError.classList.add('hidden');
+    }
+
     function destroyAdapter() {
       if (adapter) {
         adapter.destroy();
         adapter = null;
       }
+      renderLiveQualityControls();
+    }
+
+    // ---- Qualidade da live (player próprio do Kick) ----
+    const liveQualityWrap = document.getElementById('wtLiveQualityWrap');
+    const liveQualityBtn = document.getElementById('wtLiveQualityBtn');
+    const liveQualityMenu = document.getElementById('wtLiveQualityMenu');
+
+    function setLiveQualityMenuOpen(open) {
+      if (!liveQualityMenu) return;
+      liveQualityMenu.classList.toggle('hidden', !open);
+      if (liveQualityBtn) liveQualityBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+
+    function renderLiveQualityControls() {
+      if (!liveQualityWrap) return;
+      const levels =
+        adapter && adapter.ready && adapter.capabilities && adapter.capabilities.qualities && typeof adapter.getQualityLevels === 'function'
+          ? adapter.getQualityLevels()
+          : [];
+      const show = levels.length > 2; // "Automática" + pelo menos duas qualidades
+      liveQualityWrap.classList.toggle('hidden', !show);
+      if (!show) {
+        setLiveQualityMenuOpen(false);
+        return;
+      }
+      const current = adapter.getQualityIndex();
+      const active = typeof adapter.getActiveQualityLabel === 'function' ? adapter.getActiveQualityLabel() : '';
+      const chosen = levels.find((l) => l.index === current);
+      const label = current < 0 || !chosen ? `Auto${active ? ` (${active})` : ''}` : chosen.label;
+      const lbl = liveQualityBtn && liveQualityBtn.querySelector('.wt-btn-label');
+      if (lbl) lbl.textContent = ` Qualidade: ${label}`;
+      if (!liveQualityMenu) return;
+      liveQualityMenu.innerHTML = '';
+      levels.forEach((level) => {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'wt-menu-item';
+        item.setAttribute('role', 'menuitemradio');
+        const selected = level.index === current || (level.index === -1 && current < 0);
+        item.setAttribute('aria-checked', selected ? 'true' : 'false');
+        item.textContent = `${selected ? '✓ ' : ''}${level.label}`;
+        item.addEventListener('click', () => {
+          if (adapter && typeof adapter.setQuality === 'function') adapter.setQuality(level.index);
+          setLiveQualityMenuOpen(false);
+          renderLiveQualityControls();
+        });
+        liveQualityMenu.appendChild(item);
+      });
+    }
+
+    if (liveQualityBtn) {
+      liveQualityBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const willOpen = liveQualityMenu ? liveQualityMenu.classList.contains('hidden') : false;
+        renderLiveQualityControls();
+        setLiveQualityMenuOpen(willOpen);
+      });
+      document.addEventListener('click', (e) => {
+        if (liveQualityWrap && !liveQualityWrap.contains(e.target)) setLiveQualityMenuOpen(false);
+      });
     }
 
     function renderStageVisibility(stage) {
@@ -2574,8 +3320,11 @@
 
       // Sala de live: esconde a linha do tempo/transporte e destaca a aba "Lives" no topo
       // (links de convite sempre usam /assistir-junto/ID)
-      const isLiveRoom = Boolean(mediaCaps && mediaCaps.live);
+      const isLiveRoom = roomIsLive(state);
       viewEl.classList.toggle('wt-live-room', isLiveRoom);
+      applyChangeBarMode(isLiveRoom);
+      // Entrou pelo convite de uma sala da outra aba: a tela passa a ser dessa aba
+      if (entryMode !== (isLiveRoom ? 'lives' : 'default')) setEntryMode(isLiveRoom ? 'lives' : 'default');
       const isTwitchRoom = Boolean(state.media && state.media.provider === 'twitch');
       viewEl.classList.toggle('wt-twitch-room', isTwitchRoom);
       if (!isTwitchRoom) {
@@ -3154,9 +3903,15 @@
         sessionState = 'INITIALIZING';
         try {
           adapter = createProviderAdapter(state.media.provider, playerMount, {
+            onQualitiesChange: () => renderLiveQualityControls(),
+            onModeChange: () => renderLiveQualityControls(),
+            onAutoplayMuted: () => {
+              if (unmuteSyncBtn) unmuteSyncBtn.classList.remove('hidden');
+            },
             onReady: () => {
               if (loadId !== mediaLoadSeq) return;
               showPlayerLoading(false);
+              renderLiveQualityControls();
               if (savedPlayerVolume !== null && typeof adapter.setVolume === 'function') {
                 adapter.setVolume(savedPlayerVolume);
               }
@@ -3347,9 +4102,15 @@
       return ls.anchorSec + Math.max(0, nowMs - ref) / 1000;
     }
 
+    // Player com relógio da live: YouTube ao vivo (segundos da transmissão) ou player próprio do Kick
+    // (horário absoluto do quadro exibido). Esses alinham ao segundo pela posição do anfitrião.
+    function hasLiveClock(a = adapter) {
+      if (!a || !a.capabilities || !a.capabilities.live) return false;
+      return a.provider === 'youtube' || Boolean(a.capabilities.liveClock);
+    }
+
     function readMyLiveTime() {
-      if (!adapter || !adapter.ready || adapter.provider !== 'youtube') return undefined;
-      if (!adapter.capabilities || !adapter.capabilities.live) return undefined;
+      if (!adapter || !adapter.ready || !hasLiveClock()) return undefined;
       const t = adapter.getCurrentTime();
       return t > 0 ? Number(t.toFixed(3)) : undefined;
     }
@@ -3502,7 +4263,7 @@
     function performLiveSync(ls) {
       if (!adapter || !adapter.ready || roomClosedPermanently) return false;
       if (!adapter.capabilities || !adapter.capabilities.live) return false;
-      if (adapter.provider === 'youtube') {
+      if (hasLiveClock()) {
         const target = liveAnchorTargetSec(ls);
         const edge = adapter.getDuration();
         const goal = target !== null ? (edge > 0 ? Math.min(target, edge) : target) : edge;
@@ -3513,10 +4274,11 @@
         startLivePlayback();
         return true;
       }
-      if (typeof adapter.resyncLive === 'function') {
-        liveLastEmbedSyncAt = Date.now();
-        return adapter.resyncLive();
-      }
+      liveLastEmbedSyncAt = Date.now();
+      resetLiveLagTracker();
+      // Twitch: volta ao ponto ao vivo sem recarregar a página do player (mais rápido e sem novo anúncio)
+      if (typeof adapter.jumpToLive === 'function' && adapter.capabilities.liveEdge) return adapter.jumpToLive();
+      if (typeof adapter.resyncLive === 'function') return adapter.resyncLive();
       return false;
     }
 
@@ -3576,7 +4338,9 @@
         ids.forEach(id => {
           if (!liveKnownParticipantIds.has(id)) someoneJoined = true;
         });
-        if (someoneJoined && iAmHost() && state.media && state.media.provider !== 'youtube') {
+        // Só o player oficial sem relógio (Kick no modo de reserva) precisa recarregar todos; Twitch e Kick
+        // próprio corrigem cada um sozinho no tempo real
+        if (someoneJoined && iAmHost() && adapter && !hasLiveClock() && !(adapter.capabilities && adapter.capabilities.liveEdge)) {
           if (liveJoinResyncTimer) clearTimeout(liveJoinResyncTimer);
           liveJoinResyncTimer = setTimeout(() => {
             liveJoinResyncTimer = null;
@@ -3594,6 +4358,85 @@
       sendRoomCommand('live_sync', { automatic: true, liveTime: readMyLiveTime() });
     }
 
+    // ---- Twitch: perceber que esta pessoa ficou para trás do ao vivo (anúncio, travada) ----
+    // O player incorporado da Twitch não informa o atraso, mas informa quanto do vídeo andou. Se o relógio
+    // andou X segundos e o vídeo andou bem menos (anúncio no meio, carregamento), a pessoa ficou atrás do
+    // ao vivo: volta sozinha para o ponto ao vivo, sem recarregar a página.
+    const LIVE_LAG_JUMP_SEC = 2.5;
+    const LIVE_LAG_COOLDOWN_MS = 9000;
+    let liveLag = null;
+
+    function resetLiveLagTracker() {
+      liveLag = { baseWall: 0, baseMedia: 0, lastMedia: 0, cooldownUntil: Date.now() + 5000 };
+    }
+
+    function trackTwitchLiveLag(now) {
+      if (!adapter || adapter.provider !== 'twitch' || !adapter.capabilities.liveEdge) return;
+      if (typeof adapter.jumpToLive !== 'function') return;
+      if (!liveLag) resetLiveLagTracker();
+      if (now < liveLag.cooldownUntil) {
+        liveLag.baseWall = 0;
+        return;
+      }
+      const st = adapter.getPlaybackState();
+      const t = adapter.getCurrentTime();
+      if (st !== 'playing' && st !== 'buffering' && st !== 'paused') return; // offline/carregando
+      if (!(t > 0)) return;
+      if (!liveLag.baseWall || t + 1 < liveLag.lastMedia) {
+        // Primeiro ponto (ou o player recomeçou a contagem): nova referência
+        liveLag.baseWall = now;
+        liveLag.baseMedia = t;
+        liveLag.lastMedia = t;
+        return;
+      }
+      const moved = t - liveLag.lastMedia;
+      liveLag.lastMedia = t;
+      const behind = (now - liveLag.baseWall) / 1000 - (t - liveLag.baseMedia);
+      if (behind < -1.5) {
+        // O player pulou para frente sozinho (alcançou o ao vivo): nova referência
+        liveLag.baseWall = now;
+        liveLag.baseMedia = t;
+        return;
+      }
+      // Só corrige com o vídeo andando (fim do anúncio): durante o anúncio deixa a Twitch terminar
+      if (behind >= LIVE_LAG_JUMP_SEC && st === 'playing' && moved > 0.2) {
+        liveLag.cooldownUntil = now + LIVE_LAG_COOLDOWN_MS;
+        liveLag.baseWall = 0;
+        adapter.jumpToLive();
+        showLiveSyncNotice(`📡 Você ficou ${Math.round(behind)} s atrás (anúncio?) — voltando ao ao vivo`, 3200);
+      }
+    }
+
+    // ---- Kick (player próprio) e YouTube: alinhar ao relógio do anfitrião ----
+    const LIVE_CLOCK_RATE_BAND_SEC = 2.5;
+    const LIVE_CLOCK_OK_SEC = 0.2;
+    const LIVE_CLOCK_DRIFT_SEC = 0.5;
+
+    function correctLiveClockDrift(goal, now) {
+      const cur = adapter.getCurrentTime();
+      if (!(cur > 0)) return;
+      const diff = goal - cur; // > 0: estou atrás
+      const abs = Math.abs(diff);
+      const canRate = typeof adapter.setPlaybackRate === 'function' && adapter.provider === 'kick';
+      if (canRate && abs <= LIVE_CLOCK_RATE_BAND_SEC) {
+        // Diferença pequena: acelera/desacelera de leve, sem travar a imagem
+        if (abs <= LIVE_CLOCK_OK_SEC) {
+          if (adapter.getPlaybackRate() !== 1) adapter.setPlaybackRate(1);
+          return;
+        }
+        if (abs >= LIVE_CLOCK_DRIFT_SEC || adapter.getPlaybackRate() !== 1) {
+          adapter.setPlaybackRate(diff > 0 ? 1.08 : 0.92);
+        }
+        return;
+      }
+      if (abs > (canRate ? LIVE_CLOCK_RATE_BAND_SEC : LIVE_AUTO_DRIFT_SEC) && now - liveLastAutoSeekAt >= LIVE_AUTO_SEEK_COOLDOWN_MS) {
+        liveLastAutoSeekAt = now;
+        if (canRate) adapter.setPlaybackRate(1);
+        adapter.seek(goal);
+        if (adapter.getPlaybackState() !== 'playing') startLivePlayback();
+      }
+    }
+
     function liveAutoTick() {
       if (!roomState || roomState.closed || roomClosedPermanently || !isLiveState(roomState)) return;
       const ls = roomState.liveSync;
@@ -3601,9 +4444,9 @@
       if (!adapter.capabilities || !adapter.capabilities.live) return;
       if (liveSyncApplyTimer) return; // sincronia em andamento
       const now = Date.now();
-      if (adapter.provider === 'youtube') {
+      if (hasLiveClock()) {
         if (iAmHost()) {
-          // Anfitrião é a referência: envia a posição dele; o servidor só repassa se mudou >1 s
+          // Anfitrião é a referência: envia a posição dele; o servidor só repassa se mudou
           if (now - liveLastHostAnchorAt >= LIVE_HOST_ANCHOR_MS && adapter.getPlaybackState() === 'playing') {
             liveLastHostAnchorAt = now;
             const liveTime = readMyLiveTime();
@@ -3614,15 +4457,24 @@
         const target = liveAnchorTargetSec(ls);
         if (target === null) return;
         const st = adapter.getPlaybackState();
-        if (st === 'buffering' || now - liveLastAutoSeekAt < LIVE_AUTO_SEEK_COOLDOWN_MS) return;
-        const cur = adapter.getCurrentTime();
+        if (st === 'buffering') return;
         const edge = adapter.getDuration();
         const goal = edge > 0 ? Math.min(target, edge) : target;
+        if (adapter.provider === 'kick') {
+          correctLiveClockDrift(goal, now);
+          return;
+        }
+        if (now - liveLastAutoSeekAt < LIVE_AUTO_SEEK_COOLDOWN_MS) return;
+        const cur = adapter.getCurrentTime();
         if (cur > 0 && Math.abs(cur - goal) > LIVE_AUTO_DRIFT_SEC) {
           liveLastAutoSeekAt = now;
           adapter.seek(goal);
           if (st !== 'playing') startLivePlayback();
         }
+        return;
+      }
+      if (adapter.provider === 'twitch' && adapter.capabilities.liveEdge) {
+        trackTwitchLiveLag(now);
         return;
       }
       if (iAmHost() && now - liveLastEmbedSyncAt >= LIVE_EMBED_AUTO_RESYNC_MS) {
@@ -3632,7 +4484,7 @@
 
     function startLivePlayback() {
       if (!adapter || !adapter.ready || roomClosedPermanently) return;
-      if (adapter.provider !== 'youtube') return; // Twitch/Kick já iniciam pelo autoplay do iframe
+      if (!hasLiveClock()) return; // Twitch/Kick oficial já iniciam pelo autoplay do iframe
       clearPauseReinforceTimers();
       enforcePausedUntil = 0;
       adapter.play();
@@ -4417,7 +5269,7 @@
       return true;
     }
 
-    async function leaveCurrentRoom({ notifyServer = true } = {}) {
+    async function leaveCurrentRoom({ notifyServer = true, keepSession = false } = {}) {
       const leavingId = activeRoomId;
       const pid = myParticipantId;
       const tok = myParticipantToken;
@@ -4436,7 +5288,7 @@
       seenSystemMsgIds.clear();
       clearPlayerRecoveryTimeout();
       showPlayerLoading(false);
-      clearWtSession(leavingId);
+      if (!keepSession) clearWtSession(leavingId);
       showPlayerError(null);
       if (changeVideoBar) changeVideoBar.classList.add('hidden');
 
@@ -4494,7 +5346,9 @@
             body: JSON.stringify({
               url: rawUrl,
               hostName,
-              hostAvatar: profile.avatar || '🎬'
+              hostAvatar: profile.avatar || '🎬',
+              // Aba Lives só cria sala de live; Assistir outros conteúdos só cria sala de vídeos
+              roomKind: entryMode === 'lives' ? 'live' : 'video'
             })
           });
           if (!apiRes.ok || !apiRes.data || !apiRes.data.ok) {
@@ -5037,6 +5891,11 @@
     async function submitQueueLink(event) {
       event.preventDefault();
       const form = event.currentTarget;
+      if (roomIsLive(roomState)) {
+        // Sala de live não tem fila: Enter troca a live na hora
+        if (form === changeVideoBar) playNowFromChangeBar();
+        return;
+      }
       const input = form.querySelector('input');
       const url = input.value.trim();
       if (!url || form.dataset.pending === 'true') return;
@@ -5062,10 +5921,17 @@
 
     changeVideoBar?.addEventListener('submit', submitQueueLink);
     document.getElementById('wtQueueQuickAddForm')?.addEventListener('submit', submitQueueLink);
-    document.getElementById('wtPlayNowBtn')?.addEventListener('click', async () => {
-      if (!iCanControl()) return;
-      const url = changeVideoInput?.value.trim();
+    async function playNowFromChangeBar() {
+      if (!iCanControl()) {
+        if (changeVideoError) {
+          changeVideoError.textContent = 'Só quem controla a sala pode trocar o que está passando.';
+          changeVideoError.classList.remove('hidden');
+        }
+        return;
+      }
+      let url = changeVideoInput?.value.trim();
       if (!url) return;
+      if (roomIsLive(roomState)) url = normalizeLiveUrlForEntry(url, true);
       const result = await sendRoomCommand('change_video', { url });
       if (result?.ok) {
         changeVideoInput.value = '';
@@ -5074,7 +5940,8 @@
         changeVideoError.textContent = result?.error || 'Não foi possível trocar o vídeo.';
         changeVideoError.classList.remove('hidden');
       }
-    });
+    }
+    document.getElementById('wtPlayNowBtn')?.addEventListener('click', playNowFromChangeBar);
     document.getElementById('wtToggleQueueCollapseBtn')?.addEventListener('click', event => {
       const button = event.currentTarget;
       const collapsed = document.getElementById('wtQueuePanel').classList.toggle('collapsed');
@@ -5228,8 +6095,8 @@
     }
 
     // Na aba Lives, um link comum de vídeo do YouTube é tratado como transmissão ao vivo
-    function normalizeLiveUrlForEntry(rawUrl) {
-      if (entryMode !== 'lives') return rawUrl;
+    function normalizeLiveUrlForEntry(rawUrl, force = false) {
+      if (entryMode !== 'lives' && !force) return rawUrl;
       try {
         const u = new URL(/^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`);
         const h = u.hostname.toLowerCase().replace(/^(www\.|m\.)/, '');
@@ -5241,14 +6108,31 @@
       return rawUrl;
     }
 
+    // Sala guardada de cada aba enquanto a pessoa está na outra (Lives x Outros conteúdos)
+    const parkedRoomBySection = { default: '', lives: '' };
+
     // API pública de integração com o roteador principal em public/app.js
     const api = {
       isWatchTogetherPath: getRouteWatchTogetherInfo,
       async enterView({ roomId = '', pushUrl = true, mode = 'default' } = {}) {
         viewEl.classList.remove('hidden');
         setEntryMode(mode);
+        const section = mode === 'lives' ? 'lives' : 'default';
         const routeInfo = getRouteWatchTogetherInfo();
-        const targetRoomId = roomId || routeInfo.roomId || activeRoomId;
+        // Clique nas abas (pushUrl) ignora a sala do endereço atual; abrir um link/convite usa a sala do endereço
+        const explicitRoomId = roomId || (pushUrl ? '' : routeInfo.roomId);
+        // Lives e Outros conteúdos são salas separadas: ao trocar de aba, a sala da outra aba fica guardada
+        // (sem tocar aqui e sem sair dela no servidor) e esta aba mostra a própria sala ou a tela inicial.
+        if (!explicitRoomId && activeRoomId && roomState && roomSection(roomState) !== section) {
+          parkedRoomBySection[roomSection(roomState)] = activeRoomId;
+          await leaveCurrentRoom({ notifyServer: false, keepSession: true });
+        }
+        let targetRoomId = explicitRoomId || activeRoomId || '';
+        if (!targetRoomId && parkedRoomBySection[section]) {
+          targetRoomId = parkedRoomBySection[section];
+          parkedRoomBySection[section] = '';
+        }
+        if (explicitRoomId && parkedRoomBySection[section] === explicitRoomId) parkedRoomBySection[section] = '';
 
         if (targetRoomId) {
           if (activeRoomId === targetRoomId && roomState) {
