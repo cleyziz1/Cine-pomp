@@ -285,8 +285,8 @@
     }
   }
 
-  function saveWtSession(roomId, participantId, participantToken, name) {
-    const payload = JSON.stringify({ roomId, participantId, participantToken, name, savedAt: Date.now() });
+  function saveWtSession(roomId, participantId, participantToken, name, inviteCode = '') {
+    const payload = JSON.stringify({ roomId, participantId, participantToken, name, inviteCode, savedAt: Date.now() });
     try {
       sessionStorage.setItem(WT_STORAGE_KEY, payload);
     } catch (_) {}
@@ -343,6 +343,33 @@
       return { isWatchTogetherRoute: true, roomId: qp.toUpperCase() };
     }
     return { isWatchTogetherRoute: false, roomId: '' };
+  }
+
+  // Convites rotativos: cada link copiado leva um código novo (?convite=XXXX) validado pelo servidor.
+  function normalizeInviteCodeClient(raw) {
+    const clean = String(raw || '').trim().toUpperCase();
+    return /^[A-Z0-9]{6,16}$/.test(clean) ? clean : '';
+  }
+
+  function readInviteCodeFromLocation() {
+    try {
+      return normalizeInviteCodeClient(new URLSearchParams(window.location.search).get('convite'));
+    } catch (_) {
+      return '';
+    }
+  }
+
+  // Aceita "WT-7K9P2M", o link inteiro do convite ou "WT-7K9P2M?convite=AB12CD34"
+  function parseRoomInviteInput(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return { roomId: '', inviteCode: '' };
+    let roomId = '';
+    let inviteCode = '';
+    const roomMatch = text.match(/WT-[A-Za-z0-9]{4,12}/i) || text.match(/^[A-Za-z0-9]{4,12}$/);
+    if (roomMatch) roomId = roomMatch[0].toUpperCase().replace(/^(?!WT-)/, 'WT-');
+    const inviteMatch = text.match(/[?&]convite=([A-Za-z0-9]{6,16})/i);
+    if (inviteMatch) inviteCode = normalizeInviteCodeClient(inviteMatch[1]);
+    return { roomId, inviteCode };
   }
 
   // ============================================================================
@@ -1310,9 +1337,23 @@
     isPlayingAdHeuristic() {
       return false;
     }
+    // Lives não têm pause pela API do embed: a única forma de calar o som é descarregar o iframe.
+    suspend() {
+      const iframe = this.mountEl && this.mountEl.querySelector('iframe');
+      if (!iframe || this.suspendedSrc) return;
+      this.suspendedSrc = iframe.src;
+      iframe.src = 'about:blank';
+    }
+    resume() {
+      const iframe = this.mountEl && this.mountEl.querySelector('iframe');
+      if (!iframe || !this.suspendedSrc) return;
+      iframe.src = this.suspendedSrc;
+      this.suspendedSrc = '';
+    }
     destroy() {
       this.destroyed = true;
       this.ready = false;
+      this.suspendedSrc = '';
       if (this.mountEl) this.mountEl.innerHTML = '';
     }
   }
@@ -1507,6 +1548,9 @@
     let pauseReinforceTimers = [];
     let isSeekingSlider = false;
     let pendingInviteRoomId = '';
+    let myInviteCode = ''; // código com que entrei (ou o primeiro da sala, se sou o anfitrião)
+    let shareInviteCode = ''; // código do link exibido/copiado agora (muda a cada cópia)
+    let rejoinInFlight = false;
     let autoplayCheckTimer = null;
     let lastRenderedMsgCount = 0;
     let mediaLoadSeq = 0;
@@ -2080,12 +2124,14 @@
     }
 
     function updateUrlPath(roomId) {
-      const targetPath = roomId
+      const basePath = roomId
         ? `/assistir-junto/${encodeURIComponent(roomId)}`
         : entryMode === 'lives'
           ? '/lives'
           : '/assistir-junto';
-      if (window.location.pathname !== targetPath) {
+      // Mantém um convite válido na barra de endereço: quem copiar o endereço também consegue entrar
+      const targetPath = roomId && myInviteCode ? `${basePath}?convite=${encodeURIComponent(myInviteCode)}` : basePath;
+      if (window.location.pathname + window.location.search !== targetPath) {
         try {
           window.history.pushState({ view: 'watch-together', roomId: roomId || '' }, '', targetPath);
         } catch (_) {}
@@ -2102,7 +2148,68 @@
     }
 
     function getShareInviteUrl(roomId) {
-      return `${resolvePublicShareOrigin()}/assistir-junto/${encodeURIComponent(roomId)}`;
+      const code = shareInviteCode || myInviteCode;
+      const base = `${resolvePublicShareOrigin()}/assistir-junto/${encodeURIComponent(roomId)}`;
+      return code ? `${base}?convite=${encodeURIComponent(code)}` : base;
+    }
+
+    // Pede ao servidor um código novo: cada "Copiar" gera um link diferente
+    async function issueFreshInviteLink(roomId) {
+      if (!roomId || !myParticipantId || !myParticipantToken) return getShareInviteUrl(roomId);
+      const apiRes = await safeApiJsonRequest(`/api/watch-together/rooms/${encodeURIComponent(roomId)}/command`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'invite_issue',
+          participantId: myParticipantId,
+          participantToken: myParticipantToken,
+          eventId: genEventId('invite')
+        }),
+        timeoutMs: 5000
+      });
+      const code = apiRes.ok && apiRes.data ? normalizeInviteCodeClient(apiRes.data.inviteCode) : '';
+      if (code && activeRoomId === roomId) shareInviteCode = code;
+      return getShareInviteUrl(roomId);
+    }
+
+    // Fui tirado da lista (ex.: internet caiu por mais de 30 s) mas a aba continua aberta: entra de novo
+    async function rejoinAfterRemoval() {
+      if (rejoinInFlight || !activeRoomId || roomClosedPermanently) return;
+      rejoinInFlight = true;
+      const roomId = activeRoomId;
+      try {
+        const saved = loadWtSession(roomId);
+        const profile = getSavedUserProfile();
+        const apiRes = await safeApiJsonRequest(`/api/watch-together/rooms/${encodeURIComponent(roomId)}/join`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: (saved && saved.name) || profile.name || 'Convidado',
+            avatar: profile.avatar || '🍿',
+            clientSessionId,
+            inviteCode: myInviteCode
+          })
+        });
+        if (activeRoomId !== roomId) return;
+        if (apiRes.ok && apiRes.data && apiRes.data.ok) {
+          myParticipantId = apiRes.data.participantId;
+          myParticipantToken = apiRes.data.participantToken;
+          saveWtSession(roomId, myParticipantId, myParticipantToken, (saved && saved.name) || profile.name, myInviteCode);
+          if (apiRes.data.state) applyAuthoritativeRoomState(apiRes.data.state, { forceApply: true });
+          // Reabre o WebSocket para vinculá-lo à nova participação
+          if (wtWebSocket && wtWebSocket.readyState === WebSocket.OPEN) {
+            try {
+              wtWebSocket.close();
+            } catch (_) {}
+          }
+        } else if (apiRes.status === 410) {
+          finalizeClosedRoomUi();
+        }
+      } finally {
+        setTimeout(() => {
+          rejoinInFlight = false;
+        }, 4000);
+      }
     }
 
     function stopAllTransportsAndTimers() {
@@ -2810,6 +2917,9 @@
           adapter.pause();
         } catch (_) {}
       }
+      // Descarrega o player: em lives (Twitch/Kick/YouTube ao vivo) pause() não existe e o áudio
+      // continuava tocando atrás da tela "Sessão encerrada".
+      destroyAdapter();
       setSyncBadge('error', 'Sessão encerrada');
       if (closeRoomBtn) closeRoomBtn.classList.add('hidden');
       if (playPauseBtn) playPauseBtn.disabled = true;
@@ -3523,6 +3633,7 @@
         finalizeClosedRoomUi();
         return { ok: action === 'close_room', closed: true };
       }
+      if (apiRes.status === 403 && apiRes.code === 'FORBIDDEN') rejoinAfterRemoval();
       return { ok: false, error: apiRes.error || 'Falha ao enviar comando à sala.' };
     }
 
@@ -3751,13 +3862,14 @@
               avatar,
               participantId: myParticipantId,
               participantToken: myParticipantToken,
-              clientSessionId
+              clientSessionId,
+              inviteCode: myInviteCode
             },
             (res) => {
               if (res && res.ok) {
                 myParticipantId = res.participantId;
                 myParticipantToken = res.participantToken;
-                saveWtSession(roomId, myParticipantId, myParticipantToken, name);
+                saveWtSession(roomId, myParticipantId, myParticipantToken, name, myInviteCode);
                 setSyncBadge('connected', 'Sincronizado');
                 applyAuthoritativeRoomState(res.state, { forceApply: true });
               } else if (res && res.error) {
@@ -3810,7 +3922,9 @@
                 name,
                 avatar,
                 participantId: myParticipantId,
-                participantToken: myParticipantToken
+                participantToken: myParticipantToken,
+                clientSessionId,
+                inviteCode: myInviteCode
               })
             );
           });
@@ -3837,7 +3951,7 @@
             } else if (msg.type === 'wt_joined' && msg.ok) {
               myParticipantId = msg.participantId;
               myParticipantToken = msg.participantToken;
-              saveWtSession(roomId, myParticipantId, myParticipantToken, name);
+              saveWtSession(roomId, myParticipantId, myParticipantToken, name, myInviteCode);
               applyAuthoritativeRoomState(msg.state, { forceApply: true });
             } else if (msg.type === 'wt_state' && msg.state) {
               applyAuthoritativeRoomState(msg.state);
@@ -3863,8 +3977,10 @@
       startHttpPollingFallback();
     }
 
-    async function enterRoomSession(roomId, { name, avatar, initialState = null, participantId = '', participantToken = '' } = {}) {
+    async function enterRoomSession(roomId, { name, avatar, initialState = null, participantId = '', participantToken = '', inviteCode = '' } = {}) {
+      const inviteFromUrl = readInviteCodeFromLocation();
       stopAllTransportsAndTimers();
+      if (activeRoomId !== roomId) shareInviteCode = '';
       activeRoomId = roomId;
       myParticipantId = participantId || '';
       myParticipantToken = participantToken || '';
@@ -3881,6 +3997,7 @@
         myParticipantId = saved.participantId;
         myParticipantToken = saved.participantToken;
       }
+      myInviteCode = normalizeInviteCodeClient(inviteCode) || inviteFromUrl || (saved && saved.inviteCode) || '';
 
       const profile = getSavedUserProfile();
       const displayName = (name || (saved && saved.name) || profile.name || 'Convidado').trim();
@@ -3896,11 +4013,13 @@
             avatar: displayAvatar,
             participantId: myParticipantId,
             participantToken: myParticipantToken,
-            clientSessionId
+            clientSessionId,
+            inviteCode: myInviteCode
           })
         });
         if (!apiRes.ok || !apiRes.data || !apiRes.data.ok) {
           activeRoomId = '';
+          myInviteCode = '';
           renderStageVisibility('entry');
           showEntryError(apiRes.error || 'Não foi possível entrar nesta sala.');
           updateUrlPath('');
@@ -3911,7 +4030,7 @@
         initialState = apiRes.data.state;
       }
 
-      saveWtSession(roomId, myParticipantId, myParticipantToken, displayName);
+      saveWtSession(roomId, myParticipantId, myParticipantToken, displayName, myInviteCode);
       updateUrlPath(roomId);
       renderStageVisibility('room');
       showEntryError('');
@@ -3933,6 +4052,8 @@
       activeRoomId = '';
       myParticipantId = '';
       myParticipantToken = '';
+      myInviteCode = '';
+      shareInviteCode = '';
       roomState = null;
       lastAppliedVersion = 0;
       lastRenderedMsgCount = 0;
@@ -4016,7 +4137,8 @@
             avatar: profile.avatar || '🎬',
             initialState: data.state,
             participantId: data.participantId,
-            participantToken: data.participantToken
+            participantToken: data.participantToken,
+            inviteCode: data.inviteCode
           });
         } catch (err) {
           showEntryError(`Não foi possível criar a sessão agora: ${err.message}`);
@@ -4042,11 +4164,14 @@
       joinExistingForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         showEntryError('');
-        const rawCode = (joinRoomCodeInput && joinRoomCodeInput.value || '').trim().toUpperCase();
-        if (!rawCode) return;
-        const normalized = rawCode.startsWith('WT-') ? rawCode : `WT-${rawCode}`;
+        const parsedInvite = parseRoomInviteInput(joinRoomCodeInput && joinRoomCodeInput.value);
+        if (!parsedInvite.roomId) return;
         const profile = getSavedUserProfile();
-        await enterRoomSession(normalized, { name: profile.name || 'Convidado', avatar: profile.avatar });
+        await enterRoomSession(parsedInvite.roomId, {
+          name: profile.name || 'Convidado',
+          avatar: profile.avatar,
+          inviteCode: parsedInvite.inviteCode
+        });
       });
     }
 
@@ -4558,7 +4683,8 @@
 
     const copyInviteHandler = async (btnEl) => {
       if (!activeRoomId) return;
-      const link = getShareInviteUrl(activeRoomId);
+      const link = await issueFreshInviteLink(activeRoomId);
+      if (shareUrlInput) shareUrlInput.value = link;
       try {
         await navigator.clipboard.writeText(link);
       } catch (_) {
@@ -4725,6 +4851,7 @@
 
         if (targetRoomId) {
           if (activeRoomId === targetRoomId && roomState) {
+            if (adapter && typeof adapter.resume === 'function') adapter.resume();
             renderStageVisibility('room');
             if (pushUrl) updateUrlPath(targetRoomId);
             return;
@@ -4759,6 +4886,8 @@
             adapter.pause();
           } catch (_) {}
         }
+        // Live não pausa: descarrega o iframe até a pessoa voltar para a sala
+        if (adapter && typeof adapter.suspend === 'function') adapter.suspend();
         viewEl.classList.add('hidden');
       },
       getActiveRoomId() {

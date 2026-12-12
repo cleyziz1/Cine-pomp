@@ -3385,6 +3385,8 @@ export default {
             avatar: msg.avatar,
             participantId: msg.participantId,
             participantToken: msg.participantToken,
+            clientSessionId: msg.clientSessionId,
+            inviteCode: msg.inviteCode,
             socketConnected: true
           });
           if (joined.ok) {
@@ -3426,6 +3428,8 @@ export default {
           } else if (!result.heartbeat && !result.duplicate && result.state) {
             broadcastWorkerWtState(normId, result.state);
           }
+          const membership = watchTogether.takeMembershipChange(normId);
+          if (membership) broadcastWorkerWtState(normId, membership);
           return;
         }
 
@@ -3725,6 +3729,14 @@ export class WatchTogetherRoomDO {
     }
   }
 
+  // Convidado que fechou a aba sai da lista sozinho (ver PARTICIPANT_GONE_MS): avisa quem ficou.
+  async flushMembership() {
+    const state = this.roomId ? this.manager.takeMembershipChange(this.roomId) : null;
+    if (!state) return;
+    await this.persistRoom();
+    this.broadcastState(state);
+  }
+
   broadcastState(state, { closeAllAfter = false } = {}) {
     if (!state || this.sockets.size === 0) return;
     const payload = JSON.stringify({ type: 'wt_state', state });
@@ -3795,6 +3807,8 @@ export class WatchTogetherRoomDO {
             avatar: msg.avatar,
             participantId: msg.participantId,
             participantToken: msg.participantToken,
+            clientSessionId: msg.clientSessionId,
+            inviteCode: msg.inviteCode,
             socketConnected: true
           });
           if (joined.ok) {
@@ -3838,6 +3852,7 @@ export class WatchTogetherRoomDO {
             await this.persistRoom();
             this.broadcastState(result.state, { closeAllAfter: Boolean(result.closed || result.state.closed) });
           }
+          await this.flushMembership();
           return;
         }
 
@@ -3956,6 +3971,7 @@ export class WatchTogetherRoomDO {
     if (path === '/state' && request.method === 'GET') {
       const room = this.roomId ? this.manager.getRoom(this.roomId) : null;
       if (!room) return jsonResponse({ ok: false, code: 'ROOM_NOT_FOUND', error: 'Sala não encontrada ou expirada.' }, 404);
+      await this.flushMembership();
       const state = this.manager.serializeRoomState(room);
       const sinceVersion = Number(url.searchParams.get('sinceVersion') || 0);
       if (sinceVersion > 0 && sinceVersion === state.version) {
@@ -3996,6 +4012,7 @@ export class WatchTogetherRoomDO {
             this.broadcastState(result.state, { closeAllAfter: Boolean(result.closed || result.state.closed) });
           }
         }
+        await this.flushMembership();
         return jsonResponse(result);
       }
 
