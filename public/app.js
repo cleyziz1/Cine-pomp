@@ -1764,7 +1764,7 @@
         window.CineWatchTogether.leaveView();
       }
       document.body.classList.add('portal-active');
-      document.body.classList.remove('experience-movies', 'experience-watch-together');
+      document.body.classList.remove('experience-movies', 'experience-watch-together', 'wt-section-lives');
       document.title = 'Pompeia — O que vamos assistir hoje?';
       if (entryPortalView) entryPortalView.classList.remove('hidden');
       triggerPortalIntroOnce();
@@ -1775,7 +1775,7 @@
       navCatalogBtn.classList.remove('active');
       navCinemaRoomBtn.classList.remove('active');
       if (navWatchTogetherBtn) navWatchTogetherBtn.classList.remove('active');
-      if (navLivesBtn) navLivesBtn.classList.remove('active');
+    if (navLivesBtn) navLivesBtn.classList.remove('active');
       updateBrowserRoute('/', pushUrl);
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
@@ -1790,6 +1790,7 @@
       stopMoviePlaybackQuietly();
       document.body.classList.remove('experience-movies');
       document.body.classList.add('experience-watch-together');
+      document.body.classList.toggle('wt-section-lives', isLives);
       document.title = isLives ? 'Pompeia — Lives' : 'Pompeia — Assistir Outros Conteúdos';
 
       streamingHomeView.classList.add('hidden');
@@ -1808,7 +1809,7 @@
       return;
     }
 
-    document.body.classList.remove('experience-watch-together');
+    document.body.classList.remove('experience-watch-together', 'wt-section-lives');
     document.body.classList.add('experience-movies');
     document.title = 'Pompeia — Filmes';
 
@@ -1816,7 +1817,7 @@
       window.CineWatchTogether.leaveView();
     }
     if (navWatchTogetherBtn) navWatchTogetherBtn.classList.remove('active');
-      if (navLivesBtn) navLivesBtn.classList.remove('active');
+    if (navLivesBtn) navLivesBtn.classList.remove('active');
 
     ensureMoviesCatalogLoaded();
 

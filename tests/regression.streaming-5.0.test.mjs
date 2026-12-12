@@ -593,6 +593,11 @@ test('Pompeia2gether 6.0: Pompeia visual identity, favicon/logo assets, experien
   assert.match(portalCss, /body\.experience-watch-together #navCatalogBtn/);
   assert.match(portalCss, /body\.experience-watch-together \.topbar-search/);
   assert.match(portalCss, /body\.experience-watch-together \.room-pill/);
+  // 2026-12-12: em "Outros conteúdos" a aba Lives some (e vice-versa); o botão
+  // "Voltar ao portal" acompanha a coluna visível (entrada 780px, convidado 440px, sala 1620px).
+  assert.match(portalCss, /body\.experience-watch-together:not\(\.wt-section-lives\) #navLivesBtn/);
+  assert.match(portalCss, /body\.experience-watch-together\.wt-section-lives #navWatchTogetherBtn/);
+  assert.match(portalCss, /\.wt-view\[data-wt-stage='room'\] \.wt-portal-return-row/);
 
   const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
   assert.match(appJs, /experience-watch-together/);
