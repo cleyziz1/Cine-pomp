@@ -424,7 +424,7 @@ test('Frontend integra camada GPU #seekPreviewSprite, pré-carregamento no modal
   assert.ok(appJs.includes('function scheduleStoryboardUpgradePoll('), 'app.js deve atualizar storyboard quando o robô concluir');
   assert.ok(appJs.includes('preloadThumbnailMetaForVideo(detailFileId)'), 'modal de detalhes deve pré-carregar storyboard antes do play');
 
-  const webpChars = ['pipoca', 'claquete', 'raposa', 'coruja', 'astronauta', 'robo', 'gata'];
+  const webpChars = ['pipoca', 'claquete', 'raposa', 'coruja', 'astronauta', 'robo', 'gata', 'dragao', 'fantasma', 'panda', 'polvo', 'alien'];
   for (const id of webpChars) {
     const p = path.join(root, 'public/assets/characters', `${id}.webp`);
     assert.ok(fs.existsSync(p), `falta avatar WebP ${id}.webp`);
