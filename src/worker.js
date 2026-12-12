@@ -3,7 +3,7 @@ import { isRetiredPwaPath, isStrictStaticPath, validDriveWebhook } from './share
 import { RELEASE } from './generated/release.mjs';
 import { getTmdbAuthEnv, withTmdbEnv } from './shared/tmdb-env.mjs';
 import { applyCatalogTmdbBackfill, fillLockedMovieMetadata, lookupCatalogTmdb, needsLockedMetadata, tmdbVote, verifyCatalogSelection } from './shared/catalog-tmdb.mjs';
-import { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } from './shared/catalog-artwork.mjs';
+import { catalogArtwork, catalogArtworkHeaders, catalogArtworkImmutableHeaders, compactCatalogArtwork } from './shared/catalog-artwork.mjs';
 import { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
   queueTrailer, runTrailerJobs, trailerHealth } from './shared/trailer-catalog.mjs';
 // ============================================================================
@@ -488,6 +488,7 @@ async function persistCatalogToDO(env, catalog, genreBackup = null) {
     }
     runtimeCatalog = snapshot;
     runtimeCatalogLoadedAt = Date.now();
+    invalidatePublicCatalogMemo(env);
     return;
   }
   try {
@@ -508,6 +509,7 @@ async function persistCatalogToDO(env, catalog, genreBackup = null) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
+    invalidatePublicCatalogMemo(env);
     if (res.status === 409) throw new CatalogError(409, 'catalog_conflict', 'O catálogo mudou durante a operação. Repita a solicitação.');
     if (!res.ok) throw new Error('catalog state write');
   } catch (error) {
@@ -540,6 +542,41 @@ function runWorkerGenres(env, url) {
 }
 
 let runtimeCatalogLoadedAt = 0;
+const staticCatalogAssetMemo = new WeakMap();
+
+// Leituras públicas do catálogo (vitrine de Filmes, capas) não precisam ir ao Durable Object a cada visita:
+// a ida e volta custava ~0,5-1,3 s por requisição. Guarda o último estado lido por alguns segundos neste
+// isolate (por env); qualquer escrita (persistCatalogToDO) limpa o cache na hora.
+const PUBLIC_CATALOG_FRESH_MS = 10_000;
+const publicCatalogMemo = new WeakMap();
+const publicCatalogResponseMemo = new WeakMap();
+
+function invalidatePublicCatalogMemo(env) {
+  if (env && typeof env === 'object') publicCatalogMemo.delete(env);
+}
+
+async function getPublicCatalog(env, requestUrl) {
+  if (!env || typeof env !== 'object') return getCatalog(env, requestUrl);
+  let entry = publicCatalogMemo.get(env);
+  if (entry && entry.catalog && Date.now() - entry.at < PUBLIC_CATALOG_FRESH_MS) return entry.catalog;
+  if (entry && entry.inflight) return entry.inflight;
+  entry = { catalog: null, at: 0, inflight: null };
+  publicCatalogMemo.set(env, entry);
+  const current = entry;
+  current.inflight = getCatalog(env, requestUrl)
+    .then((catalog) => {
+      if (publicCatalogMemo.get(env) === current) {
+        current.catalog = catalog;
+        current.at = Date.now();
+      }
+      return catalog;
+    })
+    .finally(() => {
+      current.inflight = null;
+      if (!current.catalog && publicCatalogMemo.get(env) === current) publicCatalogMemo.delete(env);
+    });
+  return current.inflight;
+}
 
 async function getCatalog(env, requestUrl, options = {}) {
   const { bypassMemoryCache = false } = options || {};
@@ -550,10 +587,17 @@ async function getCatalog(env, requestUrl, options = {}) {
   let staticCatalog = null;
   try {
     if (env && env.ASSETS) {
-      const assetUrl = new URL('/drive_catalog.json', requestUrl);
-      const res = await env.ASSETS.fetch(new Request(assetUrl.toString()));
-      if (res.ok) {
-        const parsed = await res.json();
+      // O asset estático só muda a cada deploy: lê e interpreta uma vez por isolate e entrega cópias.
+      let assetMemo = typeof env.ASSETS === 'object' ? staticCatalogAssetMemo.get(env.ASSETS) : null;
+      if (!assetMemo) {
+        const assetUrl = new URL('/drive_catalog.json', requestUrl);
+        const res = await env.ASSETS.fetch(new Request(assetUrl.toString()));
+        assetMemo = res.ok ? { parsed: await res.json() } : { parsed: null };
+        // Só memoriza sucesso: uma falha transitória do asset não deve ficar presa no isolate.
+        if (assetMemo.parsed && typeof env.ASSETS === 'object') staticCatalogAssetMemo.set(env.ASSETS, assetMemo);
+      }
+      if (assetMemo.parsed) {
+        const parsed = structuredClone(assetMemo.parsed);
         staticCatalog = {
           folders: Array.isArray(parsed.folders) ? parsed.folders : [],
           removedMovies: Array.isArray(parsed.removedMovies) ? parsed.removedMovies : [],
@@ -1055,6 +1099,8 @@ async function probeMediaCodecsWorker(fileId, env, requestUrl) {
 // FASE 2 & FASE 6 — STREAMING HTTP 206 COM REMAPEAMENTO EBML (via ./shared/media-utils.mjs)
 // ============================================================================
 
+const STREAM_MAX_CHUNK_MB = 64;
+
 async function handleStream(request, env, fileId) {
   if (!isValidDriveFileId(fileId)) {
     return jsonResponse({ error: 'ID de arquivo inválido.' }, 400);
@@ -1083,7 +1129,9 @@ async function handleStream(request, env, fileId) {
 
   const totalSize = meta.size;
   const parsedChunkMB = parseInt(urlObj.searchParams.get('chunkMB') || '0', 10) || 0;
-  const MAX_CHUNK_BYTES = (parsedChunkMB > 0 ? Math.min(8, Math.max(1, parsedChunkMB)) : 8) * 1024 * 1024;
+  // O player principal pede blocos grandes (?chunkMB=32): cada requisição ao Drive custa ~1-1,5 s de espera
+  // antes do primeiro byte, então blocos maiores = menos pausas e mais buffer à frente. Prévia de cena usa 2-4 MB.
+  const MAX_CHUNK_BYTES = (parsedChunkMB > 0 ? Math.min(STREAM_MAX_CHUNK_MB, Math.max(1, parsedChunkMB)) : 8) * 1024 * 1024;
   const rangeHeader = request.headers.get('range');
 
   if (request.method === 'HEAD') {
@@ -2500,7 +2548,7 @@ export default {
     }
 
     if ((path === '/api/catalog/home' || path === '/api/catalog/genres') && request.method === 'GET') {
-      const cat = await getCatalog(env, request.url);
+      const cat = await getPublicCatalog(env, request.url);
       return jsonResponse(catalogGenrePayload(path, cat.movies), 200, { 'Cache-Control': 'no-cache, must-revalidate' });
     }
 
@@ -2520,18 +2568,36 @@ export default {
 
     const artwork = path.match(/^\/api\/catalog\/artwork\/([a-z0-9_-]+)\/(poster|backdrop|posterLocal)$/i);
     if (artwork && (request.method === 'GET' || request.method === 'HEAD')) {
-      const catalog = await getCatalog(env, request.url);
+      const catalog = await getPublicCatalog(env, request.url);
       const image = catalogArtwork(catalog.movies, artwork[1], artwork[2]);
+      // URL com ?v=<hash do conteúdo> nunca muda de bytes: o navegador pode guardar a capa por um ano.
+      const artworkHeaders = url.searchParams.get('v') ? catalogArtworkImmutableHeaders : catalogArtworkHeaders;
       return image
-        ? new Response(request.method === 'HEAD' ? null : image, { headers: catalogArtworkHeaders })
+        ? new Response(request.method === 'HEAD' ? null : image, { headers: artworkHeaders })
         : new Response(null, { status: 404 });
     }
 
     if (path === '/api/drive/catalog' && request.method === 'GET') {
-      const cat = await getCatalog(env, request.url);
+      const cat = await getPublicCatalog(env, request.url);
       const reg = await getMediaRegistry(env, request.url);
       const query = String(url.searchParams.get('query') || '').toLowerCase().trim();
       const category = String(url.searchParams.get('category') || 'all').trim();
+      const responseKey = `${url.searchParams.get('layout') === 'ids'}|${category}|${query}`;
+      let perCatalog = publicCatalogResponseMemo.get(cat);
+      if (!perCatalog) {
+        perCatalog = new Map();
+        publicCatalogResponseMemo.set(cat, perCatalog);
+      }
+      const memoHit = perCatalog.get(responseKey);
+      if (memoHit) {
+        if (request.headers.get('if-none-match') === memoHit.etag) {
+          return new Response(null, { status: 304, headers: { ETag: memoHit.etag, 'Cache-Control': 'no-cache, must-revalidate' } });
+        }
+        return new Response(memoHit.body, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json; charset=utf-8', ETag: memoHit.etag, 'Cache-Control': 'no-cache, must-revalidate' }
+        });
+      }
 
       let visibleMovies = (cat.movies || [])
         .filter((m) => !m.unavailable && !m.trashed)
@@ -2575,7 +2641,7 @@ export default {
         ? { homeRows: catalogGenrePayload('/api/catalog/home', visibleMovies).rows }
         : { rows: catalogRows(visibleMovies) };
 
-      return jsonResponse(
+      const payloadBody = JSON.stringify(
         {
           totalMovies: visibleMovies.length,
           officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
@@ -2586,13 +2652,14 @@ export default {
           hero: compactRows ? compactCatalogArtwork(hero) : hero,
           movies: compactRows ? visibleMovies.map(compactCatalogArtwork) : visibleMovies,
           ...layout
-        },
-        200,
-        {
-          ETag: etag,
-          'Cache-Control': 'no-cache, must-revalidate'
         }
       );
+      if (perCatalog.size > 24) perCatalog.clear();
+      perCatalog.set(responseKey, { etag, body: payloadBody });
+      return new Response(payloadBody, {
+        status: 200,
+        headers: { 'Content-Type': 'application/json; charset=utf-8', ETag: etag, 'Cache-Control': 'no-cache, must-revalidate' }
+      });
     }
 
     if (

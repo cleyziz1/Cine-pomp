@@ -133,13 +133,23 @@
           return null;
         }
       };
+      const fromPrefetch = async () => {
+        try {
+          const text = window.__cpCatalogPrefetch ? await window.__cpCatalogPrefetch : null;
+          const data = text ? JSON.parse(text) : null;
+          return Array.isArray(data?.movies) ? data.movies : null;
+        } catch (_) {
+          return null;
+        }
+      };
       const movies =
+        (await fromPrefetch()) ||
         (await tryUrl('/api/drive/catalog?category=all&query=&layout=ids')) ||
         (await tryUrl('/drive_catalog.json'));
       if (movies && !Array.isArray(window.__pompeiaCatalogMovies)) setFilms(movies);
     };
     const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 400));
-    idle(() => fetchCatalog(), { timeout: 1500 });
+    idle(() => fetchCatalog(), { timeout: 600 });
   }
 
   /* ---------------------------- Lives ---------------------------- */
