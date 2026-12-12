@@ -3654,7 +3654,8 @@
     // index.html já disparou esta requisição no <head>, antes de baixar os scripts.
     const early = window.__cpCatalogPrefetch;
     const earlyFresh = Date.now() - (Number(window.__cpCatalogPrefetchAt) || 0) < 60_000;
-    window.__cpCatalogPrefetch = null;
+    // Mantém a promessa para a vitrine do portal (evita uma 2ª requisição), mas recargas futuras buscam de novo.
+    window.__cpCatalogPrefetchAt = 0;
     if (early && earlyFresh && typeof early.then === 'function') {
       const text = await early.catch(() => null);
       if (text) return text;
