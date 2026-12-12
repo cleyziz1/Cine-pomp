@@ -9,11 +9,11 @@ import { fileURLToPath } from 'node:url';
 
 import {
   encodeTrickplayPack, decodeTrickplayPack, coarseToFineOrder, trickplayInterval, handleTrickplayStream,
-  handlePreviewRobotUploadSession, findTrickplay, _resetTrickplayCacheForTests, PREVIEW_ROBOT_AUDIENCE
+  handleTrickplayRobotUploadSession, findTrickplay, _resetTrickplayCacheForTests, TRICKPLAY_ROBOT_AUDIENCE
 } from '../src/shared/trickplay.mjs';
 import { _resetJwksCacheForTests } from '../src/shared/prepared-audio.mjs';
 import { requestAudioRobotRun, _resetAudioRobotDispatchMemory } from '../src/shared/audio-robot-dispatch.mjs';
-import { tileTimes, preferFirst, shouldSkipByState } from '../scripts/preview-robot.mjs';
+import { tileTimes, preferFirst, shouldSkipByState } from '../scripts/trickplay-robot.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, '..');
@@ -218,17 +218,17 @@ async function makeSigner() {
   return { sign, fetcher: async () => new Response(JSON.stringify({ keys: [jwk] }), { status: 200 }) };
 }
 const claims = (over = {}) => ({
-  iss: 'https://token.actions.githubusercontent.com', aud: PREVIEW_ROBOT_AUDIENCE, exp: Math.floor(Date.now() / 1000) + 300,
+  iss: 'https://token.actions.githubusercontent.com', aud: TRICKPLAY_ROBOT_AUDIENCE, exp: Math.floor(Date.now() / 1000) + 300,
   repository: 'cleyziz1/Cine-pomp', ref: 'refs/heads/main',
-  workflow_ref: 'cleyziz1/Cine-pomp/.github/workflows/previews.yml@refs/heads/main', ...over
+  workflow_ref: 'cleyziz1/Cine-pomp/.github/workflows/trickplay.yml@refs/heads/main', ...over
 });
 
-test('robô de prévias: só o workflow de prévias abre upload, e só para filmes do catálogo', async () => {
+test('robô de trickplay: só o workflow de trickplay abre upload, e só para filmes do catálogo', async () => {
   _resetJwksCacheForTests();
   const { sign, fetcher } = await makeSigner();
   const client = fakeClient();
   const deps = { env: {}, client, catalogFolderIds: new Set(['185iFV7I5x107sxJDTVbSxA9F0pY3GtTr']), isCatalogMovie: async (id) => id === FILE_ID, fetcher };
-  const req = async (id, body, auth) => handlePreviewRobotUploadSession(new Request('https://x/api', {
+  const req = async (id, body, auth) => handleTrickplayRobotUploadSession(new Request('https://x/api', {
     method: 'POST', headers: { Authorization: auth, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), id, deps);
 
   const ok = await req(FILE_ID, { size: 4_600_000, count: 719, interval: 10, width: 320, height: 134, durationSec: 7186.7 }, `Bearer ${await sign(claims())}`);
@@ -238,14 +238,16 @@ test('robô de prévias: só o workflow de prévias abre upload, e só para film
   assert.equal(upload.appProperties.cpTrickFor, FILE_ID);
   assert.equal(upload.appProperties.cpTrickCount, '719');
   assert.equal(upload.appProperties.cpTrickDur, '7187');
-  assert.equal(client.calls.find((c) => c[0] === 'folder')[2], '_Prévias Cine Pompeia');
+  assert.equal(client.calls.find((c) => c[0] === 'folder')[2], '_Trickplay Cine Pompeia');
 
-  // Token do robô de áudio (outra audiência/workflow) não serve aqui.
+  // Tokens do robô de áudio e do robô de storyboards (outras audiências/workflows) não servem aqui.
+  const storyboards = await req(FILE_ID, { size: 10 }, `Bearer ${await sign(claims({ aud: 'cine-pompeia-preview-robot', workflow_ref: 'cleyziz1/Cine-pomp/.github/workflows/preview-storyboards.yml@refs/heads/main' }))}`);
+  assert.equal(storyboards.status, 403);
   const audio = await req(FILE_ID, { size: 10 }, `Bearer ${await sign(claims({ aud: 'cine-pompeia-audio-robot' }))}`);
   assert.equal(audio.status, 403);
   const otherWf = await req(FILE_ID, { size: 10 }, `Bearer ${await sign(claims({ workflow_ref: 'cleyziz1/Cine-pomp/.github/workflows/audio-pt.yml@refs/heads/main' }))}`);
   assert.equal(otherWf.status, 403);
-  const branch = await req(FILE_ID, { size: 10 }, `Bearer ${await sign(claims({ ref: 'refs/heads/x', workflow_ref: 'cleyziz1/Cine-pomp/.github/workflows/previews.yml@refs/heads/x' }))}`);
+  const branch = await req(FILE_ID, { size: 10 }, `Bearer ${await sign(claims({ ref: 'refs/heads/x', workflow_ref: 'cleyziz1/Cine-pomp/.github/workflows/trickplay.yml@refs/heads/x' }))}`);
   assert.equal(branch.status, 403);
   assert.equal((await req('1ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ', { size: 10 }, `Bearer ${await sign(claims())}`)).status, 404);
   assert.equal((await req(FILE_ID, { size: 10 }, 'Bearer nada')).status, 401);
@@ -261,11 +263,11 @@ test('disparo: workflow de prévias com o filme preferido, limite separado do ro
   const env = { GITHUB_ROBOT_TOKEN: 'tok' };
   const T = 1_800_000_000_000;
   assert.equal((await requestAudioRobotRun(env, { fileId: FILE_ID, fetchImpl, cache: null, now: T })).status, 'dispatched');
-  const r = await requestAudioRobotRun(env, { fileId: FILE_ID, fetchImpl, cache: null, now: T + 1000, workflow: 'previews.yml', inputs: { max: '4', prefer: FILE_ID } });
+  const r = await requestAudioRobotRun(env, { fileId: FILE_ID, fetchImpl, cache: null, now: T + 1000, workflow: 'trickplay.yml', inputs: { max: '4', prefer: FILE_ID } });
   assert.equal(r.status, 'dispatched', 'o disparo do áudio não segura o de prévias');
-  assert.match(calls[1].url, /\/actions\/workflows\/previews\.yml\/dispatches$/);
+  assert.match(calls[1].url, /\/actions\/workflows\/trickplay\.yml\/dispatches$/);
   assert.deepEqual(calls[1].body.inputs, { max: '4', prefer: FILE_ID });
-  const again = await requestAudioRobotRun(env, { fileId: FILE_ID, fetchImpl, cache: null, now: T + 2000, workflow: 'previews.yml' });
+  const again = await requestAudioRobotRun(env, { fileId: FILE_ID, fetchImpl, cache: null, now: T + 2000, workflow: 'trickplay.yml' });
   assert.equal(again.status, 'throttled');
 });
 

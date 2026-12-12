@@ -1,6 +1,7 @@
 const { filmSyncPolicy, clockTarget, beginHold, clearHold, noteBufferState, settleHold, acceptsHostHeartbeat } = require('./src/film-room.mjs');
 const { driveWatchAddress, isRetiredPwaPath, socketOriginAllowed, validDriveWebhook } = require('./src/shared/backend-security.mjs');
 const { applyCatalogTmdbBackfill, lookupCatalogTmdb, tmdbVote, verifyCatalogSelection } = require('./src/shared/catalog-tmdb.mjs');
+const { ACCOUNT_SESSION_HEADER, createAuthRateLimiter, createMemoryAccountStore, handleAccountRequest } = require('./src/shared/user-accounts.mjs');
 const { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } = require('./src/shared/catalog-artwork.mjs');
 const { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
   queueTrailer, runTrailerJobs, trailerHealth } = require('./src/shared/trailer-catalog.mjs');
@@ -396,6 +397,38 @@ app.get('/api/videos/:id/download', async (req, res) => {
   res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
   res.setHeader('Cache-Control', 'no-store');
   return res.redirect(302, directDownloadUrl);
+});
+
+// Contas de usuário no servidor local: arquivo JSON fora do git (.cine-users.json ou CINE_USERS_FILE).
+const LOCAL_USERS_FILE = process.env.CINE_USERS_FILE || path.join(__dirname, '.cine-users.json');
+const localAccountStore = createMemoryAccountStore({
+  load: () => {
+    try { return JSON.parse(fs.readFileSync(LOCAL_USERS_FILE, 'utf8')); } catch (_) { return null; }
+  },
+  save: (data) => {
+    try { fs.writeFileSync(LOCAL_USERS_FILE, JSON.stringify(data), { mode: 0o600 }); } catch (err) {
+      console.warn('[CONTAS] Não foi possível salvar usuários:', err.message);
+    }
+  }
+});
+const localAccountLimiter = createAuthRateLimiter();
+app.all('/api/account/*', async (req, res, next) => {
+  try {
+    const result = await handleAccountRequest({
+      method: req.method,
+      path: req.path,
+      token: String(req.get(ACCOUNT_SESSION_HEADER) || ''),
+      body: req.method === 'POST' || req.method === 'PATCH' ? req.body : null,
+      ip: req.ip || req.socket.remoteAddress || 'unknown',
+      store: localAccountStore,
+      limiter: localAccountLimiter
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    for (const [k, v] of Object.entries(result.headers || {})) res.setHeader(k, v);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.get('/api/auth/me', (req, res) => {

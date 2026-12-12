@@ -1,7 +1,7 @@
 // ============================================================================
 // CINE POMPEIA — PRÉVIAS DA BARRA DE TEMPO (TRICKPLAY), estilo Netflix/Prime
 //
-// O robô de prévias (.github/workflows/previews.yml) gera, para cada filme, uma
+// O robô de trickplay (.github/workflows/trickplay.yml) gera, para cada filme, uma
 // miniatura a cada poucos segundos e grava tudo num único arquivo ("pacote")
 // privado no Google Drive do dono. O navegador baixa esse pacote assim que o
 // filme abre e mostra a cena na hora em que o mouse passa na barra.
@@ -18,10 +18,10 @@ import { verifyAudioRobotToken, AudioRobotError } from './prepared-audio.mjs';
 
 export const TRICKPLAY_MAGIC = 'CPTP';
 export const TRICKPLAY_VERSION = 1;
-export const PREVIEW_ROBOT_AUDIENCE = 'cine-pompeia-preview-robot';
-export const PREVIEW_ROBOT_WORKFLOW_PATH = '.github/workflows/previews.yml';
-export const PREVIEW_ROBOT_WORKFLOW_FILE = 'previews.yml';
-export const PREVIEW_FOLDER_NAME = '_Prévias Cine Pompeia';
+export const TRICKPLAY_ROBOT_AUDIENCE = 'cine-pompeia-trickplay-robot';
+export const TRICKPLAY_ROBOT_WORKFLOW_PATH = '.github/workflows/trickplay.yml';
+export const TRICKPLAY_ROBOT_WORKFLOW_FILE = 'trickplay.yml';
+export const TRICKPLAY_FOLDER_NAME = '_Trickplay Cine Pompeia';
 export const TRICKPLAY_MIME = 'application/octet-stream';
 const MAX_PACK_BYTES = 64 * 1024 * 1024;
 
@@ -186,13 +186,13 @@ export async function handleTrickplayStream(request, fileId, { client, onMissing
 }
 
 /**
- * POST /api/preview-robot/:fileId/upload-session  (somente o robô de prévias, via OIDC)
+ * POST /api/trickplay-robot/:fileId/upload-session  (somente o robô de trickplay, via OIDC)
  * Corpo: { size, count, interval, width, height, durationSec }
  */
-export async function handlePreviewRobotUploadSession(request, fileId, { env, client, catalogFolderIds, isCatalogMovie, fetcher = fetch }) {
+export async function handleTrickplayRobotUploadSession(request, fileId, { env, client, catalogFolderIds, isCatalogMovie, fetcher = fetch }) {
   try {
     await verifyAudioRobotToken(request.headers.get('authorization'), env, {
-      fetcher, audience: PREVIEW_ROBOT_AUDIENCE, workflow: PREVIEW_ROBOT_WORKFLOW_PATH
+      fetcher, audience: TRICKPLAY_ROBOT_AUDIENCE, workflow: TRICKPLAY_ROBOT_WORKFLOW_PATH
     });
     if (!isValidDriveFileId(fileId) || !(await isCatalogMovie(fileId))) {
       throw new AudioRobotError(404, 'not_in_catalog', 'Filme não está no catálogo.');
@@ -205,7 +205,7 @@ export async function handlePreviewRobotUploadSession(request, fileId, { env, cl
     const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? String(Math.round(Number(v))) : '');
     const folders = [...catalogFolderIds].filter(isValidDriveFileId);
     if (!folders.length) throw new AudioRobotError(503, 'catalog_folder_missing', 'Pasta do catálogo não configurada.');
-    const folder = await client.ensureChildFolder(folders[0], PREVIEW_FOLDER_NAME, { cpPreviewFolder: '1' });
+    const folder = await client.ensureChildFolder(folders[0], TRICKPLAY_FOLDER_NAME, { cpTrickFolder: '1' });
     const props = {
       cpTrickFor: fileId,
       cpTrickVer: String(TRICKPLAY_VERSION),
@@ -216,12 +216,12 @@ export async function handlePreviewRobotUploadSession(request, fileId, { env, cl
       cpTrickDur: num(body?.durationSec)
     };
     const uploadUrl = await client.createResumableUpload({
-      name: `${fileId}.previews.cptp`, mimeType: TRICKPLAY_MIME, parents: [folder], appProperties: props, size
+      name: `${fileId}.trickplay.cptp`, mimeType: TRICKPLAY_MIME, parents: [folder], appProperties: props, size
     });
     forgetTrickplay(fileId);
     return json({ ok: true, uploadUrl });
   } catch (error) {
     const status = Number(error?.status) || 500;
-    return json({ ok: false, error: error?.code || 'preview_robot_error', message: error?.message || 'Falha.' }, status >= 400 && status < 600 ? status : 500);
+    return json({ ok: false, error: error?.code || 'trickplay_robot_error', message: error?.message || 'Falha.' }, status >= 400 && status < 600 ? status : 500);
   }
 }

@@ -27,6 +27,13 @@
       }
     ]
   },
+  "d1_databases": [
+    {
+      "binding": "USERS_DB",
+      "database_name": "cine-pomp-users",
+      "database_id": "37063b46-a83b-4c62-bd8d-85907ba99f88"
+    }
+  ],
   "migrations": [
     {
       "tag": "v1",
