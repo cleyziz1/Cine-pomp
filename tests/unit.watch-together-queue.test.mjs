@@ -9,7 +9,7 @@ const urls = ['https://youtu.be/M7lc1UVf-VE', 'https://www.youtube.com/shorts/dQ
 function fixture(controlMode = 'everyone') {
   const manager = new WatchTogetherManager();
   const a = manager.createRoom({ hostName: 'A', media: parseAndValidateExternalUrl(urls[0]), controlMode });
-  const b = manager.joinRoom(a.roomId, { name: 'B' });
+  const b = manager.joinRoom(a.roomId, { inviteCode: manager.currentInviteCode(a.roomId), name: 'B' });
   let sequence = 0;
   return { manager, a, b, command: (user, action, fields = {}) => manager.applyRoomCommand(a.roomId, {
     action, participantId: user.participantId, participantToken: user.participantToken,
@@ -31,7 +31,7 @@ test('appends atomically without altering playback, restores queue and advances 
   assert.equal(current.playback.serverTimestampMs, playing.playback.serverTimestampMs);
   assert.deepEqual(current.queue.map(item => item.media.videoId), ['dQw4w9WgXcQ', 'aqz-KE-bpKQ', 'jNQXAC9IVRw']);
   assert.ok((await command(a, 'queue_add', { url: urls[1], eventId: 'add-1' })).duplicate);
-  const joined = manager.joinRoom(a.roomId, { name: 'C' });
+  const joined = manager.joinRoom(a.roomId, { inviteCode: manager.currentInviteCode(a.roomId), name: 'C' });
   assert.equal(joined.state.queue.length, 3);
   const restored = new WatchTogetherManager();
   restored.importRoomRecord(JSON.parse(JSON.stringify(manager.exportRoomRecord(a.roomId))));
@@ -150,7 +150,7 @@ test('host navigation uses the server clock and a unique identity for each visit
   assert.deepEqual([state.currentIndex, state.total, state.hasPrev, state.hasNext], [1, 2, true, false]);
   const restored = new WatchTogetherManager();
   restored.importRoomRecord(structuredClone(manager.exportRoomRecord(a.roomId)));
-  const late = restored.joinRoom(a.roomId, { name: 'C' }).state;
+  const late = restored.joinRoom(a.roomId, { inviteCode: restored.currentInviteCode(a.roomId), name: 'C' }).state;
   assert.equal(late.currentQueueItemId, state.currentQueueItemId);
   assert.equal(late.playback.serverTimestampMs, state.playback.serverTimestampMs);
   assert.equal(late.participantCount, 3);

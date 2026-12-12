@@ -5162,7 +5162,9 @@ app.post('/api/watch-together/rooms/:roomId/join', (req, res) => {
     name: body.name,
     avatar: body.avatar,
     participantId: body.participantId,
-    participantToken: body.participantToken
+    participantToken: body.participantToken,
+    clientSessionId: body.clientSessionId,
+    inviteCode: body.inviteCode
   });
   if (!joined.ok) {
     return res.status(joined.status || 400).json(joined);
@@ -5190,6 +5192,8 @@ app.post('/api/watch-together/rooms/:roomId/command', async (req, res) => {
       wtIo.in(result.state.roomId).socketsLeave(result.state.roomId);
     }
   }
+  const membership = watchTogether.takeMembershipChange(req.params.roomId);
+  if (membership) broadcastWtRoomState(membership.roomId, membership);
   return res.json(result);
 });
 
@@ -5229,6 +5233,8 @@ wtIo.on('connection', (socket) => {
       avatar: payload.avatar,
       participantId: payload.participantId,
       participantToken: payload.participantToken,
+      clientSessionId: payload.clientSessionId,
+      inviteCode: payload.inviteCode,
       socketConnected: true
     });
     if (!joined.ok) {
@@ -5274,6 +5280,8 @@ wtIo.on('connection', (socket) => {
         wtIo.in(closingRoomId).socketsLeave(closingRoomId);
       }
     }
+    const membership = watchTogether.takeMembershipChange(boundRoomId);
+    if (membership) broadcastWtRoomState(boundRoomId, membership);
   });
 
   socket.on('wt_chat', (payload = {}, ack) => {

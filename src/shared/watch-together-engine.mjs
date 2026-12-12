@@ -14,7 +14,10 @@ const HARD_MAX_PARTICIPANTS = 30;
 const MAX_CHAT_MESSAGES = 80;
 const MAX_SEEN_EVENTS = 250;
 const PARTICIPANT_STALE_MS = 45 * 1000;
-const PARTICIPANT_PRUNE_TTL_MS = 30 * 60 * 1000; // 30 min sem atividade antes de remover convidado desconectado
+// Convidado sem conexão em tempo real e sem heartbeat (a cada 12 s) por este tempo saiu de verdade
+// (fechou a aba, perdeu a internet): sai da lista e precisa entrar de novo pelo convite.
+export const PARTICIPANT_GONE_MS = 30 * 1000;
+const MAX_INVITE_CODES = 100;
 const ROOM_IDLE_TTL_MS = 6 * 60 * 60 * 1000; // 6 horas sem atividade
 
 export const SESSION_STATES = Object.freeze({
@@ -40,6 +43,15 @@ function randomAlnum(length = 6) {
     out += chars[Math.floor(Math.random() * chars.length)];
   }
   return out;
+}
+
+export function generateInviteCode() {
+  return randomAlnum(8);
+}
+
+export function normalizeInviteCode(raw) {
+  const clean = String(raw || '').trim().toUpperCase();
+  return /^[A-Z0-9]{6,16}$/.test(clean) ? clean : '';
 }
 
 function randomSecretToken() {
@@ -329,8 +341,11 @@ export class WatchTogetherManager {
     for (const [pid, p] of room.participants.entries()) {
       const isHostParticipant = Boolean(p.isHost || pid === room.hostId);
       // Nunca remove o anfitrião enquanto a sala estiver ativa!
-      if (!isHostParticipant && !p.socketConnected && now - p.lastSeenAt > PARTICIPANT_PRUNE_TTL_MS) {
+      if (!isHostParticipant && !p.socketConnected && now - p.lastSeenAt > PARTICIPANT_GONE_MS) {
         room.participants.delete(pid);
+        room.version += 1;
+        room.membershipChanged = true;
+        this.pushSystemMessage(room, `${p.name} saiu da sala.`, now);
         changed = true;
       } else if (!p.socketConnected && now - p.lastSeenAt > PARTICIPANT_STALE_MS) {
         if (p.connectionState !== 'reconnecting') {
@@ -444,8 +459,11 @@ export class WatchTogetherManager {
         updatedBy: cleanHostName
       },
       participants: new Map(),
-      messages: []
+      messages: [],
+      inviteRequired: true,
+      inviteCodes: []
     };
+    const inviteCode = this.addInviteCode(room, now);
 
     room.participants.set(participantId, {
       participantId,
@@ -469,8 +487,56 @@ export class WatchTogetherManager {
       roomId,
       participantId,
       participantToken,
+      inviteCode,
       state: this.serializeRoomState(room, now)
     };
+  }
+
+  addInviteCode(room, now = Date.now()) {
+    if (!Array.isArray(room.inviteCodes)) room.inviteCodes = [];
+    let code = generateInviteCode();
+    while (room.inviteCodes.some(([c]) => c === code)) code = generateInviteCode();
+    room.inviteCodes.push([code, now]);
+    if (room.inviteCodes.length > MAX_INVITE_CODES) room.inviteCodes.splice(0, room.inviteCodes.length - MAX_INVITE_CODES);
+    return code;
+  }
+
+  isInviteCodeValid(room, rawCode) {
+    if (!room || !room.inviteRequired) return true; // salas antigas (antes dos convites rotativos)
+    const code = normalizeInviteCode(rawCode);
+    return Boolean(code) && Array.isArray(room.inviteCodes) && room.inviteCodes.some(([c]) => c === code);
+  }
+
+  /**
+   * Gera um link de convite novo para a sala. Cada cópia do convite usa um código diferente;
+   * todos valem enquanto a sala estiver aberta e deixam de valer quando ela é encerrada.
+   */
+  issueInvite(roomId, { participantId, participantToken } = {}) {
+    const room = this.getRoom(roomId);
+    if (!room) return { ok: false, status: 404, code: 'ROOM_NOT_FOUND', error: 'Sala não encontrada.' };
+    if (room.closed) return { ok: false, status: 410, code: 'ROOM_CLOSED', closed: true, error: 'Sala encerrada.' };
+    const participant = this.authenticateParticipant(room, participantId, participantToken);
+    if (!participant) return { ok: false, status: 403, code: 'FORBIDDEN', error: 'Participante não autorizado.' };
+    const now = Date.now();
+    const inviteCode = room.inviteRequired ? this.addInviteCode(room, now) : '';
+    return { ok: true, status: 200, heartbeat: true, inviteCode, state: this.serializeRoomState(room, now) };
+  }
+
+  /** Código de convite mais recente da sala (o que a tela mostra antes da próxima cópia). */
+  currentInviteCode(roomId) {
+    const room = this.rooms.get(normalizeWatchTogetherRoomId(roomId));
+    const codes = room && Array.isArray(room.inviteCodes) ? room.inviteCodes : [];
+    return codes.length ? codes[codes.length - 1][0] : '';
+  }
+
+  /** Devolve o estado se alguém saiu sozinho (aba fechada) desde a última chamada, para avisar a sala. */
+  takeMembershipChange(roomId) {
+    const room = this.rooms.get(normalizeWatchTogetherRoomId(roomId));
+    if (!room) return null;
+    this.pruneStaleParticipants(room);
+    if (!room.membershipChanged) return null;
+    room.membershipChanged = false;
+    return this.serializeRoomState(room);
   }
 
   getRoom(roomId) {
@@ -569,6 +635,15 @@ export class WatchTogetherManager {
       }
     }
 
+    if (!this.isInviteCodeValid(room, payload.inviteCode)) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'INVITE_INVALID',
+        error: 'Link de convite inválido ou antigo. Peça um link novo para quem está na sala.'
+      };
+    }
+
     if (room.participants.size >= room.maxParticipants) {
       return {
         ok: false,
@@ -637,6 +712,7 @@ export class WatchTogetherManager {
   }
 
   async applyRoomCommand(roomId, payload = {}, { youtubeApiKey, fetchImpl } = {}) {
+    if (payload.action === 'invite_issue') return this.issueInvite(roomId, payload);
     if (payload.action !== 'queue_add') return this.applyCommand(roomId, payload);
     const room = this.rooms.get(normalizeWatchTogetherRoomId(roomId));
     const participant = room && this.authenticateParticipant(room, payload.participantId, payload.participantToken);

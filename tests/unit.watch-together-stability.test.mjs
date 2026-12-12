@@ -21,6 +21,7 @@ test('WatchTogether stability: clientSessionId prevents duplicate participants o
 
   // Guest joins first time
   const guest1 = manager.joinRoom(created.roomId, {
+    inviteCode: manager.currentInviteCode(created.roomId),
     name: 'Convidado A',
     clientSessionId: 'cs_guest_stable_5678'
   });
@@ -29,6 +30,7 @@ test('WatchTogether stability: clientSessionId prevents duplicate participants o
 
   // Guest refreshes or reopens invite link in another tab (without participantId/token, only clientSessionId)
   const guestRejoin = manager.joinRoom(created.roomId, {
+    inviteCode: manager.currentInviteCode(created.roomId),
     name: 'Convidado A',
     clientSessionId: 'cs_guest_stable_5678'
   });
