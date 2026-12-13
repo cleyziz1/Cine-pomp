@@ -1486,6 +1486,12 @@ function enrichMovieForWorkerCatalog(movie, reg) {
 }
 
 const NON_VIDEO_EXT_RE = /\.(jpg|jpeg|png|gif|webp|srt|vtt|ass|ssa|txt|nfo|pdf|zip|rar|7z|json)$/i;
+// Pastas que os robôs e o painel criam dentro da pasta do catálogo ("_Áudio Cine Pompeia",
+// "_Vídeo compatível Cine Pompeia", "_Trickplay…", "_Previews…", "_Removidos…"). Nunca são filmes.
+const SYSTEM_FOLDER_NAME_RE = /^_.+ Cine Pompeia$/i;
+function isSystemDriveEntry(name) {
+  return SYSTEM_FOLDER_NAME_RE.test(String(name || '').trim());
+}
 
 async function fetchWithRetry(url, init = {}, maxAttempts = 2) {
   let lastErr = null;
@@ -1552,7 +1558,8 @@ async function discoverDriveFolderFilesWorker(folderId, env, options = {}) {
         const inFolder = parents.includes(folderId);
         if (ch.removed || (ch.file && ch.file.trashed) || (ch.file && parents.length > 0 && !inFolder)) {
           removedIds.add(fid);
-        } else if (ch.file && inFolder && !NON_VIDEO_EXT_RE.test(ch.file.name || '')) {
+        } else if (ch.file && inFolder && ch.file.mimeType !== 'application/vnd.google-apps.folder' &&
+          !isSystemDriveEntry(ch.file.name) && !NON_VIDEO_EXT_RE.test(ch.file.name || '')) {
           addedOrUpdated.push({
             fileId: fid,
             fileName: String(ch.file.name || '').trim(),
@@ -1650,7 +1657,8 @@ async function discoverDriveFolderFilesWorker(folderId, env, options = {}) {
       .replace(/&#39;/g, "'")
       .replace(/&quot;/g, '"')
       .trim();
-    if (!NON_VIDEO_EXT_RE.test(fileName)) {
+    // A página pública lista também as subpastas (sem tipo); as dos robôs não podem virar filmes.
+    if (!NON_VIDEO_EXT_RE.test(fileName) && !isSystemDriveEntry(fileName)) {
       files.push({ fileId, fileName });
     }
   }
@@ -1686,6 +1694,17 @@ async function reconcileDriveFolderWorker(env, requestUrl, options = {}) {
       let renamedCount = 0;
       let removedCount = 0;
       const removedMovies = [];
+      // Limpa pastas dos robôs que entraram como "filme" quando a conta do Google expirou
+      // e o catálogo caiu na listagem pública da pasta (que inclui subpastas).
+      cat.movies = (cat.movies || []).filter((mv) => {
+        if (mv && mv.driveFileId && isSystemDriveEntry(mv.fileName)) {
+          removedMovies.push({ id: mv.id, driveFileId: mv.driveFileId, title: mv.title });
+          removedCount++;
+          recordDriveSyncAudit({ action: 'removed', fileId: mv.driveFileId, fileName: mv.fileName, source: 'system_folder_cleanup', syncState: 'Removido' });
+          return false;
+        }
+        return true;
+      });
       const existingByFileId = new Map();
       for (const mv of cat.movies || []) {
         if (mv && mv.driveFileId && !existingByFileId.has(mv.driveFileId)) {
