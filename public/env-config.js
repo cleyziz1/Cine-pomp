@@ -5,5 +5,5 @@ window.__CINE_ENV__ = Object.freeze({
   architecture: 'hybrid-vercel-cloudflare',
   backendOrigin: "https://cine-pomp.cz-santosf.workers.dev",
   useSameOriginProxy: true,
-  builtAt: "2026-12-13T17:05:14.288Z"
+  builtAt: "2026-12-13T22:07:04.019Z"
 });

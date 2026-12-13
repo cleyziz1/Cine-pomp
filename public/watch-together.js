@@ -3180,7 +3180,9 @@
       const current = adapter.getQualityIndex();
       const active = adapter.getActiveQualityLabel();
       const chosen = levels.find((l) => l.index === current);
-      const label = current < 0 || !chosen ? `Auto${active ? ` (${active})` : ''}` : chosen.label;
+      let label = current < 0 || !chosen ? `Auto${active ? ` (${active})` : ''}` : chosen.label;
+      // Mostra o que o YouTube está tocando de verdade quando é diferente do escolhido
+      if (chosen && current > 0 && active && parseInt(active, 10) !== current) label += ` · tocando ${active}`;
       const lbl = ytQualityBtn && ytQualityBtn.querySelector('.wt-btn-label');
       if (lbl) lbl.textContent = ` ${label}`;
       if (!ytQualityMenu) return;
@@ -3214,6 +3216,40 @@
         if (ytQualityWrap && !ytQualityWrap.contains(e.target)) setYtQualityMenuOpen(false);
       });
     }
+
+    // O YouTube guarda no navegador a última qualidade escolhida na engrenagem dele
+    // (ou a preferência "Economia de dados" da conta). Essa escolha vence o tamanho do
+    // player e nenhuma API do site consegue trocá-la. Se o vídeo continuar baixo depois
+    // de tocar um tempo, avisa a pessoa como destravar (uma vez por página).
+    let ytLowQualitySince = 0;
+    let ytLowQualityWarned = false;
+    function checkYtQualityStuck() {
+      if (!ytQualityMenu || ytQualityMenu.classList.contains('hidden')) renderYtQualityControls();
+      if (ytLowQualityWarned || !adapter || !adapter.ready || adapter.provider !== 'youtube') {
+        ytLowQualitySince = 0;
+        return;
+      }
+      if (adapter.capabilities && adapter.capabilities.live) return;
+      const playing = adapter.getPlaybackState() === 'playing';
+      const activeH = parseInt(adapter.getActiveQualityLabel(), 10) || 0;
+      const chosenH = adapter.getQualityIndex();
+      const expectedH = chosenH > 0 ? chosenH : 720;
+      if (!playing || !activeH || activeH >= Math.min(expectedH, 720)) {
+        ytLowQualitySince = 0;
+        return;
+      }
+      if (!ytLowQualitySince) ytLowQualitySince = Date.now();
+      if (Date.now() - ytLowQualitySince < 20000) return;
+      ytLowQualityWarned = true;
+      const how = adapter.customPlayerMode
+        ? 'ligue o "Player clássico", clique na engrenagem do YouTube no canto do vídeo → Qualidade → 1080p (ou Automática) e depois volte ao player normal'
+        : 'clique na engrenagem do YouTube no canto do vídeo → Qualidade → 1080p (ou Automática)';
+      showOperationalToast(
+        `O YouTube está mandando só ${activeH}p para você. Costuma ser uma qualidade baixa salva no YouTube deste navegador: ${how}. Só precisa fazer uma vez.`,
+        { durationMs: 20000 }
+      );
+    }
+    setInterval(checkYtQualityStuck, 5000);
 
     function renderLiveQualityControls() {
       renderYtQualityControls();
