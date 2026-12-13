@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "lint": "node -c server.js && node -c src/worker.js && node -c src/shared/media-utils.mjs && node -c src/shared/audio-track-utils.mjs && node -c src/shared/tmdb-catalog-engine.mjs && node -c src/shared/watch-together-providers.mjs && node -c src/shared/watch-together-engine.mjs && node -c public/app.js && node -c public/watch-together.js && node -c scripts/prepare-vercel.js && node -c scripts/verify-deploy-sync.mjs && node -c scripts/update-public-domains.mjs",
+    "lint": "eslint server.js src/worker.js src/shared scripts tests && node -c server.js && node -c src/worker.js && node -c src/shared/media-utils.mjs && node -c src/shared/audio-track-utils.mjs && node -c src/shared/tmdb-catalog-engine.mjs && node -c src/shared/watch-together-providers.mjs && node -c src/shared/watch-together-engine.mjs && node -c public/app.js && node -c public/watch-together.js && node -c scripts/prepare-vercel.js && node -c scripts/verify-deploy-sync.mjs && node -c scripts/update-public-domains.mjs",
     "build:frontend": "vite build",
     "build:vercel": "npm run build:frontend && node scripts/prepare-vercel.js",
     "verify:multienv": "node scripts/verify-multienv.mjs",
@@ -29,6 +29,11 @@
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.5.2",
-    "vite": "^6.3.5"
+    "eslint": "^10.15.0",
+    "vite": "^6.3.5",
+    "wrangler": "^4.166.0"
+  },
+  "engines": {
+    "node": ">=22.13.0"
   }
 }
