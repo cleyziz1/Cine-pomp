@@ -156,3 +156,40 @@ test('Durable Object drops a guest who left and the next poll sees the shorter l
   const persisted = store.get('room');
   assert.equal(persisted.participants.length, 1, 'removal is persisted for cold restarts');
 });
+
+test('guest whose connection closed leaves the list in about 2 seconds', async () => {
+  const { PARTICIPANT_SOCKET_GONE_MS } = await import('../src/shared/watch-together-engine.mjs');
+  assert.ok(PARTICIPANT_SOCKET_GONE_MS <= 2000);
+  const { mgr, created, guest, room } = setup();
+  mgr.markSocketState(created.roomId, guest.participantId, false);
+  assert.equal(mgr.takeMembershipChange(created.roomId), null, 'um refresh rápido não tira da lista');
+  room.participants.get(guest.participantId).socketDroppedAt = Date.now() - PARTICIPANT_SOCKET_GONE_MS;
+  const state = mgr.takeMembershipChange(created.roomId);
+  assert.ok(state);
+  assert.deepEqual(state.participants.map((p) => p.name), ['Cley']);
+
+  // Voltou a tempo pelo WebSocket: continua na sala
+  const again = setup();
+  again.mgr.markSocketState(again.created.roomId, again.guest.participantId, false);
+  again.mgr.joinRoom(again.created.roomId, {
+    participantId: again.guest.participantId, participantToken: again.guest.participantToken, socketConnected: true
+  });
+  again.room.participants.get(again.guest.participantId).lastSeenAt = Date.now() - 5000;
+  assert.equal(again.mgr.takeMembershipChange(again.created.roomId), null);
+  assert.equal(again.room.participants.size, 2);
+
+  // Host fechou e voltou: nunca sai sozinho
+  const hostCase = setup();
+  hostCase.mgr.markSocketState(hostCase.created.roomId, hostCase.created.participantId, false);
+  hostCase.room.participants.get(hostCase.created.participantId).socketDroppedAt = Date.now() - 10000;
+  hostCase.mgr.takeMembershipChange(hostCase.created.roomId);
+  assert.ok(hostCase.room.participants.has(hostCase.created.participantId));
+});
+
+test('room Durable Object flushes the list ~2 s after a socket closes; page close closes the socket', () => {
+  const worker = fs.readFileSync(new URL('../src/worker.js', import.meta.url), 'utf8');
+  assert.match(worker, /PARTICIPANT_SOCKET_GONE_MS \+ 60/);
+  const client = fs.readFileSync(new URL('../public/watch-together.js', import.meta.url), 'utf8');
+  assert.match(client, /addEventListener\('pagehide'/);
+  assert.match(client, /\[300, 1200, 2500\]/);
+});

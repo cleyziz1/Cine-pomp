@@ -17,6 +17,8 @@ const PARTICIPANT_STALE_MS = 45 * 1000;
 // Convidado sem conexão em tempo real e sem heartbeat (a cada 12 s) por este tempo saiu de verdade
 // (fechou a aba, perdeu a internet): sai da lista e precisa entrar de novo pelo convite.
 export const PARTICIPANT_GONE_MS = 30 * 1000;
+// Convidado cujo WebSocket fechou (aba/site fechado) e não voltou neste tempo sai na hora da lista.
+export const PARTICIPANT_SOCKET_GONE_MS = 2000;
 const MAX_INVITE_CODES = 100;
 const ROOM_IDLE_TTL_MS = 6 * 60 * 60 * 1000; // 6 horas sem atividade
 
@@ -424,7 +426,8 @@ export class WatchTogetherManager {
     for (const [pid, p] of room.participants.entries()) {
       const isHostParticipant = Boolean(p.isHost || pid === room.hostId);
       // Nunca remove o anfitrião enquanto a sala estiver ativa!
-      if (!isHostParticipant && !p.socketConnected && now - p.lastSeenAt > PARTICIPANT_GONE_MS) {
+      const socketGone = Boolean(p.socketDroppedAt) && now - p.socketDroppedAt >= PARTICIPANT_SOCKET_GONE_MS;
+      if (!isHostParticipant && !p.socketConnected && (socketGone || now - p.lastSeenAt > PARTICIPANT_GONE_MS)) {
         room.participants.delete(pid);
         room.version += 1;
         room.membershipChanged = true;
@@ -683,7 +686,10 @@ export class WatchTogetherManager {
       if (existing.token === existingToken) {
         existing.lastSeenAt = now;
         existing.connectionState = 'connected';
-        if (socketConnected) existing.socketConnected = true;
+        if (socketConnected) {
+          existing.socketConnected = true;
+          existing.socketDroppedAt = 0;
+        }
         if (clientSessionId && !existing.clientSessionId) existing.clientSessionId = clientSessionId;
         if (name) existing.name = sanitizeDisplayName(name, existing.name);
         if (avatar) existing.avatar = sanitizeAvatar(avatar, existing.avatar);
@@ -706,7 +712,10 @@ export class WatchTogetherManager {
         if (existing.clientSessionId && existing.clientSessionId === clientSessionId) {
           existing.lastSeenAt = now;
           existing.connectionState = 'connected';
-          if (socketConnected) existing.socketConnected = true;
+          if (socketConnected) {
+            existing.socketConnected = true;
+            existing.socketDroppedAt = 0;
+          }
           if (name) existing.name = sanitizeDisplayName(name, existing.name);
           if (avatar) existing.avatar = sanitizeAvatar(avatar, existing.avatar);
           room.lastActivityAt = now;
@@ -790,6 +799,8 @@ export class WatchTogetherManager {
     if (p.token !== participantToken) return null;
     p.lastSeenAt = Date.now();
     p.connectionState = 'connected';
+    // Continua falando com a sala por HTTP (WebSocket bloqueado/instável): volta à regra dos 30 s.
+    if (!p.socketConnected) p.socketDroppedAt = 0;
     return p;
   }
 
@@ -1604,6 +1615,7 @@ export class WatchTogetherManager {
     p.socketConnected = Boolean(connected);
     p.connectionState = connected ? 'connected' : 'reconnecting';
     p.lastSeenAt = Date.now();
+    p.socketDroppedAt = connected ? 0 : p.lastSeenAt;
     return this.serializeRoomState(room);
   }
 
