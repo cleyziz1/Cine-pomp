@@ -63,7 +63,7 @@ export async function readDriveEdit(request, env = {}, fetcher = fetch) {
     const allowed = ['https://image.tmdb.org', ...String(env.DRIVE_POSTER_ALLOWED_ORIGINS || '').split(',').map(value => value.trim())];
     if (url.protocol !== 'https:' || !allowed.includes(url.origin) || url.username || url.password) throw invalid('Origem da capa não aprovada.');
     let response;
-    try { response = await fetcher(url, { redirect: 'error', signal: AbortSignal.timeout(8000) }); }
+    try { response = await fetcher(url, { redirect: 'manual', signal: AbortSignal.timeout(8000) }); }
     catch { throw new CatalogError(502, 'poster_unavailable', 'Não foi possível baixar a capa.'); }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});

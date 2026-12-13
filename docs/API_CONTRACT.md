@@ -14,3 +14,13 @@ As rotas de exclusão, listagem de removidos, restauração e adição exigem Be
 `GET /drive_catalog.json` é o fallback público da SPA. O Node e o Worker retornam `{folders,movies}` do catálogo efetivo, sem histórico de remoção. O build da Vercel exclui a semente do diretório de publicação para que o rewrite sirva o Worker com `Cache-Control: no-store`. O build do Cloudflare preserva a semente inicial.
 
 A Fase 1 retorna `drive.status: "skipped_no_credentials"` com detalhe indicando o comportamento apenas local do catálogo. O arquivo remoto permanece na pasta. Uma solicitação que disputa o mesmo snapshot no Worker pode retornar 409 com `code: "catalog_conflict"` e aceita repetição. Falha de persistência retorna 503. O corpo do DELETE mantém o contrato anterior de `success` e `removedId`. A Fase 1 não habilita exclusão permanente.
+
+## Webhook, release e rotas estáticas (2026-12-06)
+
+| Método e rota | Resposta |
+| --- | --- |
+| POST /api/drive/webhook | Node e Worker. Exige `X-Goog-Channel-Token` igual a `GOOGLE_DRIVE_WEBHOOK_TOKEN`; caso contrário `401 {code:"invalid_channel_token"}`. Sem o secret, o webhook fica fechado. Com token válido: `{received:true,resourceState}`; o estado `sync` não dispara reconciliação. |
+| POST /api/drive/watch | Node, admin. Registra o canal com o token. `webhookUrl` no corpo só é aceito se igual a `GOOGLE_DRIVE_WEBHOOK_URL` (`400 webhook_url_mismatch`). |
+| GET /api/release | Worker. `{sha,branch,builtAt,source,environment}`; `sha` é `null` quando o build não informou o commit. O mesmo SHA aparece em `/api/health.releaseSha`. |
+
+`/sw.js`, `/service-worker.js`, `/manifest.webmanifest` e `/manifest.json` respondem 404 nos dois runtimes. No Worker, `/media_cache/*` e `/posters/*` ausentes respondem 404 em vez do `index.html` da SPA.

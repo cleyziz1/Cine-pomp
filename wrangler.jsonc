@@ -7,6 +7,9 @@
   "vars": {
     "ENVIRONMENT": "production"
   },
+  "build": {
+    "command": "node scripts/write-worker-release.mjs"
+  },
   "triggers": {
     "crons": ["*/15 * * * *", "0 3 * * *"]
   },
@@ -14,7 +17,7 @@
     "directory": "./public",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/drive_catalog.json", "/filmes", "/filmes/*", "/assistir-junto", "/assistir-junto/*"]
+    "run_worker_first": ["/api/*", "/drive_catalog.json", "/filmes", "/filmes/*", "/assistir-junto", "/assistir-junto/*", "/sw.js", "/service-worker.js", "/manifest.webmanifest", "/manifest.json", "/media_cache/*", "/posters/*"]
   },
   "durable_objects": {
     "bindings": [
@@ -24,6 +27,13 @@
       }
     ]
   },
+  "d1_databases": [
+    {
+      "binding": "USERS_DB",
+      "database_name": "cine-pomp-users",
+      "database_id": "37063b46-a83b-4c62-bd8d-85907ba99f88"
+    }
+  ],
   "migrations": [
     {
       "tag": "v1",
@@ -49,7 +59,7 @@
         "directory": "./public",
         "binding": "ASSETS",
         "not_found_handling": "single-page-application",
-        "run_worker_first": ["/api/*", "/drive_catalog.json", "/filmes", "/filmes/*", "/assistir-junto", "/assistir-junto/*"]
+        "run_worker_first": ["/api/*", "/drive_catalog.json", "/filmes", "/filmes/*", "/assistir-junto", "/assistir-junto/*", "/sw.js", "/service-worker.js", "/manifest.webmanifest", "/manifest.json", "/media_cache/*", "/posters/*"]
       },
       "migrations": [
         { "tag": "v1", "new_sqlite_classes": ["WatchTogetherRoomDO"] }

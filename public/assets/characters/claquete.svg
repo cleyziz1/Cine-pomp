@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Claquete">
+<defs><radialGradient id="bg" cx="50%" cy="35%" r="75%"><stop offset="0" stop-color="#8fa2ff"/><stop offset="1" stop-color="#2b2f6b"/></radialGradient></defs>
+<rect width="128" height="128" rx="28" fill="url(#bg)"/>
+<g stroke-linecap="round" stroke-linejoin="round"><g transform="rotate(-14 30 44)"><rect x="26" y="30" width="76" height="16" rx="3" fill="#1b1026"/><path d="M34 30 l8 16 M50 30 l8 16 M66 30 l8 16 M82 30 l8 16" stroke="#fff" stroke-width="6"/></g><rect x="26" y="50" width="76" height="54" rx="6" fill="#1b1026"/><rect x="26" y="50" width="76" height="10" fill="#fff" opacity=".9"/><path d="M34 50 l8 10 M50 50 l8 10 M66 50 l8 10 M82 50 l8 10" stroke="#1b1026" stroke-width="5"/><circle cx="52" cy="78" r="8" fill="#fff"/><circle cx="76" cy="78" r="8" fill="#fff"/><circle cx="53" cy="79" r="4" fill="#1b1026"/><circle cx="77" cy="79" r="4" fill="#1b1026"/><path d="M56 92 Q64 98 72 92" fill="none" stroke="#fff" stroke-width="3.5"/></g>
+</svg>

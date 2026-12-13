@@ -110,7 +110,7 @@ test('WatchTogetherManager enforces authoritative state, RBAC, dedupe, drift mat
   assert.equal(created.state.version, 1);
 
   // Guest joins
-  const guest = mgr.joinRoom(created.roomId, { name: 'Bob', avatar: '🍿' });
+  const guest = mgr.joinRoom(created.roomId, { inviteCode: mgr.currentInviteCode(created.roomId), name: 'Bob', avatar: '🍿' });
   assert.equal(guest.ok, true);
   assert.equal(guest.state.participantCount, 2);
 
@@ -167,14 +167,15 @@ test('WatchTogetherManager enforces authoritative state, RBAC, dedupe, drift mat
   assert.equal(changed.state.playback.status, 'paused');
 
   // Max participants cap (3)
-  const p3 = mgr.joinRoom(created.roomId, { name: 'Carol' });
+  const p3 = mgr.joinRoom(created.roomId, { inviteCode: mgr.currentInviteCode(created.roomId), name: 'Carol' });
   assert.equal(p3.ok, true);
-  const p4 = mgr.joinRoom(created.roomId, { name: 'Dave' });
+  const p4 = mgr.joinRoom(created.roomId, { inviteCode: mgr.currentInviteCode(created.roomId), name: 'Dave' });
   assert.equal(p4.ok, false);
   assert.equal(p4.status, 409);
 
   // Reconnect with same token succeeds even at capacity
   const reconn = mgr.joinRoom(created.roomId, {
+    inviteCode: mgr.currentInviteCode(created.roomId),
     name: 'Bob',
     participantId: guest.participantId,
     participantToken: guest.participantToken
@@ -199,7 +200,7 @@ test('WatchTogetherManager enforces authoritative state, RBAC, dedupe, drift mat
   assert.equal(closed.ok, true);
   assert.equal(closed.state.closed, true);
 
-  const afterClose = mgr.joinRoom(created.roomId, { name: 'LateUser' });
+  const afterClose = mgr.joinRoom(created.roomId, { inviteCode: mgr.currentInviteCode(created.roomId), name: 'LateUser' });
   assert.equal(afterClose.ok, false);
   assert.equal(afterClose.status, 410);
 });

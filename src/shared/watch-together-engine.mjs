@@ -9,12 +9,17 @@
 import { parseAndValidateExternalUrl, resolveYouTubeQueueLink } from './watch-together-providers.mjs';
 
 const ROOM_ID_RE = /^WT-[A-Z0-9]{4,12}$/;
-const DEFAULT_MAX_PARTICIPANTS = 12;
+const DEFAULT_MAX_PARTICIPANTS = 20;
 const HARD_MAX_PARTICIPANTS = 30;
 const MAX_CHAT_MESSAGES = 80;
 const MAX_SEEN_EVENTS = 250;
 const PARTICIPANT_STALE_MS = 45 * 1000;
-const PARTICIPANT_PRUNE_TTL_MS = 30 * 60 * 1000; // 30 min sem atividade antes de remover convidado desconectado
+// Convidado sem conexão em tempo real e sem heartbeat (a cada 12 s) por este tempo saiu de verdade
+// (fechou a aba, perdeu a internet): sai da lista e precisa entrar de novo pelo convite.
+export const PARTICIPANT_GONE_MS = 30 * 1000;
+// Convidado cujo WebSocket fechou (aba/site fechado) e não voltou neste tempo sai na hora da lista.
+export const PARTICIPANT_SOCKET_GONE_MS = 2000;
+const MAX_INVITE_CODES = 100;
 const ROOM_IDLE_TTL_MS = 6 * 60 * 60 * 1000; // 6 horas sem atividade
 
 export const SESSION_STATES = Object.freeze({
@@ -40,6 +45,15 @@ function randomAlnum(length = 6) {
     out += chars[Math.floor(Math.random() * chars.length)];
   }
   return out;
+}
+
+export function generateInviteCode() {
+  return randomAlnum(8);
+}
+
+export function normalizeInviteCode(raw) {
+  const clean = String(raw || '').trim().toUpperCase();
+  return /^[A-Z0-9]{6,16}$/.test(clean) ? clean : '';
 }
 
 function randomSecretToken() {
@@ -158,6 +172,88 @@ export function computeExpectedPlaybackPosition(playback, nowMs = Date.now()) {
     return Math.min(dur, Math.max(0, expected));
   }
   return Math.max(0, expected);
+}
+
+// ===== Sincronia de lives (Twitch / Kick / YouTube ao vivo) =====
+// Quem controla a sala aperta "Sincronizar live": todos reiniciam/ajustam o player no MESMO instante
+// (applyAtMs, relógio do servidor). No YouTube ao vivo também levamos a posição do anfitrião (anchorSec)
+// para alinhar ao segundo; Twitch/Kick não expõem tempo pelo embed, então todos recarregam juntos no ponto ao vivo.
+export const LIVE_SYNC_LEAD_MS = 1500;
+export const LIVE_SYNC_MIN_INTERVAL_MS = 2500;
+export const LIVE_ANCHOR_DRIFT_SEC = 1;
+export const LIVE_ANCHOR_CLOCK_DRIFT_SEC = 0.3;
+
+export function isLiveRoomMedia(media) {
+  if (!media) return false;
+  if (media.capabilities && media.capabilities.live === true) return true;
+  return media.contentType === 'live';
+}
+
+function defaultLiveSync() {
+  return { seq: 0, auto: false, applyAtMs: 0, anchorSec: null, anchorServerMs: 0, by: '' };
+}
+
+function serializeLiveSync(room) {
+  const ls = { ...defaultLiveSync(), ...(room.liveSync || {}) };
+  return {
+    seq: ls.seq,
+    auto: Boolean(ls.auto),
+    applyAtMs: ls.applyAtMs,
+    // A âncora só vale para a mesma live em que foi medida (troca de canal zera)
+    anchorSec:
+      typeof ls.anchorSec === 'number' && ls.anchorMediaKey === liveMediaKey(room.media)
+        ? Number(ls.anchorSec.toFixed(3))
+        : null,
+    anchorServerMs: ls.anchorServerMs,
+    by: ls.by
+  };
+}
+
+function liveMediaKey(media) {
+  return media ? `${media.provider || ''}:${media.videoId || ''}` : '';
+}
+
+// liveTime: posição do player do anfitrião. YouTube ao vivo usa segundos desde o início da transmissão;
+// o player próprio do Kick usa o relógio absoluto do vídeo (EXT-X-PROGRAM-DATE-TIME, segundos Unix).
+function readLiveTime(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value < 1e10 ? value : null;
+}
+
+// Tipo da sala: 'live' (aba Lives) ou 'video' (Assistir outros conteúdos). Nunca mistura os dois:
+// uma sala de live só troca para outra live e não tem fila; uma sala de vídeos não aceita lives.
+export function normalizeRoomKind(value) {
+  return value === 'live' || value === 'video' ? value : '';
+}
+
+export function roomKindOf(room) {
+  const kind = normalizeRoomKind(room && room.roomKind);
+  if (kind) return kind;
+  return isLiveRoomMedia(room && room.media) ? 'live' : 'video';
+}
+
+const LIVE_ONLY_PROVIDERS = new Set(['twitch', 'kick']);
+
+function mediaKindMismatch(roomKind, media) {
+  const live = isLiveRoomMedia(media);
+  const realLive = live && (!media.contentType || media.contentType === 'live');
+  if (roomKind === 'live' && !realLive) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'LIVE_ROOM_ONLY',
+      error: 'Esta é uma sala de live: cole o link de uma live (twitch.tv/canal, kick.com/canal ou YouTube ao vivo). Vídeos e playlists ficam em "Assistir outros conteúdos".'
+    };
+  }
+  // Vídeos gravados do YouTube em /live/ continuam valendo em Outros conteúdos; Twitch/Kick ao vivo não
+  if (roomKind === 'video' && live && LIVE_ONLY_PROVIDERS.has(media && media.provider) && (media.contentType === 'live' || !media.contentType)) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'VIDEO_ROOM_ONLY',
+      error: 'Lives ficam na aba Lives. Aqui em "Assistir outros conteúdos" só entram vídeos e playlists.'
+    };
+  }
+  return null;
 }
 
 export class WatchTogetherManager {
@@ -300,6 +396,7 @@ export class WatchTogetherManager {
       lastActivityAt: now,
       maxParticipants: Math.min(HARD_MAX_PARTICIPANTS, Math.max(2, Number(snap.maxParticipants) || this.defaultMaxParticipants)),
       controlMode: snap.controlMode === 'everyone' ? 'everyone' : 'host_only',
+      roomKind: normalizeRoomKind(snap.roomKind) || (isLiveRoomMedia(snap.media) ? 'live' : 'video'),
       sessionState: status === 'playing' ? SESSION_STATES.PLAYING : SESSION_STATES.PAUSED,
       closed: false,
       closedAt: null,
@@ -329,8 +426,12 @@ export class WatchTogetherManager {
     for (const [pid, p] of room.participants.entries()) {
       const isHostParticipant = Boolean(p.isHost || pid === room.hostId);
       // Nunca remove o anfitrião enquanto a sala estiver ativa!
-      if (!isHostParticipant && !p.socketConnected && now - p.lastSeenAt > PARTICIPANT_PRUNE_TTL_MS) {
+      const socketGone = Boolean(p.socketDroppedAt) && now - p.socketDroppedAt >= PARTICIPANT_SOCKET_GONE_MS;
+      if (!isHostParticipant && !p.socketConnected && (socketGone || now - p.lastSeenAt > PARTICIPANT_GONE_MS)) {
         room.participants.delete(pid);
+        room.version += 1;
+        room.membershipChanged = true;
+        this.pushSystemMessage(room, `${p.name} saiu da sala.`, now);
         changed = true;
       } else if (!p.socketConnected && now - p.lastSeenAt > PARTICIPANT_STALE_MS) {
         if (p.connectionState !== 'reconnecting') {
@@ -392,6 +493,7 @@ export class WatchTogetherManager {
     media,
     maxParticipants,
     controlMode = 'host_only',
+    roomKind: requestedRoomKind = '',
     clientSessionId = '',
     clientIp = 'unknown'
   }) {
@@ -402,6 +504,9 @@ export class WatchTogetherManager {
     if (!media || !media.provider || !media.videoId) {
       return { ok: false, status: 400, error: 'Conteúdo inválido para criar a sala.' };
     }
+    const roomKind = normalizeRoomKind(requestedRoomKind) || (isLiveRoomMedia(media) ? 'live' : 'video');
+    const kindError = mediaKindMismatch(roomKind, media);
+    if (kindError) return { ...kindError, status: 400 };
 
     const now = Date.now();
     let roomId = normalizeWatchTogetherRoomId(forcedRoomId) || generateWatchTogetherRoomId();
@@ -427,6 +532,7 @@ export class WatchTogetherManager {
       lastActivityAt: now,
       maxParticipants: clampedMax,
       controlMode: validControlMode,
+      roomKind,
       sessionState: SESSION_STATES.PAUSED,
       closed: false,
       closedAt: null,
@@ -444,8 +550,11 @@ export class WatchTogetherManager {
         updatedBy: cleanHostName
       },
       participants: new Map(),
-      messages: []
+      messages: [],
+      inviteRequired: true,
+      inviteCodes: []
     };
+    const inviteCode = this.addInviteCode(room, now);
 
     room.participants.set(participantId, {
       participantId,
@@ -469,8 +578,56 @@ export class WatchTogetherManager {
       roomId,
       participantId,
       participantToken,
+      inviteCode,
       state: this.serializeRoomState(room, now)
     };
+  }
+
+  addInviteCode(room, now = Date.now()) {
+    if (!Array.isArray(room.inviteCodes)) room.inviteCodes = [];
+    let code = generateInviteCode();
+    while (room.inviteCodes.some(([c]) => c === code)) code = generateInviteCode();
+    room.inviteCodes.push([code, now]);
+    if (room.inviteCodes.length > MAX_INVITE_CODES) room.inviteCodes.splice(0, room.inviteCodes.length - MAX_INVITE_CODES);
+    return code;
+  }
+
+  isInviteCodeValid(room, rawCode) {
+    if (!room || !room.inviteRequired) return true; // salas antigas (antes dos convites rotativos)
+    const code = normalizeInviteCode(rawCode);
+    return Boolean(code) && Array.isArray(room.inviteCodes) && room.inviteCodes.some(([c]) => c === code);
+  }
+
+  /**
+   * Gera um link de convite novo para a sala. Cada cópia do convite usa um código diferente;
+   * todos valem enquanto a sala estiver aberta e deixam de valer quando ela é encerrada.
+   */
+  issueInvite(roomId, { participantId, participantToken } = {}) {
+    const room = this.getRoom(roomId);
+    if (!room) return { ok: false, status: 404, code: 'ROOM_NOT_FOUND', error: 'Sala não encontrada.' };
+    if (room.closed) return { ok: false, status: 410, code: 'ROOM_CLOSED', closed: true, error: 'Sala encerrada.' };
+    const participant = this.authenticateParticipant(room, participantId, participantToken);
+    if (!participant) return { ok: false, status: 403, code: 'FORBIDDEN', error: 'Participante não autorizado.' };
+    const now = Date.now();
+    const inviteCode = room.inviteRequired ? this.addInviteCode(room, now) : '';
+    return { ok: true, status: 200, heartbeat: true, inviteCode, state: this.serializeRoomState(room, now) };
+  }
+
+  /** Código de convite mais recente da sala (o que a tela mostra antes da próxima cópia). */
+  currentInviteCode(roomId) {
+    const room = this.rooms.get(normalizeWatchTogetherRoomId(roomId));
+    const codes = room && Array.isArray(room.inviteCodes) ? room.inviteCodes : [];
+    return codes.length ? codes[codes.length - 1][0] : '';
+  }
+
+  /** Devolve o estado se alguém saiu sozinho (aba fechada) desde a última chamada, para avisar a sala. */
+  takeMembershipChange(roomId) {
+    const room = this.rooms.get(normalizeWatchTogetherRoomId(roomId));
+    if (!room) return null;
+    this.pruneStaleParticipants(room);
+    if (!room.membershipChanged) return null;
+    room.membershipChanged = false;
+    return this.serializeRoomState(room);
   }
 
   getRoom(roomId) {
@@ -529,7 +686,10 @@ export class WatchTogetherManager {
       if (existing.token === existingToken) {
         existing.lastSeenAt = now;
         existing.connectionState = 'connected';
-        if (socketConnected) existing.socketConnected = true;
+        if (socketConnected) {
+          existing.socketConnected = true;
+          existing.socketDroppedAt = 0;
+        }
         if (clientSessionId && !existing.clientSessionId) existing.clientSessionId = clientSessionId;
         if (name) existing.name = sanitizeDisplayName(name, existing.name);
         if (avatar) existing.avatar = sanitizeAvatar(avatar, existing.avatar);
@@ -552,7 +712,10 @@ export class WatchTogetherManager {
         if (existing.clientSessionId && existing.clientSessionId === clientSessionId) {
           existing.lastSeenAt = now;
           existing.connectionState = 'connected';
-          if (socketConnected) existing.socketConnected = true;
+          if (socketConnected) {
+            existing.socketConnected = true;
+            existing.socketDroppedAt = 0;
+          }
           if (name) existing.name = sanitizeDisplayName(name, existing.name);
           if (avatar) existing.avatar = sanitizeAvatar(avatar, existing.avatar);
           room.lastActivityAt = now;
@@ -567,6 +730,15 @@ export class WatchTogetherManager {
           };
         }
       }
+    }
+
+    if (!this.isInviteCodeValid(room, payload.inviteCode)) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'INVITE_INVALID',
+        error: 'Link de convite inválido ou antigo. Peça um link novo para quem está na sala.'
+      };
     }
 
     if (room.participants.size >= room.maxParticipants) {
@@ -627,6 +799,8 @@ export class WatchTogetherManager {
     if (p.token !== participantToken) return null;
     p.lastSeenAt = Date.now();
     p.connectionState = 'connected';
+    // Continua falando com a sala por HTTP (WebSocket bloqueado/instável): volta à regra dos 30 s.
+    if (!p.socketConnected) p.socketDroppedAt = 0;
     return p;
   }
 
@@ -637,11 +811,15 @@ export class WatchTogetherManager {
   }
 
   async applyRoomCommand(roomId, payload = {}, { youtubeApiKey, fetchImpl } = {}) {
+    if (payload.action === 'invite_issue') return this.issueInvite(roomId, payload);
     if (payload.action !== 'queue_add') return this.applyCommand(roomId, payload);
     const room = this.rooms.get(normalizeWatchTogetherRoomId(roomId));
     const participant = room && this.authenticateParticipant(room, payload.participantId, payload.participantToken);
     if (!room || !participant || room.closed) {
       return { ok: false, status: 403, code: 'FORBIDDEN', error: 'Sala ativa e participação autorizada são necessárias.' };
+    }
+    if (roomKindOf(room) === 'live') {
+      return { ok: false, status: 409, code: 'LIVE_ROOM_NO_QUEUE', error: 'Sala de live não tem fila: use "Reproduzir agora" para trocar de live.' };
     }
     if (!payload.eventId || typeof payload.eventId !== 'string' || payload.eventId.length > 80) {
       return { ok: false, status: 400, code: 'EVENT_ID_REQUIRED', error: 'Informe um identificador único de evento.' };
@@ -771,6 +949,13 @@ export class WatchTogetherManager {
     }
 
     if (action === 'queue_add') {
+      if (roomKindOf(room) === 'live') {
+        return { ok: false, status: 409, code: 'LIVE_ROOM_NO_QUEUE', error: 'Sala de live não tem fila: use "Reproduzir agora" para trocar de live.' };
+      }
+      for (const media of resolvedQueueItems || []) {
+        const kindError = mediaKindMismatch('video', media);
+        if (kindError) return kindError;
+      }
       if (!eventId) return { ok: false, status: 400, code: 'EVENT_ID_REQUIRED', error: 'Identificador do evento obrigatório.' };
       if (!resolvedQueueItems?.length) return { ok: false, status: 400, code: 'INVALID_QUEUE_MEDIA', error: 'Link da fila não resolvido.' };
       const currentQueue = room.queue || [];
@@ -845,6 +1030,25 @@ export class WatchTogetherManager {
           clockCorrected = true;
         }
       }
+      const hostLiveTime = readLiveTime(payload.liveTime);
+      if (
+        hostLiveTime !== null &&
+        participant.participantId === room.hostId &&
+        isLiveRoomMedia(room.media) &&
+        room.liveSync &&
+        room.liveSync.auto
+      ) {
+        const ls = room.liveSync;
+        const expected =
+          typeof ls.anchorSec === 'number' && ls.anchorMediaKey === liveMediaKey(room.media) ? ls.anchorSec + Math.max(0, now - (ls.anchorServerMs || now)) / 1000 : null;
+        // Relógio absoluto (player próprio do Kick, segundos Unix) é preciso: repassa desvios a partir de 0,3 s
+        const driftLimit = hostLiveTime > 1e9 ? LIVE_ANCHOR_CLOCK_DRIFT_SEC : LIVE_ANCHOR_DRIFT_SEC;
+        if (expected === null || Math.abs(hostLiveTime - expected) >= driftLimit) {
+          room.liveSync = { ...ls, anchorSec: hostLiveTime, anchorServerMs: now, anchorMediaKey: liveMediaKey(room.media) };
+          room.version += 1;
+          clockCorrected = true;
+        }
+      }
       return { ok: true, status: 200, heartbeat: !clockCorrected, clockCorrected, state: this.serializeRoomState(room, now) };
     }
 
@@ -896,6 +1100,52 @@ export class WatchTogetherManager {
         code: 'HOST_ONLY',
         error: 'Apenas o anfitrião pode controlar a reprodução nesta sala.'
       };
+    }
+
+    if (action === 'live_sync' || action === 'live_sync_mode') {
+      if (!isLiveRoomMedia(room.media)) {
+        return { ok: false, status: 400, code: 'NOT_LIVE', error: 'A sincronia de live só funciona com uma live na sala.' };
+      }
+      const ls = { ...defaultLiveSync(), ...(room.liveSync || {}) };
+      if (action === 'live_sync_mode') {
+        ls.auto = Boolean(payload.auto);
+        if (ls.auto) {
+          // Ligar o modo tempo real já dispara uma sincronia para todos
+          ls.seq += 1;
+          ls.applyAtMs = now + LIVE_SYNC_LEAD_MS;
+          ls.anchorSec = readLiveTime(payload.liveTime);
+          ls.anchorServerMs = now;
+          ls.anchorMediaKey = liveMediaKey(room.media);
+          ls.by = participant.name;
+        }
+        room.liveSync = ls;
+        room.version += 1;
+        room.lastEventId = eventId || `live_mode_${now}`;
+        room.lastActivityAt = now;
+        this.pushSystemMessage(
+          room,
+          ls.auto
+            ? `🔴 ${participant.name} ligou a live em tempo real: todos ficam no mesmo ponto automaticamente.`
+            : `${participant.name} desligou a sincronia automática da live.`,
+          now
+        );
+        return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
+      }
+      if (ls.applyAtMs && now < ls.applyAtMs - LIVE_SYNC_LEAD_MS + LIVE_SYNC_MIN_INTERVAL_MS) {
+        return { ok: true, status: 200, unchanged: true, state: this.serializeRoomState(room, now) };
+      }
+      ls.seq += 1;
+      ls.applyAtMs = now + LIVE_SYNC_LEAD_MS;
+      ls.anchorSec = readLiveTime(payload.liveTime);
+      ls.anchorServerMs = now;
+      ls.anchorMediaKey = liveMediaKey(room.media);
+      ls.by = participant.name;
+      room.liveSync = ls;
+      room.version += 1;
+      room.lastEventId = eventId || `live_sync_${now}`;
+      room.lastActivityAt = now;
+      if (!payload.automatic) this.pushSystemMessage(room, `🔴 ${participant.name} sincronizou a live para todos.`, now);
+      return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
     }
 
     if (action === 'queue_remove' || action === 'queue_reorder') {
@@ -1268,6 +1518,8 @@ export class WatchTogetherManager {
       if (!nextMedia || !nextMedia.provider || (!nextMedia.videoId && !nextMedia.playlistId)) {
         return { ok: false, status: 400, code: 'INVALID_MEDIA', error: 'Novo conteúdo inválido.' };
       }
+      const kindError = mediaKindMismatch(roomKindOf(room), nextMedia);
+      if (kindError) return kindError;
       room.sessionState = SESSION_STATES.PAUSED;
       // Substitui integralmente o conteúdo e limpa qualquer estado residual de playlist anterior se o novo for VIDEO
       room.queueHistory = [];
@@ -1289,7 +1541,7 @@ export class WatchTogetherManager {
       room.lastPlaybackAction = action;
       room.lastEventId = eventId || `video_${now}`;
       room.lastActivityAt = now;
-      const kindLabel = room.media.mediaKind === 'PLAYLIST' ? 'a playlist' : 'o vídeo';
+      const kindLabel = isLiveRoomMedia(room.media) ? 'a live' : room.media.mediaKind === 'PLAYLIST' ? 'a playlist' : 'o vídeo';
       this.pushSystemMessage(room, `${participant.name} trocou para ${kindLabel} "${room.media.title}".`, now);
       return { ok: true, status: 200, state: this.serializeRoomState(room, now) };
     }
@@ -1363,6 +1615,7 @@ export class WatchTogetherManager {
     p.socketConnected = Boolean(connected);
     p.connectionState = connected ? 'connected' : 'reconnecting';
     p.lastSeenAt = Date.now();
+    p.socketDroppedAt = connected ? 0 : p.lastSeenAt;
     return this.serializeRoomState(room);
   }
 
@@ -1387,6 +1640,7 @@ export class WatchTogetherManager {
       serverNowMs: now,
       maxParticipants: room.maxParticipants,
       controlMode: room.controlMode,
+      roomKind: roomKindOf(room),
       sessionState: room.closed ? SESSION_STATES.CLOSED : room.sessionState || SESSION_STATES.PAUSED,
       closed: Boolean(room.closed),
       closedAt: room.closedAt || null,
@@ -1402,6 +1656,7 @@ export class WatchTogetherManager {
       currentQueueItemId: this.getCurrentQueueItemId(room),
       queue: (room.queue || []).map(({ id, media, addedBy }) => ({ id, media: { ...media }, addedBy })),
       lastEventId: room.lastEventId,
+      liveSync: serializeLiveSync(room),
       media: { ...room.media },
       playback: {
         ...room.playback,

@@ -130,3 +130,11 @@ O smoke pós-merge confirmou que a Vercel dava precedência ao arquivo estático
   - Adicionada suíte Playwright `tests/e2e/categories-rows.spec.mjs` cobrindo ausência de `"Google Drive"`/`"Auto"`/`"Filme"` na área pública, fileiras via `GET /api/catalog/home` e fallback local multi-gênero, chips com contagem e teclado, busca integrada, subtítulo/nota nula/pontuação, e admin ao vivo.
   - Publicados `docs/TEST_REPORT_CATEGORIES_UI.md`, `docs/PROJECT_STATE.md` e `docs/CODEMAP.md`.
   - **Validação (2 rodadas consecutivas por ambiente)**: Node local **2/2 PASS x2**, `workerd` local **2/2 PASS x2**, Produção Vercel somente leitura **1/1 PASS x2**, Produção Workers somente leitura **1/1 PASS x2**.
+
+## 2026-12-06 — Revisão das entregas do Codex e do Antigravity (lacunas de segurança e infraestrutura)
+- **Webhook do Drive (PR #25 nunca integrado)**: `POST /api/drive/webhook` exige `X-Goog-Channel-Token` igual a `GOOGLE_DRIVE_WEBHOOK_TOKEN` (fail-closed) no Node e agora também existe no Worker, onde antes respondia 404. `POST /api/drive/watch` envia o token ao Google e só aceita a URL HTTPS configurada no servidor.
+- **Rate limit de login**: o Node deixou de confiar em `X-Forwarded-For` (só com `TRUST_PROXY`), e o Worker usa apenas `cf-connecting-ip`. Trocar o cabeçalho não zera mais o limite.
+- **Socket.IO (Node)**: `cors: '*'` substituído por verificação de origem (mesma origem, localhost e `ALLOWED_ORIGINS`).
+- **PWA e mídias ausentes (BACKEND_REQUESTS §1 e §6)**: `public/manifest.webmanifest` removido; `/sw.js`, `/manifest.webmanifest`, `/manifest.json`, `/media_cache/*` e `/posters/*` ausentes respondem 404 no Worker em vez do `index.html` da SPA com 200.
+- **SHA do deploy (PR #14)**: `wrangler.jsonc` roda `scripts/write-worker-release.mjs` no build, que grava `WORKERS_CI_COMMIT_SHA`; `/api/health.releaseSha` e o novo `GET /api/release` passam a informar o commit publicado.
+- **Validação**: `npm run lint`, `npm run build:vercel`, `npm test` (105/105) e `wrangler deploy --dry-run` com SHA simulado. Regressões em `tests/integration.security-static.test.mjs`.

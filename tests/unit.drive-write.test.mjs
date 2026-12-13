@@ -94,7 +94,7 @@ test('verified service-account JWT is RS256 and tokens are cached across calls',
       exchanges++;
       const [header, claims, sig] = init.body.get('assertion').split('.');
       assert.equal(JSON.parse(Buffer.from(header, 'base64url')).alg, 'RS256');
-      assert.equal(JSON.parse(Buffer.from(claims, 'base64url')).scope, 'https://www.googleapis.com/auth/drive.file');
+      assert.equal(JSON.parse(Buffer.from(claims, 'base64url')).scope, 'https://www.googleapis.com/auth/drive');
       assert.ok(await crypto.subtle.verify('RSASSA-PKCS1-v1_5', keys.publicKey, Buffer.from(sig, 'base64url'), Buffer.from(header + '.' + claims)));
       return Response.json({ access_token: 'fixture', expires_in: 3600 });
     }
@@ -143,7 +143,7 @@ test('cover accepts bounded JPEG multipart and TMDB, rejects oversized and unsaf
     new Response(new Uint8Array(COVER_LIMIT + 1), { headers: { 'Content-Type': 'image/jpeg' } })), { status: 413 });
   const tmdb = await readDriveEdit(edit({ tmdbPosterPath: '/cover.jpg' }), {}, async (url, options) => {
     assert.equal(String(url), 'https://image.tmdb.org/t/p/w500/cover.jpg');
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     return new Response(jpeg, { headers: { 'Content-Type': 'image/jpeg' } });
   });
   assert.deepEqual(tmdb.cover, jpeg);

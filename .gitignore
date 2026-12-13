@@ -8,3 +8,11 @@ prepared_media/
 public/dist/
 .env.local
 *.trailer-quota.json
+*.drive-oauth.json
+.audio-robot-state.json
+.preview-robot-state.json
+
+# Wrangler local
+.dev.vars
+.wrangler/
+.cine-users.json

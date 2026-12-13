@@ -106,3 +106,73 @@ export function applyMovieTrailer(movie, record, checkedAt) {
       language, start: 5, end: 35, checkedAt } : null,
     trailerCandidates: trailer_alternatives.map(youtubeId => ({ youtubeId })) };
 }
+
+// Filmes com capa escolhida à mão (posterLocked) ficam fora da identificação automática,
+// mas não devem ficar sem sinopse, gêneros e nota. Aqui completamos só esses dados,
+// sem tocar no título nem na capa escolhida pelo admin.
+const PLACEHOLDER_OVERVIEW = /^(?:Filme disponível no catálogo POMPEIA|Arquivo sincronizado automaticamente)/;
+
+export function needsLockedMetadata(movie) {
+  return Boolean(movie && (movie.posterLocked || movie.manualOverride) && !movie.tmdbRatingCheckedAt &&
+    !movie.trashed && (!String(movie.overview || '').trim() || PLACEHOLDER_OVERVIEW.test(movie.overview)));
+}
+
+async function lockedMetadataRecord(movie, tmdbKey, fetchImpl) {
+  const mediaType = movie.mediaType === 'tv' ? 'tv' : 'movie';
+  if (/^\d+$/.test(String(movie.tmdbId ?? '')) && Number(movie.tmdbId) > 0) {
+    const details = await tmdbFetchJson('/' + mediaType + '/' + Number(movie.tmdbId), { language: 'pt-BR' }, tmdbKey, { fetchImpl });
+    return {
+      tmdbId: details.id, rating: tmdbVote(details), genres: tmdbGenreNames(details.genres),
+      originalTitle: details.original_title || details.original_name, runtimeMinutes: details.runtime,
+      originalLanguage: details.original_language, releaseDate: details.release_date || details.first_air_date || '',
+      year: (details.release_date || details.first_air_date || '').slice(0, 4), overview: details.overview || '',
+      backdrop: details.backdrop_path ? 'https://image.tmdb.org/t/p/w1280' + details.backdrop_path : ''
+    };
+  }
+  const found = await lookupCatalogTmdb(movie, tmdbKey, fetchImpl);
+  if (found?.tmdbId) return found;
+  // "Carros 1" é como o arquivo chama o primeiro filme de uma série; no TMDB ele é só "Carros".
+  const title = String(movie.title || '');
+  if (/\s1$/.test(title)) {
+    const retry = await lookupCatalogTmdb({ ...movie, title: title.replace(/\s1$/, ''), fileName: '' }, tmdbKey, fetchImpl);
+    if (retry?.tmdbId) return retry;
+  }
+  return null;
+}
+
+export async function fillLockedMovieMetadata(movie, tmdbKey, fetchImpl = fetch, now = new Date().toISOString()) {
+  if (!needsLockedMetadata(movie)) return null;
+  const record = await lockedMetadataRecord(movie, tmdbKey, fetchImpl);
+  if (!record?.tmdbId) return null;
+  const next = { ...movie, tmdbId: record.tmdbId, rating: record.rating ?? null, tmdbRatingCheckedAt: now,
+    year: movie.year || record.year || '', releaseDate: movie.releaseDate || record.releaseDate || '',
+    originalTitle: movie.originalTitle || record.originalTitle || '', originalLanguage: movie.originalLanguage || record.originalLanguage || '',
+    runtimeMinutes: movie.runtimeMinutes || record.runtimeMinutes || null, lastMetadataUpdatedAt: now };
+  if (record.overview) next.overview = record.overview;
+  const backdrop = String(movie.backdrop || '');
+  if (record.backdrop && (!backdrop || backdrop.startsWith('/media_cache/'))) next.backdrop = record.backdrop;
+  if (!movie.genresLocked && record.genres?.length) Object.assign(next, genreFields({ genres: record.genres, genresSource: 'tmdb' }));
+  return next;
+}
+
+// Cena de fundo (backdrop) quebrada: quadro do ffmpeg em /media_cache (não existe em produção),
+// vazia, ou a própria capa em pé repetida. Some no card Filmes/hero e mostra a capa pequena no lugar.
+export function hasBrokenBackdrop(movie) {
+  const backdrop = String(movie?.backdrop || '').trim();
+  if (!backdrop || backdrop.startsWith('/media_cache/') || backdrop.includes('poster_fallback')) return true;
+  if (backdrop === String(movie.poster || '').trim() || backdrop === String(movie.posterUrl || '').trim()) return true;
+  return /^https:\/\/image\.tmdb\.org\/t\/p\/w(?:92|154|185|342|500)\//.test(backdrop);
+}
+
+export function needsBackdropRepair(movie) {
+  return Boolean(movie && !movie.trashed && !movie.backdropCheckedAt &&
+    /^\d+$/.test(String(movie.tmdbId ?? '')) && Number(movie.tmdbId) > 0 && hasBrokenBackdrop(movie));
+}
+
+export async function fillMovieBackdrop(movie, tmdbKey, fetchImpl = fetch, now = new Date().toISOString()) {
+  if (!needsBackdropRepair(movie)) return null;
+  const mediaType = movie.mediaType === 'tv' ? 'tv' : 'movie';
+  const details = await tmdbFetchJson('/' + mediaType + '/' + Number(movie.tmdbId), { language: 'pt-BR' }, tmdbKey, { fetchImpl });
+  const path = details?.backdrop_path;
+  return { backdrop: path ? 'https://image.tmdb.org/t/p/w1280' + path : movie.backdrop, backdropCheckedAt: now };
+}

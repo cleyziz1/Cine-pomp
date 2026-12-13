@@ -1,6 +1,9 @@
-const { filmSyncPolicy } = require('./src/film-room.mjs');
+const { filmSyncPolicy, clockTarget, beginHold, clearHold, noteBufferState, settleHold, acceptsHostHeartbeat } = require('./src/film-room.mjs');
+const { driveWatchAddress, isRetiredPwaPath, socketOriginAllowed, validDriveWebhook } = require('./src/shared/backend-security.mjs');
 const { applyCatalogTmdbBackfill, lookupCatalogTmdb, tmdbVote, verifyCatalogSelection } = require('./src/shared/catalog-tmdb.mjs');
+const { ACCOUNT_SESSION_HEADER, createAuthRateLimiter, createMemoryAccountStore, handleAccountRequest } = require('./src/shared/user-accounts.mjs');
 const { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } = require('./src/shared/catalog-artwork.mjs');
+const { fetchKickPlaylist, KICK_PLAYLIST_HEADERS } = require('./src/shared/kick-live.mjs');
 const { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
   queueTrailer, runTrailerJobs, trailerHealth } = require('./src/shared/trailer-catalog.mjs');
 require('dotenv').config({path:[require('path').join(__dirname,'.env.local'),require('path').join(__dirname,'.env')]});
@@ -15,7 +18,10 @@ const { Readable } = require('stream');
 const { Server } = require('socket.io');
 const { canonicalGenreRecord, catalogGenrePayload, catalogRows, editMovieGenres, enrichMovieGenres, nextGenreMovie, planGenreMutation, newMovieGenres } = require('./src/shared/genre-catalog.mjs');
 const { genreView, normalizeGenres } = require('./src/shared/genre-engine.mjs');
-const { createDriveClient, driveFolders } = require('./src/shared/drive-write.mjs');
+const { createDriveClient, driveFolders, DriveWriteError } = require('./src/shared/drive-write.mjs');
+const { DriveOAuthError, driveOAuthAvailable, driveEnv, allowedReturnOrigin, signOAuthState, verifyOAuthState,
+  consentUrl, exchangeOAuthCode } = require('./src/shared/drive-oauth.mjs');
+const { readUploadRequest, uploadFolder, uploadMovieBody, replaceMovieFile, addUploadedFileFields } = require('./src/shared/drive-upload.mjs');
 const { driveCatalogOperations } = require('./src/shared/drive-catalog-ops.mjs');
 const { readDriveEdit, coverVersion, driveCoverPath, coverHeaders, EDIT_LIMIT } = require('./src/shared/drive-cover.mjs');
 const { CatalogError, catalogRevision, normalizeTombstones, hiddenDriveIds,
@@ -38,7 +44,8 @@ const {
 } = require('./src/shared/watch-together-providers.mjs');
 const {
   WatchTogetherManager,
-  normalizeWatchTogetherRoomId
+  normalizeWatchTogetherRoomId,
+  PARTICIPANT_SOCKET_GONE_MS
 } = require('./src/shared/watch-together-engine.mjs');
 const {
   IDENTIFICATION_STATUS,
@@ -64,7 +71,7 @@ function getLocalTmdbAuth() {
 
 const localAuditQueue = new AudiovisualAuditQueue({ maxConcurrent: 2, maxRetries: 3 });
 const localIdentificationManager = createIdentificationBatchManager();
-const watchTogether = new WatchTogetherManager({ defaultMaxParticipants: 12 });
+const watchTogether = new WatchTogetherManager({ defaultMaxParticipants: 20 });
 
 let FFMPEG_BIN = 'ffmpeg';
 let FFPROBE_BIN = 'ffprobe';
@@ -82,8 +89,19 @@ try {
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: { origin: '*' }
+  cors: {
+    origin: (origin, done) => done(null, socketOriginAllowed(origin, { allowed: process.env.ALLOWED_ORIGINS }))
+  },
+  allowRequest: (req, done) =>
+    done(null, socketOriginAllowed(req.headers.origin, { host: req.headers.host, allowed: process.env.ALLOWED_ORIGINS }))
 });
+
+// Só confia em X-Forwarded-For quando TRUST_PROXY for configurado (ex.: "1" atrás de um proxy reverso).
+// Sem isso, qualquer cliente podia trocar o IP do rate limit de login enviando o cabeçalho.
+if (process.env.TRUST_PROXY) {
+  const trust = /^\d+$/.test(process.env.TRUST_PROXY) ? Number(process.env.TRUST_PROXY) : process.env.TRUST_PROXY;
+  app.set('trust proxy', trust);
+}
 
 app.disable('x-powered-by');
 app.use(express.json({ limit: '1mb' }));
@@ -121,6 +139,12 @@ app.use((req, res, next) => {
 app.get('/drive_catalog.json', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.json({ folders: driveCatalog.folders, movies: driveCatalog.movies.map(publicCatalogMovie) });
+});
+app.use((req, res, next) => {
+  if ((req.method === 'GET' || req.method === 'HEAD') && isRetiredPwaPath(req.path)) {
+    return res.status(404).type('text/plain').send('Not Found');
+  }
+  next();
 });
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -292,10 +316,7 @@ app.post('/api/auth/login', (req, res) => {
       code: 'admin_not_configured'
     });
   }
-  const clientIp =
-    (req.headers['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0].trim() : '') ||
-    req.socket.remoteAddress ||
-    'unknown';
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
   const now = Date.now();
   const rec = localLoginAttemptsByIp.get(clientIp);
   if (rec && now - rec.firstAt <= LOCAL_LOGIN_RATE_LIMIT_WINDOW_MS && rec.count >= LOCAL_LOGIN_RATE_LIMIT_MAX) {
@@ -344,7 +365,7 @@ app.get('/api/health', (_req, res) => {
       entryPortal: true,
       watchTogether: true,
       watchTogetherWebSocket: true,
-      multiProviderEmbed: ['youtube', 'vimeo', 'dailymotion', 'direct_media'],
+      multiProviderEmbed: ['youtube', 'vimeo', 'dailymotion', 'direct_media', 'twitch', 'kick'],
       audiovisualAudit: true
     },
     environment: process.env.NODE_ENV || 'development',
@@ -378,6 +399,38 @@ app.get('/api/videos/:id/download', async (req, res) => {
   res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
   res.setHeader('Cache-Control', 'no-store');
   return res.redirect(302, directDownloadUrl);
+});
+
+// Contas de usuário no servidor local: arquivo JSON fora do git (.cine-users.json ou CINE_USERS_FILE).
+const LOCAL_USERS_FILE = process.env.CINE_USERS_FILE || path.join(__dirname, '.cine-users.json');
+const localAccountStore = createMemoryAccountStore({
+  load: () => {
+    try { return JSON.parse(fs.readFileSync(LOCAL_USERS_FILE, 'utf8')); } catch (_) { return null; }
+  },
+  save: (data) => {
+    try { fs.writeFileSync(LOCAL_USERS_FILE, JSON.stringify(data), { mode: 0o600 }); } catch (err) {
+      console.warn('[CONTAS] Não foi possível salvar usuários:', err.message);
+    }
+  }
+});
+const localAccountLimiter = createAuthRateLimiter();
+app.all('/api/account/*', async (req, res, next) => {
+  try {
+    const result = await handleAccountRequest({
+      method: req.method,
+      path: req.path,
+      token: String(req.get(ACCOUNT_SESSION_HEADER) || ''),
+      body: req.method === 'POST' || req.method === 'PATCH' ? req.body : null,
+      ip: req.ip || req.socket.remoteAddress || 'unknown',
+      store: localAccountStore,
+      limiter: localAccountLimiter
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    for (const [k, v] of Object.entries(result.headers || {})) res.setHeader(k, v);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.get('/api/auth/me', (req, res) => {
@@ -522,7 +575,19 @@ function saveDriveCatalog(catalog) {
 }
 
 let driveCatalog = loadDriveCatalog();
-const adminDrive = createDriveClient(process.env);
+// Refresh token salvo pelo botão "Conectar Google Drive" (arquivo privado ao lado do catálogo, fora de public/).
+const DRIVE_OAUTH_FILE = DRIVE_CATALOG_FILE + '.drive-oauth.json';
+function readStoredDriveToken() {
+  try { return JSON.parse(fs.readFileSync(DRIVE_OAUTH_FILE, 'utf8')).refreshToken || null; } catch { return null; }
+}
+let storedDriveToken = readStoredDriveToken();
+let currentDriveClient = createDriveClient(driveEnv(process.env, storedDriveToken));
+function refreshDriveClient(token) {
+  storedDriveToken = token;
+  currentDriveClient = createDriveClient(driveEnv(process.env, token));
+}
+// Proxy estável: as operações do catálogo enxergam a conta conectada sem reiniciar o servidor.
+const adminDrive = new Proxy({}, { get: (_target, key) => currentDriveClient[key] });
 const localDriveOperations = driveCatalogOperations({
   read: () => driveCatalog,
   change: apply => {
@@ -545,7 +610,91 @@ const localDriveOperations = driveCatalogOperations({
 
 app.get('/api/admin/drive/status', requireAdmin, async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json(await adminDrive.status(driveFolders(driveCatalog, process.env), true));
+  const status = await adminDrive.status(driveFolders(driveCatalog, process.env), true);
+  res.json({ ...status, oauth: {
+    available: driveOAuthAvailable(process.env),
+    connected: Boolean(process.env.GOOGLE_OAUTH_REFRESH_TOKEN || storedDriveToken),
+    source: process.env.GOOGLE_OAUTH_REFRESH_TOKEN ? 'env' : storedDriveToken ? 'painel' : null
+  } });
+});
+
+const driveRouteError = (res, error) => {
+  const known = error instanceof CatalogError || error instanceof DriveWriteError || error instanceof DriveOAuthError;
+  if (!known) console.error('[DRIVE] Falha inesperada:', error && error.message);
+  res.status(known ? error.status : 500).json({ success: false, code: known ? error.code : 'internal_error',
+    error: known ? error.message : 'Erro interno ao falar com o Google Drive.' });
+};
+
+app.post('/api/admin/drive/oauth/start', requireAdmin, async (req, res) => {
+  try {
+    const redirectUri = process.env.GOOGLE_OAUTH_REDIRECT_URI || `${req.protocol}://${req.get('host')}/api/drive/oauth/callback`;
+    const state = await signOAuthState(ADMIN_TOKEN_SECRET, { returnOrigin: allowedReturnOrigin(req.get('origin')), redirectUri });
+    res.json({ success: true, url: consentUrl(process.env, redirectUri, state) });
+  } catch (error) { driveRouteError(res, error); }
+});
+
+app.get('/api/drive/oauth/callback', async (req, res) => {
+  const state = await verifyOAuthState(ADMIN_TOKEN_SECRET, req.query.state);
+  if (!state) return res.status(400).json({ error: 'Link de autorização expirado ou inválido. Tente conectar de novo pelo painel.' });
+  const back = result => res.redirect(302, `${state.returnOrigin || ''}/filmes?drive=${result}`);
+  if (req.query.error) return back('cancelado');
+  try {
+    const refreshToken = await exchangeOAuthCode(process.env, String(req.query.code || ''), state.redirectUri);
+    fs.writeFileSync(DRIVE_OAUTH_FILE, JSON.stringify({ refreshToken, connectedAt: new Date().toISOString() }), { mode: 0o600 });
+    refreshDriveClient(refreshToken);
+    back('conectado');
+  } catch (error) {
+    back(error && error.code === 'drive_scope_denied' ? 'sem-permissao' : 'erro');
+  }
+});
+
+app.post('/api/admin/drive/oauth/disconnect', requireAdmin, (_req, res) => {
+  fs.rmSync(DRIVE_OAUTH_FILE, { force: true });
+  refreshDriveClient(null);
+  res.json({ success: true });
+});
+
+app.post('/api/admin/drive/uploads/session', requireAdmin, async (req, res) => {
+  try {
+    const upload = readUploadRequest(req.body);
+    if (adminDrive.mode === 'none') {
+      return res.status(503).json({ error: 'Conecte o Google Drive no painel antes de enviar filmes.', code: 'drive_not_configured' });
+    }
+    if (upload.replaceMovieId && !driveCatalog.movies.some(movie => movie.id === upload.replaceMovieId)) {
+      return res.status(404).json({ error: 'Filme a substituir não encontrado.', code: 'movie_not_found' });
+    }
+    const allowed = driveFolders(driveCatalog, process.env);
+    const session = await adminDrive.startUpload(uploadFolder(allowed), allowed, { ...upload, origin: allowedReturnOrigin(req.get('origin')) });
+    res.json({ success: true, sessionId: crypto.randomUUID(), ...session });
+  } catch (error) { driveRouteError(res, error); }
+});
+
+app.post('/api/admin/drive/uploads/complete', requireAdmin, async (req, res) => {
+  try {
+    const upload = readUploadRequest(req.body);
+    if (!upload.driveFileId) return res.status(400).json({ error: 'O Google não informou o arquivo enviado.', code: 'invalid_drive_id' });
+    const allowed = driveFolders(driveCatalog, process.env);
+    const file = await adminDrive.uploadedVideo(upload.driveFileId, allowed);
+    const folder = uploadFolder(allowed);
+    if (upload.replaceMovieId) {
+      const replaced = replaceMovieFile(driveCatalog, upload.replaceMovieId, file, folder);
+      saveDriveCatalog(replaced.catalog);
+      driveCatalog = replaced.catalog;
+      let oldFile = null;
+      if (replaced.oldFileId && replaced.oldFileId !== file.id && isValidDriveFileId(replaced.oldFileId)) {
+        oldFile = await adminDrive.remove(replaced.oldFileId, allowed).catch(() => ({ status: 'failed', detail: 'Arquivo antigo mantido no Drive.' }));
+        cleanupRemovedMovieMediaCache(replaced.oldFileId);
+      }
+      io.emit('catalog_synced', { movies: driveCatalog.movies.map(publicCatalogMovie) });
+      return res.json({ success: true, movie: publicCatalogMovie(replaced.movie), oldFile });
+    }
+    const created = await runAddDriveMovie(uploadMovieBody(upload, file));
+    if (created.status === 200) {
+      const withFile = addUploadedFileFields(driveCatalog, file, folder);
+      if (withFile) { saveDriveCatalog(withFile); driveCatalog = withFile; }
+    }
+    res.status(created.status).json(created.data);
+  } catch (error) { driveRouteError(res, error); }
 });
 app.get('/api/admin/actions', requireAdmin, (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -1032,7 +1181,7 @@ app.get('/api/drive/autofill', async (req, res) => {
 });
 
 // Adicionar ou editar um Filme do Google Drive (PROTEGIDO POR RBAC: APENAS ADMINISTRADOR)
-app.post('/api/drive/movies', requireAdmin, async (req, res) => {
+async function addDriveMovieRoute(req, res) {
   try {
     const genreInput = newMovieGenres(req.body);
     if (!genreInput) return res.status(400).json({ code: 'invalid_genres' });
@@ -1142,7 +1291,17 @@ app.post('/api/drive/movies', requireAdmin, async (req, res) => {
   } catch (err) {
     res.status(err instanceof CatalogError ? err.status : 500).json({ error: err.message, code: err.code });
   }
-});
+}
+app.post('/api/drive/movies', requireAdmin, addDriveMovieRoute);
+
+// Executa a rota de adição internamente (usada ao concluir um envio pelo painel).
+function runAddDriveMovie(body) {
+  return new Promise((resolve, reject) => {
+    const fake = { statusCode: 200, status(code) { this.statusCode = code; return this; },
+      json(data) { resolve({ status: this.statusCode, data }); return this; } };
+    Promise.resolve(addDriveMovieRoute({ body }, fake)).catch(reject);
+  });
+}
 
 const drivePosterRoot = process.env.CINE_CATALOG_FILE
   ? path.join(path.dirname(DRIVE_CATALOG_FILE), 'posters')
@@ -1752,6 +1911,9 @@ app.get('/api/drive/sync-status', (req, res) => {
 
 // Receptor de Webhooks Push Notifications do Google Drive (changes.watch) — FASE 3.3
 app.post('/api/drive/webhook', (req, res) => {
+  if (!validDriveWebhook(process.env.GOOGLE_DRIVE_WEBHOOK_TOKEN, req.get('X-Goog-Channel-Token'))) {
+    return res.status(401).json({ error: 'Token do canal inválido.', code: 'invalid_channel_token' });
+  }
   const resourceState = req.headers['x-goog-resource-state'] || 'change';
   const channelId = req.headers['x-goog-channel-id'] || 'unknown';
   const resourceId = req.headers['x-goog-resource-id'] || 'unknown';
@@ -1773,9 +1935,14 @@ app.post('/api/drive/webhook', (req, res) => {
 // Registro/renovação de canal Push Notification (changes.watch) na Google Drive API v3
 app.post('/api/drive/watch', requireAdmin, async (req, res) => {
   const googleOAuthToken = (process.env.GOOGLE_OAUTH_ACCESS_TOKEN || '').trim();
-  const webhookAddress = String((req.body && req.body.webhookUrl) || process.env.GOOGLE_DRIVE_WEBHOOK_URL || '').trim();
+  const webhookAddress = driveWatchAddress(process.env.GOOGLE_DRIVE_WEBHOOK_URL);
+  const webhookToken = String(process.env.GOOGLE_DRIVE_WEBHOOK_TOKEN || '').trim();
 
-  if (!googleOAuthToken || !webhookAddress) {
+  if (req.body && req.body.webhookUrl && driveWatchAddress(req.body.webhookUrl) !== webhookAddress) {
+    return res.status(400).json({ error: 'Use a URL de webhook configurada no servidor.', code: 'webhook_url_mismatch' });
+  }
+
+  if (!googleOAuthToken || !webhookAddress || !webhookToken) {
     return res.status(200).json({
       success: true,
       mode: 'polling_scheduler_active',
@@ -1784,7 +1951,7 @@ app.post('/api/drive/watch', requireAdmin, async (req, res) => {
       message:
         'Sincronização automática periódica ativa a cada ' +
         Math.round(DRIVE_SYNC_INTERVAL_MS / 1000) +
-        's. Para webhooks push (changes.watch), defina GOOGLE_OAUTH_ACCESS_TOKEN e GOOGLE_DRIVE_WEBHOOK_URL HTTPS.'
+        's. Para webhooks push (changes.watch), defina GOOGLE_OAUTH_ACCESS_TOKEN, GOOGLE_DRIVE_WEBHOOK_URL (HTTPS) e GOOGLE_DRIVE_WEBHOOK_TOKEN.'
     });
   }
 
@@ -1810,6 +1977,7 @@ app.post('/api/drive/watch', requireAdmin, async (req, res) => {
       id: `cine-pompeia-watch-${Date.now()}`,
       type: 'web_hook',
       address: webhookAddress,
+      token: webhookToken,
       expiration: String(Date.now() + 7 * 24 * 3600 * 1000)
     };
 
@@ -4439,8 +4607,8 @@ function createDefaultRoom(roomId, roomName, password, hostSocketId) {
 }
 
 function getEffectiveCurrentTime(playback) {
-  if (playback.status === 'playing' && !playback.isBuffering) {
-    const elapsedSec = (Date.now() - playback.updatedAt) / 1000;
+  if (playback.status === 'playing' && !playback.isBuffering && !playback.hold) {
+    const elapsedSec = Math.max(0, Date.now() - playback.updatedAt) / 1000;
     return Math.max(0, playback.currentTime + elapsedSec * (playback.playbackRate || 1));
   }
   return playback.currentTime;
@@ -4462,16 +4630,46 @@ function serializeRoom(room) {
     participantCount: [...room.participants.values()].filter(person => !person.disconnected).length,
     maxSeats: MAX_SEATS,
     media: room.media,
-    playback: {
-      status: room.playback.status,
-      isBuffering: Boolean(room.playback.isBuffering),
-      sampledAt: room.playback.updatedAt,
-      currentTime: getEffectiveCurrentTime(room.playback),
-      playbackRate: room.playback.playbackRate,
-      serverTimestamp: Date.now()
-    },
+    playback: filmPlaybackView(room),
     chatHistory: room.chatHistory.slice(-50)
   };
+}
+
+// Barreira de prontidão (mesma lógica do Durable Object em src/film-room.mjs).
+function roomClock(room) {
+  const { updatedAt, ...rest } = room.playback;
+  return { ...rest, serverTimestamp: updatedAt };
+}
+
+function storeRoomClock(room, clock) {
+  const { serverTimestamp, ...rest } = clock;
+  room.playback = { ...rest, updatedAt: serverTimestamp };
+}
+
+function activeFilmMembers(room) {
+  return [...room.participants.entries()].filter(([, person]) => !person.disconnected).map(([id]) => id);
+}
+
+function filmPlaybackView(room, now = Date.now()) {
+  const names = new Map([...room.participants.entries()].map(([id, person]) => [id, person.name]));
+  return clockTarget(roomClock(room), now, id => names.get(id));
+}
+
+function settleFilmHold(room, now = Date.now()) {
+  const clock = roomClock(room);
+  if (!clock.hold || !settleHold(clock, activeFilmMembers(room), now)) return false;
+  storeRoomClock(room, clock);
+  clearTimeout(room.holdTimer);
+  io.to(room.id).emit('playback_sync', { action: 'play', ...filmPlaybackView(room, now) });
+  return true;
+}
+
+function armFilmHold(room) {
+  clearTimeout(room.holdTimer);
+  const hold = room.playback.hold;
+  if (!hold) return;
+  room.holdTimer = setTimeout(() => settleFilmHold(room), Math.max(0, hold.deadline - Date.now()) + 50);
+  room.holdTimer.unref?.();
 }
 
 function canControlRoom(room, socketId) {
@@ -4537,6 +4735,7 @@ io.on('connection', (socket) => {
       }, SEAT_RECONNECT_MS);
       participant.releaseTimer.unref();
       currentRoomId = null;
+      settleFilmHold(room);
       io.to(roomId).emit('room_state', serializeRoom(room));
       return;
     }
@@ -4560,6 +4759,7 @@ io.on('connection', (socket) => {
           addSystemMessage(room, `👑 ${promoted.name} assumiu o controle como novo Anfitrião.`);
         }
       }
+      settleFilmHold(room);
       io.to(room.id).emit('room_state', serializeRoom(room));
     }
     currentRoomId = null;
@@ -4735,6 +4935,23 @@ io.on('connection', (socket) => {
         ? Math.max(0, currentTime)
         : getEffectiveCurrentTime(room.playback);
 
+    // Play, ou seek com o filme rodando: a sala espera todos carregarem o trecho e começa junta.
+    if (action === 'play' || (action === 'seek' && room.playback.status === 'playing')) {
+      const clock = roomClock(room);
+      if (typeof playbackRate === 'number' && playbackRate > 0 && playbackRate <= 16) clock.playbackRate = playbackRate;
+      beginHold(clock, now, { position: numericTime, waitingFor: activeFilmMembers(room), reason: action });
+      storeRoomClock(room, clock);
+      armFilmHold(room);
+      io.to(room.id).emit('playback_sync', {
+        action, ...filmPlaybackView(room, now), actorName: participant ? participant.name : 'Anfitrião'
+      });
+      return;
+    }
+    clearTimeout(room.holdTimer);
+    const cleared = roomClock(room);
+    clearHold(cleared);
+    storeRoomClock(room, cleared);
+
     if (action === 'play') {
       room.playback.status = 'playing';
       room.playback.currentTime = numericTime;
@@ -4763,6 +4980,25 @@ io.on('connection', (socket) => {
     });
   });
 
+  socket.on('buffer_state', (report = {}) => {
+    const room = rooms.get(currentRoomId);
+    if (!room?.participants.has(socket.id)) return;
+    renewPresence();
+    const now = Date.now();
+    const clock = roomClock(room);
+    const wasHolding = Boolean(clock.hold);
+    room.stalls ||= new Map();
+    if (!noteBufferState(clock, socket.id, report, now, { stalls: room.stalls })) return;
+    storeRoomClock(room, clock);
+    if (settleFilmHold(room, now)) return;
+    if (!wasHolding) {
+      armFilmHold(room);
+      io.to(room.id).emit('playback_sync', { action: 'hold', ...filmPlaybackView(room, now) });
+    } else {
+      io.to(room.id).emit('playback_heartbeat', filmPlaybackView(room, now));
+    }
+  });
+
   socket.on('clock_ping', (_payload, callback) => {
     if (typeof callback === 'function') callback({ serverNow: Date.now() });
   });
@@ -4778,6 +5014,7 @@ io.on('connection', (socket) => {
     const room = rooms.get(currentRoomId);
     if (!room || room.hostSocketId !== socket.id || !Number.isFinite(sample.currentTime)) return;
     const now = Date.now();
+    if (!acceptsHostHeartbeat(roomClock(room), now)) return;
     room.playback = {
       currentTime: Math.max(0, sample.currentTime),
       status: ['playing', 'seeking'].includes(sample.status) ? sample.status : 'paused',
@@ -4904,6 +5141,15 @@ app.get('/api/watch-together/providers', (_req, res) => {
   });
 });
 
+// Lives do Kick no player próprio: devolve a playlist do stream (a principal só libera CORS para o Kick)
+app.get('/api/lives/kick/playlist', async (req, res) => {
+  const kind = req.query.kind === 'variant' ? 'variant' : 'master';
+  const result = await fetchKickPlaylist(String(req.query.src || ''), kind);
+  if (!result.ok) return res.status(result.status || 502).json(result);
+  res.set(KICK_PLAYLIST_HEADERS);
+  return res.status(200).send(result.body);
+});
+
 app.post('/api/watch-together/validate', async (req, res) => {
   const rawUrl = req.body && req.body.url;
   const parsed = parseAndValidateExternalUrl(rawUrl);
@@ -4933,6 +5179,7 @@ app.post('/api/watch-together/rooms', async (req, res) => {
     media: verified.media,
     maxParticipants: body.maxParticipants,
     controlMode: body.controlMode,
+    roomKind: body.roomKind,
     clientIp: req.ip || 'localhost'
   });
   if (!created.ok) {
@@ -4960,7 +5207,9 @@ app.post('/api/watch-together/rooms/:roomId/join', (req, res) => {
     name: body.name,
     avatar: body.avatar,
     participantId: body.participantId,
-    participantToken: body.participantToken
+    participantToken: body.participantToken,
+    clientSessionId: body.clientSessionId,
+    inviteCode: body.inviteCode
   });
   if (!joined.ok) {
     return res.status(joined.status || 400).json(joined);
@@ -4988,6 +5237,8 @@ app.post('/api/watch-together/rooms/:roomId/command', async (req, res) => {
       wtIo.in(result.state.roomId).socketsLeave(result.state.roomId);
     }
   }
+  const membership = watchTogether.takeMembershipChange(req.params.roomId);
+  if (membership) broadcastWtRoomState(membership.roomId, membership);
   return res.json(result);
 });
 
@@ -5027,6 +5278,8 @@ wtIo.on('connection', (socket) => {
       avatar: payload.avatar,
       participantId: payload.participantId,
       participantToken: payload.participantToken,
+      clientSessionId: payload.clientSessionId,
+      inviteCode: payload.inviteCode,
       socketConnected: true
     });
     if (!joined.ok) {
@@ -5072,6 +5325,8 @@ wtIo.on('connection', (socket) => {
         wtIo.in(closingRoomId).socketsLeave(closingRoomId);
       }
     }
+    const membership = watchTogether.takeMembershipChange(boundRoomId);
+    if (membership) broadcastWtRoomState(boundRoomId, membership);
   });
 
   socket.on('wt_chat', (payload = {}, ack) => {
@@ -5115,8 +5370,14 @@ wtIo.on('connection', (socket) => {
 
   socket.on('disconnect', () => {
     if (!boundRoomId || !boundParticipantId) return;
-    const state = watchTogether.markSocketState(boundRoomId, boundParticipantId, false);
-    if (state) broadcastWtRoomState(boundRoomId, state);
+    const roomId = boundRoomId;
+    const state = watchTogether.markSocketState(roomId, boundParticipantId, false);
+    if (state) broadcastWtRoomState(roomId, state);
+    // Fechou o site: sai da lista se não reconectar em PARTICIPANT_SOCKET_GONE_MS.
+    setTimeout(() => {
+      const membership = watchTogether.takeMembershipChange(roomId);
+      if (membership) broadcastWtRoomState(roomId, membership);
+    }, PARTICIPANT_SOCKET_GONE_MS + 60);
   });
 });
 
@@ -5153,7 +5414,7 @@ app.use((err, req, res, next) => {
 });
 
 // Rotas SPA internas para /filmes e /assistir-junto sem recarregar nem quebrar assets
-app.get(['/filmes', '/filmes/*', '/assistir-junto', '/assistir-junto/:roomId'], (_req, res) => {
+app.get(['/filmes', '/filmes/*', '/assistir-junto', '/assistir-junto/:roomId', '/lives'], (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
@@ -5184,3 +5445,4 @@ if (!process.env.VERCEL) {
 }
 
 module.exports = app;
+module.exports.httpServer = server;

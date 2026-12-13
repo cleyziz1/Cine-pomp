@@ -119,7 +119,7 @@ test('Streaming 5.0: pause stays strictly PAUSED across seek, heartbeats, late j
   assert.equal(hb.state.playback.status, 'paused');
 
   // Late joiner entering paused room receives PAUSED and frozen position even 90s later
-  const joined = mgr.joinRoom(roomId, { name: 'Convidado', avatar: '🎧' });
+  const joined = mgr.joinRoom(roomId, { inviteCode: mgr.currentInviteCode(roomId), name: 'Convidado', avatar: '🎧' });
   assert.equal(joined.ok, true);
   assert.equal(joined.state.playback.status, 'paused');
   assert.equal(joined.state.sessionState, SESSION_STATES.PAUSED);
@@ -151,7 +151,7 @@ test('Streaming 5.0: pause stays strictly PAUSED across seek, heartbeats, late j
 test('Streaming 5.0: close_room is host-only, idempotent, persists CLOSED, and invalidates invites with 410', () => {
   const mgr = new WatchTogetherManager();
   const created = mgr.createRoom({ hostName: 'Host', media: makeMedia() });
-  const guest = mgr.joinRoom(created.roomId, { name: 'Guest' });
+  const guest = mgr.joinRoom(created.roomId, { inviteCode: mgr.currentInviteCode(created.roomId), name: 'Guest' });
 
   // Non-host cannot close room
   const denied = mgr.applyCommand(created.roomId, {
@@ -188,7 +188,7 @@ test('Streaming 5.0: close_room is host-only, idempotent, persists CLOSED, and i
   assert.equal(retryClose.alreadyClosed, true);
 
   // New invite / join attempt returns 410 ROOM_CLOSED
-  const lateJoin = mgr.joinRoom(created.roomId, { name: 'Atrasado' });
+  const lateJoin = mgr.joinRoom(created.roomId, { inviteCode: mgr.currentInviteCode(created.roomId), name: 'Atrasado' });
   assert.equal(lateJoin.ok, false);
   assert.equal(lateJoin.status, 410);
   assert.equal(lateJoin.code, 'ROOM_CLOSED');
@@ -208,7 +208,7 @@ test('Streaming 5.0: close_room is host-only, idempotent, persists CLOSED, and i
   const exported = mgr.exportRoomRecord(created.roomId);
   const mgr2 = new WatchTogetherManager();
   mgr2.importRoomRecord(exported);
-  const rehydratedJoin = mgr2.joinRoom(created.roomId, { name: 'Outro' });
+  const rehydratedJoin = mgr2.joinRoom(created.roomId, { inviteCode: mgr2.currentInviteCode(created.roomId), name: 'Outro' });
   assert.equal(rehydratedJoin.ok, false);
   assert.equal(rehydratedJoin.status, 410);
 });
@@ -326,7 +326,7 @@ test('Streaming 5.0: WatchTogetherRoomDO persists room state across cold restart
     new Request('https://do.internal/join', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'GuestDO' })
+      body: JSON.stringify({ name: 'GuestDO', inviteCode: created.inviteCode })
     })
   );
   assert.equal(joinRes.status, 200);
@@ -413,7 +413,7 @@ test('Streaming 5.0: Worker routes requests through WATCH_TOGETHER_ROOMS Durable
   assert.equal(health.apiVersion, '5.0.0');
   assert.equal(health.capabilities.streaming5, true);
   assert.equal(health.capabilities.watchTogetherDurableObjects, true);
-  assert.deepEqual(health.capabilities.multiProviderEmbed, ['youtube', 'vimeo', 'dailymotion', 'direct_media']);
+  assert.deepEqual(health.capabilities.multiProviderEmbed, ['youtube', 'vimeo', 'dailymotion', 'direct_media', 'twitch', 'kick']);
 
   // Create direct_media room via Worker -> routed to DO -> GET state succeeds via DO
   const createRes = await worker.fetch(
@@ -489,7 +489,7 @@ test('Pompeia2gether 6.0: repeated change_video preserves room, participants, in
     hostName: 'Anfitrião 6.0',
     media: makeMedia({ videoId: 'M7lc1UVf-VE', title: 'Vídeo 1' })
   });
-  const guest = mgr.joinRoom(created.roomId, { name: 'Convidado 6.0' });
+  const guest = mgr.joinRoom(created.roomId, { inviteCode: mgr.currentInviteCode(created.roomId), name: 'Convidado 6.0' });
   assert.equal(guest.ok, true);
   assert.equal(guest.state.participantCount, 2);
 
@@ -544,7 +544,7 @@ test('Pompeia2gether 6.0: repeated change_video preserves room, participants, in
   });
   assert.equal(guestChat.ok, true);
 
-  const guest3 = coldMgr.joinRoom(created.roomId, { name: 'Convidado 3' });
+  const guest3 = coldMgr.joinRoom(created.roomId, { inviteCode: coldMgr.currentInviteCode(created.roomId), name: 'Convidado 3' });
   assert.equal(guest3.ok, true);
   assert.equal(guest3.state.participantCount, 3);
 
@@ -571,14 +571,20 @@ test('Pompeia2gether 6.0: Pompeia visual identity, favicon/logo assets, experien
   // 1. Visual identity assets exist
   assert.equal(fs.existsSync(path.join(ROOT, 'public', 'favicon.svg')), true);
   assert.equal(fs.existsSync(path.join(ROOT, 'public', 'assets', 'pompeia-logo.svg')), true);
-  assert.equal(fs.existsSync(path.join(ROOT, 'public', 'manifest.webmanifest')), true);
+  // PWA removido em 2026-11-24 (docs/DECISIONS.md): o manifesto não pode voltar a ser publicado.
+  assert.equal(fs.existsSync(path.join(ROOT, 'public', 'manifest.webmanifest')), false);
+  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8'), /rel="manifest"/);
 
   const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
   assert.match(html, /<title>Pompeia — Streaming &amp; Sessões Sincronizadas<\/title>/);
   assert.match(html, /rel="icon" type="image\/svg\+xml" href="\/favicon\.svg"/);
-  assert.match(html, /src="\/assets\/pompeia-logo\.svg"/);
+  // 2026-12-12: o dono pediu o nome POMPEIA estilizado como logo, sem ícone ao lado,
+  // e o wordmark grande centralizado no portal no lugar de "BEM-VINDO AO POMPEIA".
   assert.match(html, /<span class="brand-logo-wordmark">POMPEIA<\/span>/);
-  assert.match(html, /BEM-VINDO AO POMPEIA/);
+  assert.match(html, /class="portal-wordmark" role="img" aria-label="Pompeia"/);
+  assert.doesNotMatch(html, /BEM-VINDO AO POMPEIA/);
+  assert.match(html, /id="portalFilmsShowcase"/);
+  assert.match(html, /id="portalLiveCarousel"/);
   assert.match(html, /id="wtBackToPortalBtn"/);
 
   // 2. Experience separation rules in portal.css and app.js
@@ -587,6 +593,11 @@ test('Pompeia2gether 6.0: Pompeia visual identity, favicon/logo assets, experien
   assert.match(portalCss, /body\.experience-watch-together #navCatalogBtn/);
   assert.match(portalCss, /body\.experience-watch-together \.topbar-search/);
   assert.match(portalCss, /body\.experience-watch-together \.room-pill/);
+  // 2026-12-12: em "Outros conteúdos" a aba Lives some (e vice-versa); o botão
+  // "Voltar ao portal" acompanha a coluna visível (entrada 780px, convidado 440px, sala 1620px).
+  assert.match(portalCss, /body\.experience-watch-together:not\(\.wt-section-lives\) #navLivesBtn/);
+  assert.match(portalCss, /body\.experience-watch-together\.wt-section-lives #navWatchTogetherBtn/);
+  assert.match(portalCss, /\.wt-view\[data-wt-stage='room'\] \.wt-portal-return-row/);
 
   const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
   assert.match(appJs, /experience-watch-together/);
@@ -735,7 +746,7 @@ test('Pompeia2gether Playlists: automatic VIDEO vs PLAYLIST detection, 25-item s
   assert.equal(metaSync.state.media.playlistTotalItems, 25);
   assert.equal(metaSync.state.media.playlistItems.length, 25);
 
-  const guest1 = mgr.joinRoom(roomId, { name: 'Convidado 1' });
+  const guest1 = mgr.joinRoom(roomId, { inviteCode: mgr.currentInviteCode(roomId), name: 'Convidado 1' });
   assert.equal(guest1.ok, true);
   assert.equal(guest1.state.media.playlistTotalItems, 25);
 
@@ -791,7 +802,7 @@ test('Pompeia2gether Playlists: automatic VIDEO vs PLAYLIST detection, 25-item s
     durationSec: 240
   });
 
-  const lateGuest = mgr.joinRoom(roomId, { name: 'Convidado Meio da Playlist' });
+  const lateGuest = mgr.joinRoom(roomId, { inviteCode: mgr.currentInviteCode(roomId), name: 'Convidado Meio da Playlist' });
   assert.equal(lateGuest.ok, true);
   assert.equal(lateGuest.state.media.mediaKind, 'PLAYLIST');
   assert.equal(lateGuest.state.media.playlistIndex, 11, 'Late joiner receives item 12 of 25 (index 11)');
