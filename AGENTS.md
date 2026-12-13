@@ -6,7 +6,7 @@ Manter o Cine Pompeia funcional, seguro, rápido e estável, permitindo desenvol
 Este arquivo é a fonte comum das instruções do repositório. Antes de editar, leia `docs/MULTIAGENT_COLLABORATION.md`, inclusive os efeitos dos comandos. `GEMINI.md` e `.agents/rules/shared-collaboration.md` são adaptadores, não fontes independentes de regras. Instruções explícitas do usuário definem o escopo, respeitadas as políticas da ferramenta; reporte conflitos antes de agir.
 
 ## Colaboração
-- Utilizar worktrees isoladas e branches por tarefa.
+- Utilizar worktrees isoladas e branches por tarefa. Crie novas worktrees locais dentro de `.worktrees/<tarefa>` (pasta ignorada pelo Git e pela Vercel) em vez de criar pastas irmãs no diretório pai; após a integração do PR, remova a worktree finalizada com `git worktree remove`.
 - Nunca modificar a mesma tarefa simultaneamente sem coordenação.
 - Consultar o histórico Git e as alterações mais recentes antes de começar.
 - Registrar decisões técnicas e mudanças de contratos entre módulos.
