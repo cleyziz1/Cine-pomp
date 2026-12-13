@@ -17,12 +17,29 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://www.youtube-nocookie.com" crossorigin>
   <link rel="preconnect" href="https://i.ytimg.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800&family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="preconnect" href="https://image.tmdb.org">
+  <link rel="dns-prefetch" href="https://image.tmdb.org">
+  <script>
+    // Começa a buscar o catálogo de Filmes antes dos scripts e do CSS: app.js e a vitrine do portal reaproveitam.
+    (function () {
+      var p = location.pathname;
+      if (p !== '/' && p !== '/index.html' && p.indexOf('/filmes') !== 0) return;
+      try {
+        window.__cpCatalogPrefetchAt = Date.now();
+        window.__cpCatalogPrefetch = fetch('/api/drive/catalog?category=all&query=&layout=ids', { cache: 'no-cache' })
+          .then(function (r) { return r.ok ? r.text() : null; })
+          .catch(function () { return null; });
+      } catch (_) {}
+    })();
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800;900&family=Cinzel+Decorative:wght@700;900&family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/design-tokens.css?v=9.1.0" />
-  <link rel="stylesheet" href="/style.css?v=9.2.0" />
-  <link rel="stylesheet" href="/theme-redesign.css?v=9.2.1" />
-  <link rel="stylesheet" href="/watch-together.css?v=9.4.0" />
-  <link rel="stylesheet" href="/portal.css?v=9.1.0" />
+  <link rel="stylesheet" href="/style.css?v=9.2.1" />
+  <link rel="stylesheet" href="/theme-redesign.css?v=9.2.3" />
+  <link rel="stylesheet" href="/watch-together.css?v=9.6.0" />
+  <link rel="stylesheet" href="/portal.css?v=9.3.0" />
+  <link rel="stylesheet" href="/motion/cine-motion.css?v=1.0.0" />
+  <link rel="stylesheet" href="/account.css?v=1.1.0" />
   <script src="/env-config.js?v=6.1.0"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
   <script defer src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
@@ -138,7 +155,7 @@
         <div>
           <h2 class="admin-modal-title">☁️ Central do Seu Google Drive (5TB) — Modo Administrador</h2>
           <p class="admin-modal-subtitle">
-            Sincronize uma pasta inteira do Google Drive, adicione/edite filmes ou reconcilie arquivos excluídos no Drive
+            Escolha uma seção abaixo. Envios de filme continuam rodando mesmo com este painel fechado.
           </p>
         </div>
         <button id="closeDriveManagerBtn" class="btn-icon" title="Fechar" aria-label="Fechar painel administrativo">✕</button>
@@ -157,9 +174,21 @@
           </div>
         </div>
 
-        <div class="detail-actions-grid">
+
+        <nav id="adminSectionNav" class="admin-section-nav" role="tablist" aria-label="Seções do painel administrativo">
+          <button type="button" class="admin-section-btn" data-admin-section="upload" role="tab" aria-selected="false">
+            📤 Enviar filme <span id="adminNavUploadBadge" class="admin-nav-badge hidden"></span>
+          </button>
+          <button type="button" class="admin-section-btn active" data-admin-section="movies" role="tab" aria-selected="true">🎞️ Meus filmes</button>
+          <button type="button" class="admin-section-btn" data-admin-section="edit" role="tab" aria-selected="false">✏️ Editar / Adicionar</button>
+          <button type="button" class="admin-section-btn" data-admin-section="covers" role="tab" aria-selected="false">🖼️ Capas</button>
+          <button type="button" class="admin-section-btn" data-admin-section="health" role="tab" aria-selected="false">🔊 Áudio e vídeo</button>
+          <button type="button" class="admin-section-btn" data-admin-section="drive" role="tab" aria-selected="false">📂 Pasta do Drive</button>
+        </nav>
+
+        <div class="admin-section-stack">
           
-          <div class="action-option-card admin-card-accent">
+          <div class="action-option-card admin-card-accent hidden" data-admin-section-panel="drive">
             <div class="option-header">
               <span class="option-icon">📂</span>
               <div>
@@ -207,7 +236,7 @@
           </div>
 
           
-          <div class="action-option-card admin-card-accent">
+          <div class="action-option-card admin-card-accent hidden" data-admin-section-panel="edit">
             <div class="option-header">
               <span class="option-icon">🎬</span>
               <div>
@@ -343,16 +372,13 @@
           </div>
         </div>
 
-        <div class="admin-catalog-tabs-wrap">
+        <div class="admin-catalog-tabs-wrap" data-admin-section-panel="movies">
           <div class="admin-catalog-tabs" role="tablist" aria-label="Abas do gerenciador">
             <button type="button" id="adminTabActiveBtn" class="admin-tab-btn active" role="tab" aria-selected="true">
               🎞️ Filmes no Catálogo (<span id="managerMoviesCount">0</span>)
             </button>
             <button type="button" id="adminTabRemovedBtn" class="admin-tab-btn" role="tab" aria-selected="false">
               🗑️ Removidos (<span id="removedMoviesCount">0</span>)
-            </button>
-            <button type="button" id="adminTabUploadBtn" class="admin-tab-btn" role="tab" aria-selected="false">
-              ☁️ Enviar / Substituir Arquivo
             </button>
           </div>
 
@@ -404,7 +430,20 @@
             <div id="removedMoviesList" class="stremio-addons-list admin-list-sm"></div>
           </div>
 
-          <div id="adminUploadPanel" class="hidden" role="tabpanel">
+        </div>
+
+
+        <div id="adminUploadSection" class="admin-section-block hidden" data-admin-section-panel="upload">
+          <div class="admin-section-head">
+            <div>
+              <h4 class="admin-section-title">📤 Enviar filme para o Google Drive</h4>
+              <div class="admin-section-sub">
+                Escolha o arquivo e clique em Enviar. Pode fechar este painel e mexer em outras coisas (capas, idiomas, outros filmes):
+                o envio continua e o site avisa quando o filme estiver pronto. Só não feche nem recarregue a aba do navegador.
+              </div>
+            </div>
+          </div>
+          <div id="adminUploadPanel" role="tabpanel">
             <div id="uploadReplaceContextBanner" class="admin-replace-banner hidden">
               <span id="uploadReplaceContextText">Substituindo arquivo</span>
               <button type="button" id="cancelReplaceModeBtn" class="btn-secondary btn-xs">Cancelar substituição</button>
@@ -438,6 +477,7 @@
                 <button type="button" id="resumeUploadBtn" class="btn-blue-pill btn-sm hidden">▶ Retomar</button>
                 <button type="button" id="retryUploadBtn" class="btn-secondary btn-sm hidden">↻ Tentar de novo</button>
                 <button type="button" id="cancelResumableUploadBtn" class="btn-secondary btn-sm hidden">Cancelar envio</button>
+                <button type="button" id="uploadPlayNowBtn" class="btn-gold btn-sm hidden">▶ Testar o filme agora</button>
               </div>
               <div id="uploadProgressBox" class="admin-upload-progress hidden">
                 <div class="admin-upload-bar-track">
@@ -451,7 +491,7 @@
         </div>
 
         
-        <div id="movieIdentificationSection" class="admin-section-block">
+        <div id="movieIdentificationSection" class="admin-section-block hidden" data-admin-section-panel="covers">
           <div class="admin-section-head">
             <div>
               <h4 class="admin-section-title">Capas e identificação (<span id="movieIdentSummaryBadge">carregando...</span>)</h4>
@@ -481,7 +521,7 @@
         </div>
 
         
-        <div class="admin-section-block">
+        <div class="admin-section-block hidden" data-admin-section-panel="health">
           <div class="admin-section-head">
             <h4 class="admin-section-title">Integridade Audiovisual (<span id="healthSummaryBadge">carregando...</span>)</h4>
             <div class="admin-filter-pills">
@@ -543,6 +583,21 @@
           <button type="button" id="confirmDeleteModalBtn" class="btn-gold btn-sm">🗑️ Mover para a lixeira</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <div id="adminUploadDock" class="admin-upload-dock hidden" role="status" aria-live="polite">
+    <div class="admin-upload-dock-head">
+      <span id="adminUploadDockTitle" class="admin-upload-dock-title">Enviando filme…</span>
+      <button type="button" id="adminUploadDockCloseBtn" class="btn-icon admin-upload-dock-close hidden" title="Fechar aviso" aria-label="Fechar aviso">✕</button>
+    </div>
+    <div id="adminUploadDockTrack" class="admin-upload-bar-track">
+      <div id="adminUploadDockBar" class="admin-upload-bar-fill"></div>
+    </div>
+    <div id="adminUploadDockText" class="admin-upload-dock-text"></div>
+    <div class="admin-upload-dock-actions">
+      <button type="button" id="adminUploadDockPlayBtn" class="btn-gold btn-xs hidden">▶ Testar agora</button>
+      <button type="button" id="adminUploadDockOpenBtn" class="btn-secondary btn-xs">Ver envio</button>
     </div>
   </div>
 
@@ -617,9 +672,6 @@
           <button id="playDriveMovieNowBtn" class="btn-blue-pill btn-large" style="flex:1; min-width:200px;">
             ▶ Assistir Agora
           </button>
-          <a id="downloadDriveMovieBtn" class="btn-secondary btn-large hidden" href="#" download title="Baixar arquivo original do filme" style="text-decoration:none; display:inline-flex; align-items:center; justify-content:center; gap:0.4rem;">
-            ↓ Baixar
-          </a>
           <button id="editDriveMovieBtn" class="btn-secondary btn-large admin-only hidden" title="Editar informações do filme (Administrador)">
             Editar
           </button>
@@ -635,7 +687,6 @@
   <header class="cinema-topbar">
     <div class="topbar-left">
       <div class="logo-mark" id="logoHomeBtn" style="cursor:pointer;" role="button" tabindex="0" aria-label="Ir para o portal inicial do Pompeia">
-        <img src="/assets/pompeia-logo.svg" alt="Logotipo Pompeia" class="brand-logo-svg" width="28" height="28" />
         <span class="brand-logo-wordmark">POMPEIA</span>
       </div>
 
@@ -651,6 +702,9 @@
         </button>
         <button id="navWatchTogetherBtn" class="nav-tab">
           Assistir outros conteúdos
+        </button>
+        <button id="navLivesBtn" class="nav-tab nav-tab-lives" title="Assistir lives da Twitch, Kick e YouTube juntos">
+          <span class="nav-live-dot" aria-hidden="true"></span>Lives
         </button>
       </nav>
     </div>
@@ -689,12 +743,16 @@
   <section id="entryPortalView" class="portal-view" aria-label="Portal de entrada do Pompeia">
     <div class="portal-container">
       <div class="portal-header">
-        <span class="portal-welcome">BEM-VINDO AO POMPEIA</span>
+        <div class="portal-wordmark" role="img" aria-label="Pompeia">
+          <span class="portal-wordmark-rule" aria-hidden="true"></span>
+          <span class="portal-wordmark-text" data-text="POMPEIA" aria-hidden="true">POMPEIA</span>
+          <span class="portal-wordmark-rule" aria-hidden="true"></span>
+        </div>
         <h1 class="portal-title">O que vamos assistir hoje?</h1>
         <p class="portal-subtitle">Escolha sua experiência.</p>
       </div>
 
-      <nav class="portal-cards-grid" aria-label="Escolha uma experiência">
+      <nav class="portal-cards-grid portal-cards-grid-3" aria-label="Escolha uma experiência">
         <a
           id="portalCardMovies"
           href="/filmes"
@@ -713,6 +771,11 @@
                 fetchpriority="high"
               />
             </picture>
+            <div id="portalFilmsShowcase" class="portal-films-showcase" aria-hidden="true">
+              <div class="portal-films-layer"></div>
+              <div class="portal-films-layer"></div>
+              <span class="portal-films-caption"><span class="portal-films-caption-dot"></span><span class="portal-films-caption-title"></span></span>
+            </div>
             <div class="portal-card-scrim" aria-hidden="true"></div>
           </div>
           <div class="portal-card-body">
@@ -751,6 +814,10 @@
                 fetchpriority="high"
               />
             </picture>
+            <div class="portal-yt-brand" aria-hidden="true">
+              <svg class="portal-yt-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="#ff0000" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814z"/><path fill="#fff" d="M9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>
+              <span class="portal-yt-word">YouTube</span>
+            </div>
             <div class="portal-card-scrim" aria-hidden="true"></div>
           </div>
           <div class="portal-card-body">
@@ -766,6 +833,50 @@
             <p class="portal-card-desc">Cole um link do YouTube e assista junto com outras pessoas em sincronia.</p>
             <span class="portal-card-cta">
               <span>Assistir junto</span>
+              <span class="portal-card-arrow" aria-hidden="true">↗</span>
+            </span>
+          </div>
+        </a>
+
+        <a
+          id="portalCardLives"
+          href="/lives"
+          class="portal-card portal-card-lives"
+          aria-label="Lives — Assista lives da Twitch, do Kick e do YouTube junto com outras pessoas"
+        >
+          <div class="portal-card-media portal-live-media" aria-hidden="true">
+            <div id="portalLiveCarousel" class="portal-live-carousel" data-platform="twitch">
+              <span class="portal-live-badge"><span class="nav-live-dot"></span>AO VIVO</span>
+              <div class="portal-live-slide is-active" data-platform="twitch">
+                <svg class="portal-live-logo" viewBox="0 0 24 24"><path fill="#fff" d="M11.571 4.714h1.715v5.143H11.57zm4.715 0H18v5.143h-1.714zM6 0L1.714 4.286v15.428h5.143V24l4.286-4.286h3.428L22.286 12V0zm14.571 11.143l-3.428 3.428h-3.429l-3 3v-3H6.857V1.714h13.714Z"/></svg>
+                <span class="portal-live-name">Twitch</span>
+              </div>
+              <div class="portal-live-slide" data-platform="kick">
+                <svg class="portal-live-logo" viewBox="0 0 24 24"><path fill="#53fc18" d="M1.333 0h8v5.333H12V2.667h2.667V0h8v8H20v2.667h-2.667v2.666H20V16h2.667v8h-8v-2.667H12v-2.666H9.333V24h-8Z"/></svg>
+                <span class="portal-live-name">KICK</span>
+              </div>
+              <div class="portal-live-slide" data-platform="youtube">
+                <svg class="portal-live-logo" viewBox="0 0 24 24" aria-hidden="true"><path fill="#ff0000" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814z"/><path fill="#fff" d="M9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>
+                <span class="portal-live-name">YouTube</span>
+              </div>
+              <div class="portal-live-dots"><span class="is-active"></span><span></span><span></span></div>
+            </div>
+            <div class="portal-card-scrim"></div>
+          </div>
+          <div class="portal-card-body">
+            <span class="portal-card-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="2" />
+                <path d="M16.24 7.76a6 6 0 0 1 0 8.49" />
+                <path d="M7.76 16.24a6 6 0 0 1 0-8.49" />
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                <path d="M4.93 19.07a10 10 0 0 1 0-14.14" />
+              </svg>
+            </span>
+            <h2 class="portal-card-title">Lives</h2>
+            <p class="portal-card-desc">Cole o link de uma live da Twitch, do Kick ou do YouTube e assista ao vivo com a galera.</p>
+            <span class="portal-card-cta">
+              <span>Assistir ao vivo</span>
               <span class="portal-card-arrow" aria-hidden="true">↗</span>
             </span>
           </div>
@@ -1013,6 +1124,7 @@
                 
                 <div id="seekPreviewTooltip" class="seek-preview-tooltip hidden" aria-hidden="true">
                   <div class="seek-preview-thumb-frame">
+                    <div id="seekPreviewSprite" class="seek-preview-sprite hidden" aria-hidden="true"></div>
                     <img id="seekPreviewImg" class="seek-preview-img hidden" alt="Preview da cena" />
                     <div id="seekPreviewPlaceholder" class="seek-preview-placeholder">
                       <span class="seek-preview-icon">🎬</span>
@@ -1183,9 +1295,16 @@
     </div>
     <!-- STAGE 1: TELA INICIAL MINIMALISTA (COLAR LINK -> SALA AUTOMÁTICA) -->
     <div id="wtEntryStage" class="wt-entry-stage">
-      <span class="wt-entry-badge">✨ Sessão Compartilhada • Provedores Oficiais</span>
-      <h1 class="wt-entry-title">Assista outros conteúdos em sincronia, sem sair daqui.</h1>
-      <p class="wt-entry-subtitle">
+      <div class="wt-mode-lives-only">
+        <span class="wt-entry-badge wt-entry-badge-live"><span class="nav-live-dot" aria-hidden="true"></span> Ao vivo • Twitch • Kick • YouTube</span>
+        <h1 class="wt-entry-title">Lives com a galera, todo mundo no mesmo momento.</h1>
+        <p class="wt-entry-subtitle">
+          Cole o link de uma live da Twitch, do Kick ou do YouTube. A gente cria uma sala, você manda o convite e todo mundo assiste a mesma transmissão ao mesmo tempo, com chat da sala do lado.
+        </p>
+      </div>
+      <span class="wt-entry-badge wt-mode-default-only">✨ Sessão Compartilhada • Provedores Oficiais</span>
+      <h1 class="wt-entry-title wt-mode-default-only">Assista outros conteúdos em sincronia, sem sair daqui.</h1>
+      <p class="wt-entry-subtitle wt-mode-default-only">
         Cole o link de um vídeo ou playlist compatível (YouTube, Playlists do YouTube, Vimeo, Dailymotion ou mídia direta autorizada MP4/HLS) para criar sua sala instantaneamente e assistir junto com amigos.
       </p>
 
@@ -1211,7 +1330,12 @@
         <div id="wtEntryError" class="wt-entry-error hidden" role="alert"></div>
 
         <div class="wt-entry-meta-row">
-          <div class="wt-supported-chips" aria-label="Provedores suportados">
+          <div class="wt-supported-chips wt-mode-lives-only" aria-label="Plataformas de live suportadas">
+            <span class="wt-chip active">Twitch (Ao vivo)</span>
+            <span class="wt-chip active">Kick (Ao vivo)</span>
+            <span class="wt-chip active">YouTube Live</span>
+          </div>
+          <div class="wt-supported-chips wt-mode-default-only" aria-label="Provedores suportados">
             <span class="wt-chip active">YouTube (Sync)</span>
             <span class="wt-chip active">Playlists YouTube (Sync)</span>
             <span class="wt-chip active">Vimeo (Sync)</span>
@@ -1219,7 +1343,7 @@
             <span class="wt-chip">Dailymotion (Embed)</span>
           </div>
           <button type="button" id="wtToggleJoinExistingBtn" class="wt-join-inline-toggle">
-            Já tenho um código de sala
+            Já tenho um link de convite
           </button>
         </div>
 
@@ -1227,9 +1351,9 @@
           <input
             type="text"
             id="wtJoinRoomCodeInput"
-            placeholder="Ex: WT-7K9P2M"
-            maxlength="16"
-            aria-label="Código da sala compartilhada"
+            placeholder="Cole o link do convite"
+            maxlength="300"
+            aria-label="Link do convite da sala"
             autocomplete="off"
           />
           <button type="submit" class="wt-ctrl-btn primary">Entrar na sala</button>
@@ -1294,6 +1418,7 @@
           <div id="wtAmbientBackdrop" class="wt-ambient-backdrop" aria-hidden="true"></div>
           <div class="wt-player-aspect">
             <div id="wtPlayerMount" class="wt-player-mount"></div>
+            <div id="wtLiveSyncNotice" class="wt-live-sync-notice hidden" role="status" aria-live="polite"></div>
             <div id="wtCustomClickStage" class="wt-custom-click-stage hidden" title="Clique para reproduzir/pausar • Duplo clique para tela cheia">
               <div id="wtCustomCenterFeedback" class="wt-custom-center-feedback" aria-hidden="true">▶</div>
             </div>
@@ -1372,6 +1497,21 @@
               <button type="button" id="wtResyncBtn" class="wt-ctrl-btn wt-util-btn" title="Ressincronizar com o tempo atual da sala" aria-label="Ressincronizar">
                 <span class="wt-btn-ico" aria-hidden="true">🔄</span><span class="wt-btn-label"> Ressincronizar</span>
               </button>
+              <button type="button" id="wtLiveSyncBtn" class="wt-ctrl-btn wt-util-btn wt-live-only" title="Coloca todo mundo da sala no mesmo ponto da live agora" aria-label="Sincronizar live para todos">
+                <span class="wt-btn-ico" aria-hidden="true">📡</span><span class="wt-btn-label"> Sincronizar live</span>
+              </button>
+              <button type="button" id="wtLiveAutoBtn" class="wt-ctrl-btn wt-util-btn wt-live-only" title="Mantém todos no mesmo ponto da live automaticamente" aria-label="Live em tempo real para todos" aria-pressed="false">
+                <span class="wt-btn-ico" aria-hidden="true">⏱</span><span class="wt-btn-label"> Tempo real: desligado</span>
+              </button>
+              <div id="wtLiveQualityWrap" class="wt-more-menu-wrap wt-live-only hidden">
+                <button type="button" id="wtLiveQualityBtn" class="wt-ctrl-btn wt-util-btn" title="Escolher a qualidade da live" aria-label="Qualidade da live" aria-haspopup="true" aria-expanded="false" aria-controls="wtLiveQualityMenu">
+                  <span class="wt-btn-ico" aria-hidden="true">⚙</span><span class="wt-btn-label"> Qualidade: Auto</span>
+                </button>
+                <div id="wtLiveQualityMenu" class="wt-more-menu-popover wt-quality-menu hidden" role="menu" aria-label="Qualidade da live"></div>
+              </div>
+              <button type="button" id="wtTwitchAccountBtn" class="wt-ctrl-btn wt-util-btn wt-twitch-only" title="Use seu Turbo / sub da Twitch nesta live" aria-label="Minha conta Twitch" aria-expanded="false" aria-controls="wtTwitchAccountPanel">
+                <span class="wt-btn-ico" aria-hidden="true">💜</span><span class="wt-btn-label"> Minha Twitch</span>
+              </button>
               <button type="button" id="wtControlModeBtn" class="wt-ctrl-btn wt-util-btn hidden" title="Alternar quem pode controlar a sala" aria-label="Modo de controle">
                 <span class="wt-btn-ico" aria-hidden="true">👑</span><span class="wt-btn-label"> Só anfitrião</span>
               </button>
@@ -1409,6 +1549,8 @@
               type="url"
               id="wtChangeVideoInput"
               placeholder="Cole o link do YouTube para a fila ou use Reproduzir agora"
+              data-video-placeholder="Cole o link do YouTube para a fila ou use Reproduzir agora"
+              data-live-placeholder="Cole o link da live (twitch.tv/canal, kick.com/canal ou YouTube ao vivo)"
               aria-label="Link de vídeo ou playlist"
               autocomplete="off"
             />
@@ -1420,6 +1562,23 @@
         </div>
 
         </div>
+
+        <section id="wtTwitchAccountPanel" class="wt-twitch-account-panel hidden" aria-labelledby="wtTwitchAccountTitle">
+          <div class="wt-twitch-account-head">
+            <strong id="wtTwitchAccountTitle">💜 Twitch Turbo / Sub no player incorporado</strong>
+            <button type="button" id="wtTwitchAccountCloseBtn" class="wt-ctrl-btn wt-icon-btn" aria-label="Fechar">✕</button>
+          </div>
+          <p class="wt-twitch-account-text">
+            A Twitch <b>não libera login por OAuth</b> para sites externos no player incorporado (diferente do YouTube
+            Premium). Mesmo já logado com <b>Turbo</b> ou <b>sub</b>, o isolamento de cookies do navegador ou bloqueadores
+            de anúncio (uBlock) impedem o player de reconhecer sua conta e disparam a tela <i>“Commercial break in progress”</i>.
+          </p>
+          <div class="wt-twitch-account-actions">
+            <a id="wtTwitchLoginLink" class="wt-ctrl-btn primary" href="https://www.twitch.tv/" target="_blank" rel="noopener noreferrer">📺 Abrir esta live direto na Twitch (com Turbo)</a>
+            <button type="button" id="wtTwitchReloadBtn" class="wt-ctrl-btn">🔄 Recarregar meu player</button>
+          </div>
+          <p id="wtTwitchBrowserTip" class="wt-twitch-account-tip"></p>
+        </section>
 
         <div id="wtLimitationBanner" class="wt-entry-error hidden" style="background:rgba(245,158,11,0.12);border-color:rgba(245,158,11,0.38);color:#fde68a;" role="status"></div>
 
@@ -1543,9 +1702,16 @@
     </span>
   </footer>
 
+  <script defer src="/account.js?v=1.2.0"></script>
   <script defer src="/poster-renderer.js?v=9.1.0"></script>
   <script type="module" src="/ui/trailer-preview.js?v=9.1.0"></script>
-  <script defer src="/watch-together.js?v=9.4.0"></script>
-  <script defer src="/app.js?v=9.3.1"></script>
+  <script defer src="/watch-together.js?v=9.6.0"></script>
+  <script defer src="/vendor/gsap.min.js?v=3.15.1"></script>
+  <script defer src="/vendor/ScrollTrigger.min.js?v=3.15.1"></script>
+  <script defer src="/vendor/lenis.min.js?v=1.3.30"></script>
+  <script defer src="/motion/cine-motion.js?v=1.0.0"></script>
+  <script defer src="/portal-showcase.js?v=1.0.1"></script>
+  <script defer src="/trickplay.js?v=1.0.0"></script>
+  <script defer src="/app.js?v=9.8.0"></script>
 </body>
 </html>

@@ -39,12 +39,17 @@ function startOrigin(bytes, latencyMs) {
       const reply = () => {
         if (req.method === 'HEAD') { res.writeHead(200, { ...headers, 'Content-Length': bytes.length }); return res.end(); }
         const start = match ? Number(match[1]) : 0;
-        const end = Math.min(match && match[2] ? Number(match[2]) : bytes.length - 1, bytes.length - 1, start + 8 * 1024 * 1024 - 1);
+        // Igual ao Worker: ?chunkMB=N (1-64, padrão 8) define o tamanho máximo de cada resposta.
+        const chunkMB = Math.min(64, Math.max(1, Number(new URL(req.url, 'http://lab').searchParams.get('chunkMB')) || 8));
+        const end = Math.min(match && match[2] ? Number(match[2]) : bytes.length - 1, bytes.length - 1, start + chunkMB * 1024 * 1024 - 1);
         if (start > end) { res.writeHead(416, { 'Content-Range': 'bytes */' + bytes.length }); return res.end(); }
         res.writeHead(206, { ...headers, 'Content-Length': end - start + 1, 'Content-Range': 'bytes ' + start + '-' + end + '/' + bytes.length });
         res.end(bytes.subarray(start, end + 1));
       };
-      setTimeout(reply, latencyMs * (0.75 + Math.random() * 0.5));
+      // SYNC_ORIGIN_SPIKE="0.3:12000": 30% das respostas demoram 12 s a mais (picos reais do Google Drive).
+      const [spikeP, spikeMs] = String(process.env.SYNC_ORIGIN_SPIKE || '0:0').split(':').map(Number);
+      const spike = Math.random() < (spikeP || 0) ? spikeMs || 0 : 0;
+      setTimeout(reply, spike + latencyMs * (0.75 + Math.random() * 0.5));
     });
     server.listen(0, '127.0.0.1', () => resolve({ server, origin: 'http://127.0.0.1:' + server.address().port }));
   });
@@ -59,7 +64,7 @@ export async function installFixture(context, duration, { bitrate = '96k', laten
     audioTracks: [{ trackIndex: 0, language: 'pt-BR', codec: 'aac', browserSupported: true }]
   } }));
   await context.route(/\/api\/(?:videos\/[^/]+\/stream|gdrive\/stream\/[^/?]+|media\/[^/?]+)/, async route => {
-    if (origin) return route.continue({ url: origin.origin + '/fixture.mp4' });
+    if (origin) return route.continue({ url: origin.origin + '/fixture.mp4' + new URL(route.request().url()).search });
     const request = route.request();
     const headers = { 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
     const match = /^bytes=(\d+)-(\d*)$/.exec(request.headers().range || '');
@@ -75,4 +80,22 @@ export async function installFixture(context, duration, { bitrate = '96k', laten
 
 export function stopOrigin() {
   return originPromise?.then(({ server }) => server.close());
+}
+
+// Serve a mídia sintética num endereço HTTPS público fictício, para a sala "Assistir junto" (vídeo direto).
+export async function installDirectMedia(context, mediaUrl, duration, { bitrate = '96k', latencyMs = 0 } = {}) {
+  const bytes = await (videoPromise ??= fixture(duration, bitrate));
+  await context.route(mediaUrl, async route => {
+    if (latencyMs > 0) await new Promise(r => setTimeout(r, latencyMs * (0.75 + Math.random() * 0.5)));
+    const request = route.request();
+    const headers = { 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' };
+    const match = /^bytes=(\d+)-(\d*)$/.exec(request.headers().range || '');
+    if (request.method() === 'HEAD') return route.fulfill({ headers: { ...headers, 'Content-Length': String(bytes.length) } });
+    if (!match) return route.fulfill({ headers, body: bytes });
+    const start = Number(match[1]);
+    const end = Math.min(match[2] ? Number(match[2]) : bytes.length - 1, bytes.length - 1, start + 2 * 1024 * 1024 - 1);
+    if (start > end) return route.fulfill({ status: 416, headers: { 'Content-Range': 'bytes */' + bytes.length } });
+    return route.fulfill({ status: 206, headers: { ...headers, 'Content-Range': 'bytes ' + start + '-' + end + '/' + bytes.length },
+      body: bytes.subarray(start, end + 1) });
+  });
 }

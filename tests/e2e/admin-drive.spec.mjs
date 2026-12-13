@@ -22,6 +22,11 @@ async function loginAsAdminInUi(page, password) {
   await expect(page.locator('#adminAuthBtn')).toContainText('Admin Ativo');
 }
 
+async function openAdminSection(page, name) {
+  await page.click(`#adminSectionNav [data-admin-section="${name}"]`);
+  await expect(page.locator(`[data-admin-section-panel="${name}"]`).first()).toBeVisible();
+}
+
 async function ensureDriveManagerOpen(page) {
   const modal = page.locator('#driveManagerModal');
   if (!(await modal.isVisible())) {
@@ -127,6 +132,7 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
     await page.route('**/api/drive/reconcile', (route) => route.fulfill({ json: reportRemoved }));
 
     const sync = async () => {
+      await openAdminSection(page, 'drive');
       await page.fill('#driveFolderUrlInput', 'https://drive.google.com/drive/folders/TEST_FOLDER_RETURN_00001');
       await page.click('#syncFolderSubmitBtn');
       await expect(page.locator('#syncFolderStatus')).toContainText('Pasta sincronizada');
@@ -137,6 +143,7 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
     await expect(page.locator('#syncFolderStatus')).toContainText('Reconciliação concluída');
     present = true;
     await sync();
+    await openAdminSection(page, 'movies');
     await expect(row).toBeVisible();
     expect(await page.evaluate((id) => (localStorage.getItem('cp_admin_tombstones_v1') || '').includes(id), movie.id)).toBe(false);
   });
@@ -615,6 +622,7 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
       });
     });
 
+    await openAdminSection(page, 'movies');
     await row.locator('.replace-mgr-btn').click();
     await expect(page.locator('#adminUploadPanel')).toBeVisible();
     await expect(page.locator('#uploadReplaceContextBanner')).toBeVisible();
@@ -648,4 +656,91 @@ test.describe('Cine Pompeia — Painel Admin ↔ Google Drive (Tarefas 1–8)', 
       headers: { Authorization: `Bearer ${token}` }
     });
   });
+
+  test('Envio em segundo plano — fechar o painel durante o upload, aviso flutuante e "Testar agora" ao concluir', async ({ page }) => {
+    const { isProd, apiURL } = getTargetConfig();
+    test.skip(isProd, 'Upload simulado apenas em ambiente de teste.');
+
+    await loginAsAdminInUi(page, process.env.TEST_ADMIN_PASSWORD || 'test-admin-fixture-pw');
+    await ensureDriveManagerOpen(page);
+
+    const uniqueSuffix = Date.now().toString(36).slice(-6).padStart(6, '0');
+    const title = `Filme Segundo Plano ${uniqueSuffix}`;
+    const movie = {
+      id: `drive_bg_upload_${uniqueSuffix}`,
+      driveFileId: `bg_upload_${uniqueSuffix}`,
+      title,
+      category: 'Drama',
+      poster: '/assets/poster-placeholder.svg',
+      streamUrl: `/api/gdrive/stream/bg_upload_${uniqueSuffix}`
+    };
+
+    await page.route('**/api/admin/drive/uploads/session', (route) => route.fulfill({
+      json: { sessionId: 'sess_bg_1', uploadUrl: `${apiURL}/api/admin/drive/uploads/mock-bg-put`, chunkSizeBytes: 1024 }
+    }));
+    let chunks = 0;
+    let releaseLastChunk;
+    const lastChunkGate = new Promise((resolve) => { releaseLastChunk = resolve; });
+    await page.route('**/api/admin/drive/uploads/mock-bg-put', async (route) => {
+      chunks++;
+      if (chunks === 1) {
+        await route.fulfill({ status: 308, headers: { Range: 'bytes=0-1023' }, body: '' });
+        return;
+      }
+      await lastChunkGate;
+      await route.fulfill({ status: 200, json: { id: movie.driveFileId } });
+    });
+    await page.route('**/api/admin/drive/uploads/complete', (route) => route.fulfill({ json: { success: true, movie } }));
+
+    await openAdminSection(page, 'upload');
+    await page.setInputFiles('#uploadVideoFileInput', {
+      name: 'segundo-plano.mp4',
+      mimeType: 'video/mp4',
+      buffer: Buffer.alloc(2048, 0x41)
+    });
+    await page.fill('#uploadVideoTitleInput', title);
+    await page.click('#startResumableUploadBtn');
+    await expect(page.locator('#uploadProgressLabel')).toContainText('50%');
+
+    // Fecha o painel no meio do envio: o aviso flutuante assume.
+    await page.click('#closeDriveManagerBtn');
+    await expect(page.locator('#driveManagerModal')).toBeHidden();
+    const dock = page.locator('#adminUploadDock');
+    await expect(dock).toBeVisible();
+    await expect(page.locator('#adminUploadDockTitle')).toContainText(title);
+    await expect(page.locator('#adminUploadDockText')).toContainText('50%');
+    await expect(page.locator('#adminUploadDockCloseBtn')).toBeHidden();
+    expect(await page.title()).toMatch(/^⬆ 50% · /);
+    const shotDir = process.env.ADMIN_UI_SCREENSHOT_DIR || '';
+    if (shotDir) {
+      fs.mkdirSync(shotDir, { recursive: true });
+      await page.screenshot({ path: path.join(shotDir, 'upload-dock-progress.png') });
+    }
+
+    // Reabre em outra seção: o envio continua e a aba mostra o progresso.
+    await page.click('#openDriveManagerBtn');
+    await expect(page.locator('#adminUploadSection')).toBeVisible();
+    await openAdminSection(page, 'covers');
+    await expect(dock).toBeVisible();
+    await expect(page.locator('#adminNavUploadBadge')).toHaveText('50%');
+    await page.click('#closeDriveManagerBtn');
+
+    releaseLastChunk();
+    await expect(page.locator('#adminUploadDockTitle')).toContainText('está pronto');
+    await expect(page.locator('#adminUploadDockText')).toContainText('Enviado com sucesso');
+    await expect(page.locator('#adminUploadDockPlayBtn')).toBeVisible();
+    expect(await page.title()).not.toMatch(/^⬆/);
+    if (shotDir) {
+      await page.screenshot({ path: path.join(shotDir, 'upload-dock-done.png') });
+      await page.click('#openDriveManagerBtn');
+      await openAdminSection(page, 'movies');
+      await page.screenshot({ path: path.join(shotDir, 'admin-sections-movies.png') });
+      await page.click('#closeDriveManagerBtn');
+    }
+
+    await page.click('#adminUploadDockPlayBtn');
+    await expect(dock).toBeHidden();
+    await expect(page.locator('#driveManagerModal')).toBeHidden();
+  });
 });
+

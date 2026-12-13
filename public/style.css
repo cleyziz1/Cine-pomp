@@ -389,8 +389,9 @@ body {
 }
 
 .seek-preview-thumb-frame {
-  width: 168px;
-  aspect-ratio: 16 / 9;
+  /* Tamanho próximo ao da Netflix; a proporção segue o filme quando as prévias do robô chegam. */
+  width: clamp(168px, 22vw, 256px);
+  aspect-ratio: var(--seek-preview-ar, 16 / 9);
   background: #0b0e19;
   border-radius: 8px;
   overflow: hidden;
@@ -400,6 +401,14 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.seek-preview-sprite {
+  width: 100%;
+  height: 100%;
+  background-repeat: no-repeat;
+  background-color: #0b0e19;
+  will-change: background-position;
 }
 
 .seek-preview-img {

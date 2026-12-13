@@ -18,6 +18,8 @@ const requiredFiles = [
   'index.html',
   'app.js',
   'watch-together.js',
+  'account.js',
+  'account.css',
   'style.css',
   'design-tokens.css',
   'theme-redesign.css',

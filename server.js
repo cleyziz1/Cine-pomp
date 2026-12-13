@@ -1,7 +1,9 @@
 const { filmSyncPolicy, clockTarget, beginHold, clearHold, noteBufferState, settleHold, acceptsHostHeartbeat } = require('./src/film-room.mjs');
 const { driveWatchAddress, isRetiredPwaPath, socketOriginAllowed, validDriveWebhook } = require('./src/shared/backend-security.mjs');
 const { applyCatalogTmdbBackfill, lookupCatalogTmdb, tmdbVote, verifyCatalogSelection } = require('./src/shared/catalog-tmdb.mjs');
+const { ACCOUNT_SESSION_HEADER, createAuthRateLimiter, createMemoryAccountStore, handleAccountRequest } = require('./src/shared/user-accounts.mjs');
 const { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } = require('./src/shared/catalog-artwork.mjs');
+const { fetchKickPlaylist, KICK_PLAYLIST_HEADERS } = require('./src/shared/kick-live.mjs');
 const { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
   queueTrailer, runTrailerJobs, trailerHealth } = require('./src/shared/trailer-catalog.mjs');
 require('dotenv').config({path:[require('path').join(__dirname,'.env.local'),require('path').join(__dirname,'.env')]});
@@ -42,7 +44,8 @@ const {
 } = require('./src/shared/watch-together-providers.mjs');
 const {
   WatchTogetherManager,
-  normalizeWatchTogetherRoomId
+  normalizeWatchTogetherRoomId,
+  PARTICIPANT_SOCKET_GONE_MS
 } = require('./src/shared/watch-together-engine.mjs');
 const {
   IDENTIFICATION_STATUS,
@@ -68,7 +71,7 @@ function getLocalTmdbAuth() {
 
 const localAuditQueue = new AudiovisualAuditQueue({ maxConcurrent: 2, maxRetries: 3 });
 const localIdentificationManager = createIdentificationBatchManager();
-const watchTogether = new WatchTogetherManager({ defaultMaxParticipants: 12 });
+const watchTogether = new WatchTogetherManager({ defaultMaxParticipants: 20 });
 
 let FFMPEG_BIN = 'ffmpeg';
 let FFPROBE_BIN = 'ffprobe';
@@ -362,7 +365,7 @@ app.get('/api/health', (_req, res) => {
       entryPortal: true,
       watchTogether: true,
       watchTogetherWebSocket: true,
-      multiProviderEmbed: ['youtube', 'vimeo', 'dailymotion', 'direct_media'],
+      multiProviderEmbed: ['youtube', 'vimeo', 'dailymotion', 'direct_media', 'twitch', 'kick'],
       audiovisualAudit: true
     },
     environment: process.env.NODE_ENV || 'development',
@@ -396,6 +399,38 @@ app.get('/api/videos/:id/download', async (req, res) => {
   res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
   res.setHeader('Cache-Control', 'no-store');
   return res.redirect(302, directDownloadUrl);
+});
+
+// Contas de usuário no servidor local: arquivo JSON fora do git (.cine-users.json ou CINE_USERS_FILE).
+const LOCAL_USERS_FILE = process.env.CINE_USERS_FILE || path.join(__dirname, '.cine-users.json');
+const localAccountStore = createMemoryAccountStore({
+  load: () => {
+    try { return JSON.parse(fs.readFileSync(LOCAL_USERS_FILE, 'utf8')); } catch (_) { return null; }
+  },
+  save: (data) => {
+    try { fs.writeFileSync(LOCAL_USERS_FILE, JSON.stringify(data), { mode: 0o600 }); } catch (err) {
+      console.warn('[CONTAS] Não foi possível salvar usuários:', err.message);
+    }
+  }
+});
+const localAccountLimiter = createAuthRateLimiter();
+app.all('/api/account/*', async (req, res, next) => {
+  try {
+    const result = await handleAccountRequest({
+      method: req.method,
+      path: req.path,
+      token: String(req.get(ACCOUNT_SESSION_HEADER) || ''),
+      body: req.method === 'POST' || req.method === 'PATCH' ? req.body : null,
+      ip: req.ip || req.socket.remoteAddress || 'unknown',
+      store: localAccountStore,
+      limiter: localAccountLimiter
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    for (const [k, v] of Object.entries(result.headers || {})) res.setHeader(k, v);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.get('/api/auth/me', (req, res) => {
@@ -5106,6 +5141,15 @@ app.get('/api/watch-together/providers', (_req, res) => {
   });
 });
 
+// Lives do Kick no player próprio: devolve a playlist do stream (a principal só libera CORS para o Kick)
+app.get('/api/lives/kick/playlist', async (req, res) => {
+  const kind = req.query.kind === 'variant' ? 'variant' : 'master';
+  const result = await fetchKickPlaylist(String(req.query.src || ''), kind);
+  if (!result.ok) return res.status(result.status || 502).json(result);
+  res.set(KICK_PLAYLIST_HEADERS);
+  return res.status(200).send(result.body);
+});
+
 app.post('/api/watch-together/validate', async (req, res) => {
   const rawUrl = req.body && req.body.url;
   const parsed = parseAndValidateExternalUrl(rawUrl);
@@ -5135,6 +5179,7 @@ app.post('/api/watch-together/rooms', async (req, res) => {
     media: verified.media,
     maxParticipants: body.maxParticipants,
     controlMode: body.controlMode,
+    roomKind: body.roomKind,
     clientIp: req.ip || 'localhost'
   });
   if (!created.ok) {
@@ -5162,7 +5207,9 @@ app.post('/api/watch-together/rooms/:roomId/join', (req, res) => {
     name: body.name,
     avatar: body.avatar,
     participantId: body.participantId,
-    participantToken: body.participantToken
+    participantToken: body.participantToken,
+    clientSessionId: body.clientSessionId,
+    inviteCode: body.inviteCode
   });
   if (!joined.ok) {
     return res.status(joined.status || 400).json(joined);
@@ -5190,6 +5237,8 @@ app.post('/api/watch-together/rooms/:roomId/command', async (req, res) => {
       wtIo.in(result.state.roomId).socketsLeave(result.state.roomId);
     }
   }
+  const membership = watchTogether.takeMembershipChange(req.params.roomId);
+  if (membership) broadcastWtRoomState(membership.roomId, membership);
   return res.json(result);
 });
 
@@ -5229,6 +5278,8 @@ wtIo.on('connection', (socket) => {
       avatar: payload.avatar,
       participantId: payload.participantId,
       participantToken: payload.participantToken,
+      clientSessionId: payload.clientSessionId,
+      inviteCode: payload.inviteCode,
       socketConnected: true
     });
     if (!joined.ok) {
@@ -5274,6 +5325,8 @@ wtIo.on('connection', (socket) => {
         wtIo.in(closingRoomId).socketsLeave(closingRoomId);
       }
     }
+    const membership = watchTogether.takeMembershipChange(boundRoomId);
+    if (membership) broadcastWtRoomState(boundRoomId, membership);
   });
 
   socket.on('wt_chat', (payload = {}, ack) => {
@@ -5317,8 +5370,14 @@ wtIo.on('connection', (socket) => {
 
   socket.on('disconnect', () => {
     if (!boundRoomId || !boundParticipantId) return;
-    const state = watchTogether.markSocketState(boundRoomId, boundParticipantId, false);
-    if (state) broadcastWtRoomState(boundRoomId, state);
+    const roomId = boundRoomId;
+    const state = watchTogether.markSocketState(roomId, boundParticipantId, false);
+    if (state) broadcastWtRoomState(roomId, state);
+    // Fechou o site: sai da lista se não reconectar em PARTICIPANT_SOCKET_GONE_MS.
+    setTimeout(() => {
+      const membership = watchTogether.takeMembershipChange(roomId);
+      if (membership) broadcastWtRoomState(roomId, membership);
+    }, PARTICIPANT_SOCKET_GONE_MS + 60);
   });
 });
 
@@ -5355,7 +5414,7 @@ app.use((err, req, res, next) => {
 });
 
 // Rotas SPA internas para /filmes e /assistir-junto sem recarregar nem quebrar assets
-app.get(['/filmes', '/filmes/*', '/assistir-junto', '/assistir-junto/:roomId'], (_req, res) => {
+app.get(['/filmes', '/filmes/*', '/assistir-junto', '/assistir-junto/:roomId', '/lives'], (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 

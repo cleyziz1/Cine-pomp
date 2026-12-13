@@ -1,9 +1,11 @@
 import { FilmRoom } from './film-room.mjs';
 import { isRetiredPwaPath, isStrictStaticPath, validDriveWebhook } from './shared/backend-security.mjs';
 import { RELEASE } from './generated/release.mjs';
+import { ACCOUNT_SESSION_HEADER, createAuthRateLimiter, createD1AccountStore, handleAccountRequest, isAccountPath } from './shared/user-accounts.mjs';
 import { getTmdbAuthEnv, withTmdbEnv } from './shared/tmdb-env.mjs';
-import { applyCatalogTmdbBackfill, fillLockedMovieMetadata, lookupCatalogTmdb, needsLockedMetadata, tmdbVote, verifyCatalogSelection } from './shared/catalog-tmdb.mjs';
-import { catalogArtwork, catalogArtworkHeaders, compactCatalogArtwork } from './shared/catalog-artwork.mjs';
+import { fetchKickPlaylist, KICK_PLAYLIST_HEADERS } from './shared/kick-live.mjs';
+import { applyCatalogTmdbBackfill, fillLockedMovieMetadata, fillMovieBackdrop, lookupCatalogTmdb, needsBackdropRepair, needsLockedMetadata, tmdbVote, verifyCatalogSelection } from './shared/catalog-tmdb.mjs';
+import { catalogArtwork, catalogArtworkHeaders, catalogArtworkImmutableHeaders, compactCatalogArtwork } from './shared/catalog-artwork.mjs';
 import { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
   queueTrailer, runTrailerJobs, trailerHealth } from './shared/trailer-catalog.mjs';
 // ============================================================================
@@ -33,6 +35,17 @@ import { createDriveClient, driveFolders, DriveWriteError } from './shared/drive
 import { driveCatalogOperations } from './shared/drive-catalog-ops.mjs';
 import { parseMkvTracks, planMkvAudio } from './shared/mkv-tracks.mjs';
 import { applyPreparedAudioToDiagnostics, findPreparedAudio, handleAudioRobotUploadSession, handlePreparedAudioStream } from './shared/prepared-audio.mjs';
+import { audioRobotToken, requestAudioRobotRun } from './shared/audio-robot-dispatch.mjs';
+import { handleTrickplayStream, handleTrickplayRobotUploadSession, TRICKPLAY_ROBOT_WORKFLOW_FILE } from './shared/trickplay.mjs';
+import {
+  buildStoryboardVtt,
+  findPreparedStoryboard,
+  handlePreparedStoryboardImage,
+  handlePreviewRobotUploadSession,
+  isDenseStoryboardMeta,
+  storyboardRecordToMeta
+} from './shared/prepared-storyboards.mjs';
+import { previewRobotToken, requestPreviewRobotRun } from './shared/preview-robot-dispatch.mjs';
 import { readUploadRequest, uploadFolder, uploadMovieBody, replaceMovieFile, addUploadedFileFields } from './shared/drive-upload.mjs';
 import { DriveOAuthError, driveOAuthAvailable, driveEnv, allowedReturnOrigin, signOAuthState, verifyOAuthState,
   consentUrl, exchangeOAuthCode } from './shared/drive-oauth.mjs';
@@ -51,7 +64,8 @@ import {
 import {
   WatchTogetherManager,
   normalizeWatchTogetherRoomId,
-  generateWatchTogetherRoomId
+  generateWatchTogetherRoomId,
+  PARTICIPANT_SOCKET_GONE_MS
 } from './shared/watch-together-engine.mjs';
 import {
   IDENTIFICATION_STATUS,
@@ -87,6 +101,13 @@ async function loadStoredDriveToken(env, force = false) {
   return storedDriveToken.value;
 }
 
+// Pede o robô de trickplay, começando pelo filme que alguém acabou de abrir ou enviar.
+function requestTrickplayRobotRun(env, fileId, reason) {
+  return requestAudioRobotRun(env, {
+    fileId, reason, workflow: TRICKPLAY_ROBOT_WORKFLOW_FILE, inputs: { max: '4', prefer: fileId || '' }
+  }).catch(() => {});
+}
+
 function adminDriveClient(env) {
   if (!env) return createDriveClient();
   const token = storedDriveToken.value || '';
@@ -120,7 +141,7 @@ function workerDriveOperations(env, url) {
 const auditQueue = new AudiovisualAuditQueue({ maxConcurrent: 2, maxRetries: 3 });
 let lastAudiovisualAuditReport = null;
 const workerIdentificationManager = createIdentificationBatchManager();
-const watchTogether = new WatchTogetherManager({ defaultMaxParticipants: 12 });
+const watchTogether = new WatchTogetherManager({ defaultMaxParticipants: 20 });
 const wtRoomSockets = new Map(); // roomId -> Set<{ socket, participantId, token }>
 
 function broadcastWorkerWtState(roomId, state) {
@@ -322,6 +343,15 @@ function workerRelease(env) {
   return { sha, branch: RELEASE.branch || null, builtAt: RELEASE.builtAt || null, source: RELEASE.source || null };
 }
 
+const accountRateLimiter = createAuthRateLimiter();
+let accountStoreCache = { db: null, store: null };
+function accountStoreFor(env) {
+  const db = env && env.USERS_DB;
+  if (!db) return null;
+  if (accountStoreCache.db !== db) accountStoreCache = { db, store: createD1AccountStore(db) };
+  return accountStoreCache.store;
+}
+
 function getClientIp(request) {
   // Na Cloudflare, cf-connecting-ip é definido pela borda e não pode ser forjado pelo cliente.
   // X-Forwarded-For é controlado pelo cliente e não deve decidir o balde do rate limit de login.
@@ -487,6 +517,7 @@ async function persistCatalogToDO(env, catalog, genreBackup = null) {
     }
     runtimeCatalog = snapshot;
     runtimeCatalogLoadedAt = Date.now();
+    invalidatePublicCatalogMemo(env);
     return;
   }
   try {
@@ -507,6 +538,7 @@ async function persistCatalogToDO(env, catalog, genreBackup = null) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
+    invalidatePublicCatalogMemo(env);
     if (res.status === 409) throw new CatalogError(409, 'catalog_conflict', 'O catálogo mudou durante a operação. Repita a solicitação.');
     if (!res.ok) throw new Error('catalog state write');
   } catch (error) {
@@ -539,6 +571,41 @@ function runWorkerGenres(env, url) {
 }
 
 let runtimeCatalogLoadedAt = 0;
+const staticCatalogAssetMemo = new WeakMap();
+
+// Leituras públicas do catálogo (vitrine de Filmes, capas) não precisam ir ao Durable Object a cada visita:
+// a ida e volta custava ~0,5-1,3 s por requisição. Guarda o último estado lido por alguns segundos neste
+// isolate (por env); qualquer escrita (persistCatalogToDO) limpa o cache na hora.
+const PUBLIC_CATALOG_FRESH_MS = 10_000;
+const publicCatalogMemo = new WeakMap();
+const publicCatalogResponseMemo = new WeakMap();
+
+function invalidatePublicCatalogMemo(env) {
+  if (env && typeof env === 'object') publicCatalogMemo.delete(env);
+}
+
+async function getPublicCatalog(env, requestUrl) {
+  if (!env || typeof env !== 'object') return getCatalog(env, requestUrl);
+  let entry = publicCatalogMemo.get(env);
+  if (entry && entry.catalog && Date.now() - entry.at < PUBLIC_CATALOG_FRESH_MS) return entry.catalog;
+  if (entry && entry.inflight) return entry.inflight;
+  entry = { catalog: null, at: 0, inflight: null };
+  publicCatalogMemo.set(env, entry);
+  const current = entry;
+  current.inflight = getCatalog(env, requestUrl)
+    .then((catalog) => {
+      if (publicCatalogMemo.get(env) === current) {
+        current.catalog = catalog;
+        current.at = Date.now();
+      }
+      return catalog;
+    })
+    .finally(() => {
+      current.inflight = null;
+      if (!current.catalog && publicCatalogMemo.get(env) === current) publicCatalogMemo.delete(env);
+    });
+  return current.inflight;
+}
 
 async function getCatalog(env, requestUrl, options = {}) {
   const { bypassMemoryCache = false } = options || {};
@@ -549,10 +616,17 @@ async function getCatalog(env, requestUrl, options = {}) {
   let staticCatalog = null;
   try {
     if (env && env.ASSETS) {
-      const assetUrl = new URL('/drive_catalog.json', requestUrl);
-      const res = await env.ASSETS.fetch(new Request(assetUrl.toString()));
-      if (res.ok) {
-        const parsed = await res.json();
+      // O asset estático só muda a cada deploy: lê e interpreta uma vez por isolate e entrega cópias.
+      let assetMemo = typeof env.ASSETS === 'object' ? staticCatalogAssetMemo.get(env.ASSETS) : null;
+      if (!assetMemo) {
+        const assetUrl = new URL('/drive_catalog.json', requestUrl);
+        const res = await env.ASSETS.fetch(new Request(assetUrl.toString()));
+        assetMemo = res.ok ? { parsed: await res.json() } : { parsed: null };
+        // Só memoriza sucesso: uma falha transitória do asset não deve ficar presa no isolate.
+        if (assetMemo.parsed && typeof env.ASSETS === 'object') staticCatalogAssetMemo.set(env.ASSETS, assetMemo);
+      }
+      if (assetMemo.parsed) {
+        const parsed = structuredClone(assetMemo.parsed);
         staticCatalog = {
           folders: Array.isArray(parsed.folders) ? parsed.folders : [],
           removedMovies: Array.isArray(parsed.removedMovies) ? parsed.removedMovies : [],
@@ -1054,6 +1128,8 @@ async function probeMediaCodecsWorker(fileId, env, requestUrl) {
 // FASE 2 & FASE 6 — STREAMING HTTP 206 COM REMAPEAMENTO EBML (via ./shared/media-utils.mjs)
 // ============================================================================
 
+const STREAM_MAX_CHUNK_MB = 64;
+
 async function handleStream(request, env, fileId) {
   if (!isValidDriveFileId(fileId)) {
     return jsonResponse({ error: 'ID de arquivo inválido.' }, 400);
@@ -1081,7 +1157,10 @@ async function handleStream(request, env, fileId) {
   }
 
   const totalSize = meta.size;
-  const MAX_CHUNK_BYTES = 8 * 1024 * 1024;
+  const parsedChunkMB = parseInt(urlObj.searchParams.get('chunkMB') || '0', 10) || 0;
+  // O player principal pede blocos grandes (?chunkMB=32): cada requisição ao Drive custa ~1-1,5 s de espera
+  // antes do primeiro byte, então blocos maiores = menos pausas e mais buffer à frente. Prévia de cena usa 2-4 MB.
+  const MAX_CHUNK_BYTES = (parsedChunkMB > 0 ? Math.min(STREAM_MAX_CHUNK_MB, Math.max(1, parsedChunkMB)) : 8) * 1024 * 1024;
   const rangeHeader = request.headers.get('range');
 
   if (request.method === 'HEAD') {
@@ -1948,6 +2027,23 @@ async function fillLockedCatalogMetadata(env, baseUrl, tmdbKey) {
   return updates.size;
 }
 
+// Troca cenas de fundo quebradas (quadro do ffmpeg / capa repetida) pela cena oficial do TMDB (até 25 por execução).
+async function repairCatalogBackdrops(env, baseUrl, tmdbKey) {
+  const cat = await getCatalog(env, baseUrl, { bypassMemoryCache: true });
+  const pending = (cat?.movies || []).filter(needsBackdropRepair).slice(0, 25);
+  const updates = new Map();
+  for (const movie of pending) {
+    const patch = await fillMovieBackdrop(movie, tmdbKey).catch(() => null);
+    if (patch) updates.set(movie.id, patch);
+  }
+  if (!updates.size) return 0;
+  const fresh = await getCatalog(env, baseUrl, { bypassMemoryCache: true });
+  fresh.movies = fresh.movies.map(movie => updates.has(movie.id) && needsBackdropRepair(movie)
+    ? { ...movie, ...updates.get(movie.id) } : movie);
+  await persistCatalogToDO(env, fresh);
+  return updates.size;
+}
+
 async function createWorkerDriveMovie(env, requestUrl, ctx, body) {
   const genreInput = newMovieGenres(body);
   if (!genreInput) return jsonResponse({ code: 'invalid_genres' }, 400);
@@ -2049,6 +2145,7 @@ export default {
           ).catch(() => {});
         }
         await fillLockedCatalogMetadata(env, baseUrl, tmdbKey).catch(() => {});
+        await repairCatalogBackdrops(env, baseUrl, tmdbKey).catch(() => {});
       }
 
       if (!persisted && env.YOUTUBE_API_KEY) {
@@ -2142,9 +2239,9 @@ export default {
   async _handleRequest(request, env, ctx, requestId) {
     const url = new URL(request.url);
     const path = url.pathname;
-    if (path.startsWith('/api/admin/') || path.startsWith('/api/drive/') || path.startsWith('/api/audio-robot/') ||
-        /^\/api\/(videos\/[a-zA-Z0-9_-]+\/(diagnostics|audio-pt\.m4a|stream)|gdrive\/stream\/[a-zA-Z0-9_-]+)$/.test(path)) {
-      // Rotas do áudio em português também usam a conta Google conectada no painel (cache de 60 s).
+    if (path.startsWith('/api/admin/') || path.startsWith('/api/drive/') || path.startsWith('/api/audio-robot/') || path.startsWith('/api/preview-robot/') || path.startsWith('/api/trickplay-robot/') ||
+        /^\/api\/(videos\/[a-zA-Z0-9_-]+\/(diagnostics|audio-pt\.m4a|stream|trickplay\.bin|storyboard\.jpg|thumbnails\/meta|thumbnails\.vtt)|gdrive\/stream\/[a-zA-Z0-9_-]+)$/.test(path)) {
+      // Rotas do áudio em português e storyboards de preview também usam a conta Google conectada no painel (cache de 60 s).
       await loadStoredDriveToken(env);
     }
 
@@ -2185,7 +2282,7 @@ export default {
           watchTogether: true,
           watchTogetherWebSocket: true,
           watchTogetherDurableObjects: Boolean(env && env.WATCH_TOGETHER_ROOMS),
-          multiProviderEmbed: ['youtube', 'vimeo', 'dailymotion', 'direct_media'],
+          multiProviderEmbed: ['youtube', 'vimeo', 'dailymotion', 'direct_media', 'twitch', 'kick'],
           audiovisualAudit: true
         },
         environment: (env && env.ENVIRONMENT) || 'production',
@@ -2218,6 +2315,27 @@ export default {
 
     if (path === '/api/release' && request.method === 'GET') {
       return jsonResponse({ ...workerRelease(env), environment: env?.ENVIRONMENT || 'production' });
+    }
+
+    // Contas de usuário (login/cadastro com personagem) guardadas no D1 (binding USERS_DB).
+    if (isAccountPath(path)) {
+      let body = null;
+      if (request.method === 'POST' || request.method === 'PATCH') {
+        if (Number(request.headers.get('content-length')) > 8192) {
+          return jsonResponse({ ok: false, code: 'payload_too_large' }, 413);
+        }
+        body = await request.json().catch(() => null);
+      }
+      const result = await handleAccountRequest({
+        method: request.method,
+        path,
+        token: request.headers.get(ACCOUNT_SESSION_HEADER) || '',
+        body,
+        ip: getClientIp(request),
+        store: accountStoreFor(env),
+        limiter: accountRateLimiter
+      });
+      return jsonResponse(result.body, result.status, result.headers || {});
     }
 
     // 0. Autenticação e RBAC (/api/auth/*) com rate limiting + comparação em tempo constante
@@ -2332,7 +2450,16 @@ export default {
       if (diag.errorStatus) return jsonResponse({ error: diag.error }, diag.errorStatus);
       // Áudio em português convertido pelo robô (.m4a privado no Drive), quando existir.
       const prepared = await findPreparedAudio(diagMatch[1], adminDriveClient(env));
-      return jsonResponse(prepared ? applyPreparedAudioToDiagnostics(diag, prepared) : diag);
+      if (prepared) return jsonResponse(applyPreparedAudioToDiagnostics(diag, prepared));
+      if (diag.portugueseStatus === 'needs_conversion') {
+        // Alguém abriu um filme com português ainda não convertido: chama o robô agora em vez de esperar o cron.
+        const autoTrigger = Boolean(audioRobotToken(env));
+        if (autoTrigger && ctx && typeof ctx.waitUntil === 'function') {
+          ctx.waitUntil(requestAudioRobotRun(env, { fileId: diagMatch[1], reason: 'diagnostics' }).catch(() => {}));
+        }
+        return jsonResponse({ ...diag, audioRobot: { autoTrigger } });
+      }
+      return jsonResponse(diag);
     }
 
     // 2b-1. Áudio em português preparado pelo robô (/api/videos/:id/audio-pt.m4a)
@@ -2354,44 +2481,153 @@ export default {
       });
     }
 
-    // 2c. Previews da linha do tempo no deploy (FASE 4: /thumbnails/meta, /thumbnails.vtt, /thumbnails/frame)
+    // 2b-2t. Trickplay: prévias densas (1 quadro/10 s) geradas pelo robô de trickplay, guardadas no Drive
+    const trickplayMatch = path.match(/^\/api\/videos\/([a-zA-Z0-9_-]+)\/trickplay\.bin$/);
+    if (trickplayMatch && (request.method === 'GET' || request.method === 'HEAD')) {
+      if (!isValidDriveFileId(trickplayMatch[1])) return jsonResponse({ error: 'ID de arquivo inválido.' }, 400);
+      return handleTrickplayStream(request, trickplayMatch[1], {
+        client: adminDriveClient(env),
+        onMissing: (id) => {
+          if (ctx && typeof ctx.waitUntil === 'function') {
+            ctx.waitUntil(requestTrickplayRobotRun(env, id, 'player_missing_trickplay'));
+          }
+        }
+      });
+    }
+
+    // 2b-2u. Robô de trickplay (GitHub Actions via OIDC) abre o upload do pacote no Drive
+    const trickplayRobotMatch = path.match(/^\/api\/trickplay-robot\/([a-zA-Z0-9_-]+)\/upload-session$/);
+    if (trickplayRobotMatch && request.method === 'POST') {
+      const catalog = await getCatalog(env, request.url);
+      return handleTrickplayRobotUploadSession(request, trickplayRobotMatch[1], {
+        env,
+        client: adminDriveClient(env),
+        catalogFolderIds: driveFolders(catalog, env),
+        isCatalogMovie: async (id) => (catalog.movies || []).some((m) => m && m.driveFileId === id)
+      });
+    }
+
+    // 2b-3. Storyboard denso de preview preparado pelo robô (/api/videos/:id/storyboard.jpg)
+    const storyboardImgMatch = path.match(/^\/api\/videos\/([a-zA-Z0-9_-]+)\/storyboard\.jpg$/);
+    if (storyboardImgMatch && (request.method === 'GET' || request.method === 'HEAD')) {
+      if (!isValidDriveFileId(storyboardImgMatch[1])) return jsonResponse({ error: 'ID de arquivo inválido.' }, 400);
+      return handlePreparedStoryboardImage(request, storyboardImgMatch[1], { client: adminDriveClient(env), ctx });
+    }
+
+    // 2b-4. Robô de storyboards (GitHub Actions via OIDC) abre sessão de upload do sprite JPEG no Drive
+    const previewRobotUploadMatch = path.match(/^\/api\/preview-robot\/([a-zA-Z0-9_-]+)\/upload-session$/);
+    if (previewRobotUploadMatch && request.method === 'POST') {
+      const catalog = await getCatalog(env, request.url);
+      return handlePreviewRobotUploadSession(request, previewRobotUploadMatch[1], {
+        env,
+        client: adminDriveClient(env),
+        catalogFolderIds: driveFolders(catalog, env),
+        isCatalogMovie: async (id) => (catalog.movies || []).some((m) => m && m.driveFileId === id)
+      });
+    }
+
+    // 2c. Previews da linha do tempo no deploy (FASE 4 + Storyboards Netflix: /thumbnails/meta, /thumbnails.vtt, /thumbnails/frame)
     const thumbMetaMatch = path.match(/^\/api\/videos\/([a-zA-Z0-9_-]+)\/thumbnails\/meta$/);
     if (thumbMetaMatch) {
       const fileId = thumbMetaMatch[1];
       if (!isValidDriveFileId(fileId)) return jsonResponse({ available: false }, 400);
+
+      // 1) Prioridade máxima: storyboard denso (até 144 cenas) pré-gerado no Drive pelo robô
+      const preparedSb = await findPreparedStoryboard(fileId, adminDriveClient(env));
+      if (preparedSb) {
+        return jsonResponse(storyboardRecordToMeta(fileId, preparedSb));
+      }
+
+      // 2) Fallback: meta estático pré-embutido em public/media_cache/<id>/meta.json
+      let staticMeta = null;
       if (env && env.ASSETS) {
         const assetUrl = new URL(`/media_cache/${fileId}/meta.json`, request.url);
         const assetRes = await env.ASSETS.fetch(new Request(assetUrl.toString()));
-        if (assetRes.ok) {
-          const data = await assetRes.json();
-          return jsonResponse(data);
+        const contentType = (assetRes.headers.get('content-type') || '').toLowerCase();
+        // Com not_found_handling: "single-page-application", arquivos ausentes voltam 200 text/html (index.html).
+        if (assetRes.ok && contentType.includes('application/json')) {
+          try {
+            const data = await assetRes.json();
+            if (data && typeof data === 'object') {
+              staticMeta = { ...data, dense: isDenseStoryboardMeta(data), clientCaptureSupported: true };
+            }
+          } catch (_) {}
+        } else {
+          await assetRes.body?.cancel().catch(() => {});
         }
       }
+
+      // Sem storyboard denso ainda: dispara o robô em segundo plano se o filme estiver no catálogo
+      const autoTriggerPreview = Boolean(previewRobotToken(env));
+      if ((!staticMeta || !staticMeta.dense) && autoTriggerPreview && ctx && typeof ctx.waitUntil === 'function') {
+        ctx.waitUntil(
+          (async () => {
+            const cat = await getCatalog(env, request.url);
+            if ((cat.movies || []).some((m) => m && m.driveFileId === fileId)) {
+              await requestPreviewRobotRun(env, { fileId, reason: 'thumbnails_meta' });
+            }
+          })().catch(() => {})
+        );
+      }
+
+      if (staticMeta) {
+        return jsonResponse({ ...staticMeta, previewRobot: { autoTrigger: autoTriggerPreview } });
+      }
+
       const reg = await getMediaRegistry(env, request.url);
       const entry = reg && reg.files && reg.files[fileId];
-      const duration = (entry && entry.durationSec) || 5400;
+      const duration = Number(entry && entry.durationSec) || 0;
+      const interval = duration > 0 && duration <= 1800 ? 5 : 10;
+      let hasStaticSprite = false;
+      if (env && env.ASSETS && entry && entry.hasThumbnailsSprite === true) {
+        const spriteUrl = new URL(`/media_cache/${fileId}/sprite.jpg`, request.url);
+        const spriteRes = await env.ASSETS.fetch(new Request(spriteUrl.toString()));
+        const spriteType = (spriteRes.headers.get('content-type') || '').toLowerCase();
+        hasStaticSprite = Boolean(spriteRes.ok && spriteType.startsWith('image/'));
+        await spriteRes.body?.cancel().catch(() => {});
+      }
       return jsonResponse({
-        available: true,
+        available: hasStaticSprite,
+        dense: false,
         fileId,
         duration,
-        interval: 10,
-        intervalSeconds: 10,
+        interval,
+        intervalSeconds: interval,
         width: 160,
         height: 90,
-        spriteUrl: `/media_cache/${fileId}/sprite.jpg`,
-        thumb0Url: `/media_cache/${fileId}/thumb_0.jpg`,
-        vttUrl: `/api/videos/${fileId}/thumbnails.vtt`,
-        frameEndpoint: `/api/videos/${fileId}/thumbnails/frame`
+        spriteUrl: hasStaticSprite ? `/media_cache/${fileId}/sprite.jpg` : null,
+        thumb0Url: hasStaticSprite ? `/media_cache/${fileId}/thumb_0.jpg` : null,
+        vttUrl: hasStaticSprite ? `/api/videos/${fileId}/thumbnails.vtt` : null,
+        frameEndpoint: hasStaticSprite ? `/api/videos/${fileId}/thumbnails/frame` : null,
+        clientCaptureSupported: true,
+        previewRobot: { autoTrigger: autoTriggerPreview }
       });
     }
 
     const thumbVttMatch = path.match(/^\/api\/videos\/([a-zA-Z0-9_-]+)\/thumbnails\.vtt$/);
     if (thumbVttMatch) {
       const fileId = thumbVttMatch[1];
+      if (!isValidDriveFileId(fileId)) {
+        return new Response('WEBVTT\n\n', {
+          status: 400,
+          headers: { 'Content-Type': 'text/vtt; charset=utf-8' }
+        });
+      }
+      const preparedSb = await findPreparedStoryboard(fileId, adminDriveClient(env));
+      if (preparedSb) {
+        return new Response(buildStoryboardVtt(fileId, preparedSb), {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/vtt; charset=utf-8',
+            'Cache-Control': 'public, max-age=3600'
+          }
+        });
+      }
       if (env && env.ASSETS) {
         const assetUrl = new URL(`/media_cache/${fileId}/thumbnails.vtt`, request.url);
         const assetRes = await env.ASSETS.fetch(new Request(assetUrl.toString()));
-        if (assetRes.ok) {
+        const contentType = (assetRes.headers.get('content-type') || '').toLowerCase();
+        if (assetRes.ok && !contentType.includes('text/html')) {
           return new Response(assetRes.body, {
             status: 200,
             headers: {
@@ -2400,6 +2636,7 @@ export default {
             }
           });
         }
+        await assetRes.body?.cancel().catch(() => {});
       }
       return new Response('WEBVTT\n\n', {
         status: 200,
@@ -2410,18 +2647,24 @@ export default {
     const thumbFrameMatch = path.match(/^\/api\/videos\/([a-zA-Z0-9_-]+)\/thumbnails\/frame$/);
     if (thumbFrameMatch) {
       const fileId = thumbFrameMatch[1];
+      if (!isValidDriveFileId(fileId)) {
+        return jsonResponse({ error: 'ID de arquivo inválido.' }, 400);
+      }
       if (env && env.ASSETS) {
         const thumbUrl = new URL(`/media_cache/${fileId}/thumb_0.jpg`, request.url);
         const assetRes = await env.ASSETS.fetch(new Request(thumbUrl.toString()));
-        if (assetRes.ok) {
+        const contentType = (assetRes.headers.get('content-type') || '').toLowerCase();
+        // Jamais devolver index.html da SPA disfarçado de image/jpeg.
+        if (assetRes.ok && contentType.startsWith('image/')) {
           return new Response(assetRes.body, {
             status: 200,
             headers: {
-              'Content-Type': 'image/jpeg',
+              'Content-Type': contentType,
               'Cache-Control': 'public, max-age=86400'
             }
           });
         }
+        await assetRes.body?.cancel().catch(() => {});
       }
       return jsonResponse({ error: 'Miniatura indisponível.' }, 404);
     }
@@ -2457,7 +2700,7 @@ export default {
     }
 
     if ((path === '/api/catalog/home' || path === '/api/catalog/genres') && request.method === 'GET') {
-      const cat = await getCatalog(env, request.url);
+      const cat = await getPublicCatalog(env, request.url);
       return jsonResponse(catalogGenrePayload(path, cat.movies), 200, { 'Cache-Control': 'no-cache, must-revalidate' });
     }
 
@@ -2477,18 +2720,36 @@ export default {
 
     const artwork = path.match(/^\/api\/catalog\/artwork\/([a-z0-9_-]+)\/(poster|backdrop|posterLocal)$/i);
     if (artwork && (request.method === 'GET' || request.method === 'HEAD')) {
-      const catalog = await getCatalog(env, request.url);
+      const catalog = await getPublicCatalog(env, request.url);
       const image = catalogArtwork(catalog.movies, artwork[1], artwork[2]);
+      // URL com ?v=<hash do conteúdo> nunca muda de bytes: o navegador pode guardar a capa por um ano.
+      const artworkHeaders = url.searchParams.get('v') ? catalogArtworkImmutableHeaders : catalogArtworkHeaders;
       return image
-        ? new Response(request.method === 'HEAD' ? null : image, { headers: catalogArtworkHeaders })
+        ? new Response(request.method === 'HEAD' ? null : image, { headers: artworkHeaders })
         : new Response(null, { status: 404 });
     }
 
     if (path === '/api/drive/catalog' && request.method === 'GET') {
-      const cat = await getCatalog(env, request.url);
+      const cat = await getPublicCatalog(env, request.url);
       const reg = await getMediaRegistry(env, request.url);
       const query = String(url.searchParams.get('query') || '').toLowerCase().trim();
       const category = String(url.searchParams.get('category') || 'all').trim();
+      const responseKey = `${url.searchParams.get('layout') === 'ids'}|${category}|${query}`;
+      let perCatalog = publicCatalogResponseMemo.get(cat);
+      if (!perCatalog) {
+        perCatalog = new Map();
+        publicCatalogResponseMemo.set(cat, perCatalog);
+      }
+      const memoHit = perCatalog.get(responseKey);
+      if (memoHit) {
+        if (request.headers.get('if-none-match') === memoHit.etag) {
+          return new Response(null, { status: 304, headers: { ETag: memoHit.etag, 'Cache-Control': 'no-cache, must-revalidate' } });
+        }
+        return new Response(memoHit.body, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json; charset=utf-8', ETag: memoHit.etag, 'Cache-Control': 'no-cache, must-revalidate' }
+        });
+      }
 
       let visibleMovies = (cat.movies || [])
         .filter((m) => !m.unavailable && !m.trashed)
@@ -2532,7 +2793,7 @@ export default {
         ? { homeRows: catalogGenrePayload('/api/catalog/home', visibleMovies).rows }
         : { rows: catalogRows(visibleMovies) };
 
-      return jsonResponse(
+      const payloadBody = JSON.stringify(
         {
           totalMovies: visibleMovies.length,
           officialFolderId: OFFICIAL_DRIVE_FOLDER_ID,
@@ -2543,13 +2804,14 @@ export default {
           hero: compactRows ? compactCatalogArtwork(hero) : hero,
           movies: compactRows ? visibleMovies.map(compactCatalogArtwork) : visibleMovies,
           ...layout
-        },
-        200,
-        {
-          ETag: etag,
-          'Cache-Control': 'no-cache, must-revalidate'
         }
       );
+      if (perCatalog.size > 24) perCatalog.clear();
+      perCatalog.set(responseKey, { etag, body: payloadBody });
+      return new Response(payloadBody, {
+        status: 200,
+        headers: { 'Content-Type': 'application/json; charset=utf-8', ETag: etag, 'Cache-Control': 'no-cache, must-revalidate' }
+      });
     }
 
     if (
@@ -2821,12 +3083,23 @@ export default {
           metaCache.delete(replaced.oldFileId);
           if (env?.MEDIA) await env.MEDIA.delete('prepared/' + replaced.oldFileId + '.mp4').catch(() => {});
         }
+        if (ctx && typeof ctx.waitUntil === 'function') {
+          ctx.waitUntil(requestAudioRobotRun(env, { fileId: file.id, reason: 'admin_replace' }).catch(() => {}));
+          ctx.waitUntil(requestPreviewRobotRun(env, { fileId: file.id, reason: 'admin_replace' }).catch(() => {}));
+          ctx.waitUntil(requestTrickplayRobotRun(env, file.id, 'admin_replace'));
+        }
         return jsonResponse({ success: true, movie: publicCatalogMovie(replaced.movie), oldFile });
       }
       const created = await createWorkerDriveMovie(env, request.url, ctx, uploadMovieBody(upload, file));
       if (created.ok) {
         const withFile = addUploadedFileFields(await getCatalog(env, request.url), file, folder);
         if (withFile) await persistCatalogToDO(env, withFile).catch(() => {});
+        // Filme novo: dispara o robô de áudio PT e o robô de storyboards de preview.
+        if (ctx && typeof ctx.waitUntil === 'function') {
+          ctx.waitUntil(requestAudioRobotRun(env, { fileId: file.id, reason: 'admin_upload' }).catch(() => {}));
+          ctx.waitUntil(requestPreviewRobotRun(env, { fileId: file.id, reason: 'admin_upload' }).catch(() => {}));
+          ctx.waitUntil(requestTrickplayRobotRun(env, file.id, 'admin_upload'));
+        }
       }
       return created;
     }
@@ -2928,6 +3201,9 @@ export default {
         manualOverride: manualPosterEdited ? true : Boolean(updates.manualOverride ?? prev.manualOverride),
         posterLocked: manualPosterEdited ? true : Boolean(updates.posterLocked ?? prev.posterLocked),
         identificationStatus: manualPosterEdited ? IDENTIFICATION_STATUS.MANUAL_LOCKED : prev.identificationStatus,
+        // Trocou o TMDB ou a cena: o cron confere de novo se a cena de fundo presta.
+        backdropCheckedAt: (updates.tmdbId !== undefined && String(updates.tmdbId) !== String(prev.tmdbId ?? '')) ||
+          (updates.backdrop !== undefined && updates.backdrop !== prev.backdrop) ? null : prev.backdropCheckedAt ?? null,
         lastMetadataUpdatedAt: new Date().toISOString()
       };
       await persistCatalogToDO(env, current);
@@ -3213,6 +3489,14 @@ export default {
       });
     }
 
+    // Lives do Kick no player próprio: devolve a playlist do stream (a principal só libera CORS para o Kick)
+    if (path === '/api/lives/kick/playlist' && request.method === 'GET') {
+      const kind = url.searchParams.get('kind') === 'variant' ? 'variant' : 'master';
+      const result = await fetchKickPlaylist(url.searchParams.get('src') || '', kind);
+      if (!result.ok) return jsonResponse(result, result.status || 502);
+      return new Response(result.body, { status: 200, headers: KICK_PLAYLIST_HEADERS });
+    }
+
     if (path === '/api/watch-together/validate' && request.method === 'POST') {
       let body = {};
       try {
@@ -3252,6 +3536,7 @@ export default {
               media: verified.media,
               maxParticipants: body.maxParticipants,
               controlMode: body.controlMode,
+              roomKind: body.roomKind,
               clientIp
             })
           })
@@ -3264,6 +3549,7 @@ export default {
         media: verified.media,
         maxParticipants: body.maxParticipants,
         controlMode: body.controlMode,
+        roomKind: body.roomKind,
         clientIp
       });
       if (!created.ok) return jsonResponse(created, created.status || 400);
@@ -3339,6 +3625,8 @@ export default {
             avatar: msg.avatar,
             participantId: msg.participantId,
             participantToken: msg.participantToken,
+            clientSessionId: msg.clientSessionId,
+            inviteCode: msg.inviteCode,
             socketConnected: true
           });
           if (joined.ok) {
@@ -3380,6 +3668,8 @@ export default {
           } else if (!result.heartbeat && !result.duplicate && result.state) {
             broadcastWorkerWtState(normId, result.state);
           }
+          const membership = watchTogether.takeMembershipChange(normId);
+          if (membership) broadcastWorkerWtState(normId, membership);
           return;
         }
 
@@ -3399,10 +3689,15 @@ export default {
       });
 
       const onClose = () => {
+        if (!peers.has(peerRecord)) return;
         peers.delete(peerRecord);
-        if (peerRecord.participantId) {
+        if (peerRecord.participantId && !Array.from(peers).some((other) => other.participantId === peerRecord.participantId)) {
           const st = watchTogether.markSocketState(normId, peerRecord.participantId, false);
           if (st) broadcastWorkerWtState(normId, st);
+          setTimeout(() => {
+            const membership = watchTogether.takeMembershipChange(normId);
+            if (membership) broadcastWorkerWtState(normId, membership);
+          }, PARTICIPANT_SOCKET_GONE_MS + 60);
         }
         if (peers.size === 0) wtRoomSockets.delete(normId);
       };
@@ -3542,7 +3837,8 @@ export default {
       (path === '/filmes' ||
         path.startsWith('/filmes/') ||
         path === '/assistir-junto' ||
-        path.startsWith('/assistir-junto/')) &&
+        path.startsWith('/assistir-junto/') ||
+        path === '/lives') &&
       env &&
       env.ASSETS
     ) {
@@ -3626,7 +3922,7 @@ export class WatchTogetherRoomDO {
   constructor(state, env) {
     this.state = state;
     this.env = env;
-    this.manager = new WatchTogetherManager({ defaultMaxParticipants: 12 });
+    this.manager = new WatchTogetherManager({ defaultMaxParticipants: 20 });
     this.films = new FilmRoom(state, async id => {
       const catalog = await getCatalog(env, 'https://film.internal/');
       return id ? catalog.movies.find(movie => movie.id === id || movie.driveFileId === id) : catalog.movies[0] || null;
@@ -3676,6 +3972,14 @@ export class WatchTogetherRoomDO {
     if (snap) {
       await this.state.storage.put('room', snap);
     }
+  }
+
+  // Convidado que fechou a aba sai da lista sozinho (ver PARTICIPANT_GONE_MS): avisa quem ficou.
+  async flushMembership() {
+    const state = this.roomId ? this.manager.takeMembershipChange(this.roomId) : null;
+    if (!state) return;
+    await this.persistRoom();
+    this.broadcastState(state);
   }
 
   broadcastState(state, { closeAllAfter = false } = {}) {
@@ -3748,6 +4052,8 @@ export class WatchTogetherRoomDO {
             avatar: msg.avatar,
             participantId: msg.participantId,
             participantToken: msg.participantToken,
+            clientSessionId: msg.clientSessionId,
+            inviteCode: msg.inviteCode,
             socketConnected: true
           });
           if (joined.ok) {
@@ -3791,6 +4097,7 @@ export class WatchTogetherRoomDO {
             await this.persistRoom();
             this.broadcastState(result.state, { closeAllAfter: Boolean(result.closed || result.state.closed) });
           }
+          await this.flushMembership();
           return;
         }
 
@@ -3811,14 +4118,20 @@ export class WatchTogetherRoomDO {
       });
 
       const onDisconnect = async () => {
+        if (!this.sockets.has(peer)) return; // close + error do mesmo socket
         this.sockets.delete(peer);
-        if (peer.participantId && this.roomId) {
-          const st = this.manager.markSocketState(this.roomId, peer.participantId, false);
-          if (st) {
-            await this.persistRoom();
-            this.broadcastState(st);
-          }
+        if (!peer.participantId || !this.roomId) return;
+        // Outra aba do mesmo participante continua conectada: ele não saiu.
+        if (Array.from(this.sockets).some((other) => other.participantId === peer.participantId)) return;
+        const st = this.manager.markSocketState(this.roomId, peer.participantId, false);
+        if (st) {
+          await this.persistRoom();
+          this.broadcastState(st);
         }
+        // Fechou o site: se não reconectar em PARTICIPANT_SOCKET_GONE_MS, sai da lista e a sala é avisada.
+        setTimeout(() => {
+          this.state.blockConcurrencyWhile(() => this.flushMembership()).catch(() => {});
+        }, PARTICIPANT_SOCKET_GONE_MS + 60);
       };
       serverSock.addEventListener('close', onDisconnect);
       serverSock.addEventListener('error', onDisconnect);
@@ -3909,6 +4222,7 @@ export class WatchTogetherRoomDO {
     if (path === '/state' && request.method === 'GET') {
       const room = this.roomId ? this.manager.getRoom(this.roomId) : null;
       if (!room) return jsonResponse({ ok: false, code: 'ROOM_NOT_FOUND', error: 'Sala não encontrada ou expirada.' }, 404);
+      await this.flushMembership();
       const state = this.manager.serializeRoomState(room);
       const sinceVersion = Number(url.searchParams.get('sinceVersion') || 0);
       if (sinceVersion > 0 && sinceVersion === state.version) {
@@ -3949,6 +4263,7 @@ export class WatchTogetherRoomDO {
             this.broadcastState(result.state, { closeAllAfter: Boolean(result.closed || result.state.closed) });
           }
         }
+        await this.flushMembership();
         return jsonResponse(result);
       }
 

@@ -155,11 +155,17 @@
   let isHostBuffering = false;
   const SYNC_DRIFT_DEADBAND_SEC = 0.25;
   const SYNC_DRIFT_HARD_SEEK_SEC = 2.0;
-  const SYNC_NUDGE_FAST_MULTIPLIER = 1.05;
-  const SYNC_NUDGE_SLOW_MULTIPLIER = 0.95;
+  // Correção fina: a partir de 60 ms de diferença ajusta a velocidade em 2–5% (imperceptível, o tom é preservado)
+  // e só solta quando volta a menos de 20 ms. Sem isso, desvios de até 0,25 s ficavam para sempre.
+  const SYNC_FINE_START_SEC = 0.06;
+  const SYNC_FINE_STOP_SEC = 0.02;
+  const fineCorrectionRate = (drift, baseRate) => {
+    const strength = Math.min(0.05, Math.max(0.02, Math.abs(drift) * 0.08 + 0.015));
+    return Number((baseRate * (drift < 0 ? 1 + strength : 1 - strength)).toFixed(3));
+  };
   const SYNC_CHECK_INTERVAL_MS = 250;
   const HOST_HEARTBEAT_INTERVAL_MS = 1000;
-  const CLOCK_RECALIBRATION_INTERVAL_MS = 45000;
+  const CLOCK_RECALIBRATION_INTERVAL_MS = 20000;
   const PRESENCE_HEARTBEAT_INTERVAL_MS = 5000;
   const P2P_STALE_TIMEOUT_MS = 18000;
   const ROOM_DRIFT_TOLERANCE_SEC = SYNC_DRIFT_DEADBAND_SEC;
@@ -703,6 +709,7 @@
   const cineCustomControls = document.getElementById('cineCustomControls');
   const cineSeekWrapper = document.getElementById('cineSeekWrapper');
   const seekPreviewTooltip = document.getElementById('seekPreviewTooltip');
+  const seekPreviewSprite = document.getElementById('seekPreviewSprite');
   const seekPreviewImg = document.getElementById('seekPreviewImg');
   const seekPreviewPlaceholder = document.getElementById('seekPreviewPlaceholder');
   const seekPreviewStatusText = document.getElementById('seekPreviewStatusText');
@@ -953,8 +960,10 @@
     if (m1 && m1[1]) return m1[1];
     const m2 = str.match(/\/gdrive\/stream\/([a-zA-Z0-9_-]+)/);
     if (m2 && m2[1]) return m2[1];
-    const m3 = str.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+    const m3 = str.match(/\/api\/videos\/([a-zA-Z0-9_-]+)\//);
     if (m3 && m3[1]) return m3[1];
+    const m4 = str.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+    if (m4 && m4[1]) return m4[1];
     return null;
   }
 
@@ -1040,8 +1049,10 @@
   const entryPortalView = document.getElementById('entryPortalView');
   const navPortalBtn = document.getElementById('navPortalBtn');
   const navWatchTogetherBtn = document.getElementById('navWatchTogetherBtn');
+  const navLivesBtn = document.getElementById('navLivesBtn');
   const portalCardMovies = document.getElementById('portalCardMovies');
   const portalCardWatchTogether = document.getElementById('portalCardWatchTogether');
+  const portalCardLives = document.getElementById('portalCardLives');
   const roomPillEl = document.querySelector('.room-pill');
 
   let hasLoadedMoviesCatalog = false;
@@ -1301,6 +1312,29 @@
     return false;
   }
 
+  const clockProbeHistory = [];
+  function applyBestClockSample() {
+    const samples = clockProbeHistory;
+    const cutoff = Date.now() - 90000;
+    for (let i = samples.length - 1; i >= 0; i--) if (samples[i].t0 < cutoff) samples.splice(i, 1);
+    if (!samples.length) return;
+    // Relógio do aparelho mudou (ajuste automático, suspensão): descarta medições antigas que não batem mais.
+    const latest = samples.reduce((a, b) => (b.t0 > a.t0 ? b : a));
+    const offsetOf = (x) => x.serverNow - (x.t0 + x.rtt / 2);
+    if (samples.length > 1 && latest.rtt < 1000 && Math.abs(offsetOf(latest) - clockOffsetMs) > 500 + latest.rtt) {
+      samples.splice(0, samples.length, latest);
+    }
+    samples.sort((a, b) => a.rtt - b.rtt);
+    if (samples.length > 30) samples.length = 30;
+    const best = samples[0];
+    clockOffsetMs = best.serverNow - (best.t0 + best.rtt / 2);
+    hasCalibratedClock = true;
+  }
+  function noteClockSample(t0, serverNow) {
+    if (typeof serverNow !== 'number' || !Number.isFinite(serverNow)) return;
+    clockProbeHistory.push({ t0, rtt: Math.max(0, Date.now() - t0), serverNow });
+    applyBestClockSample();
+  }
   function calibrateServerClock() {
     if (!clockRecalibrationInterval) {
       clockRecalibrationInterval = setInterval(() => {
@@ -1310,17 +1344,14 @@
         }
       }, CLOCK_RECALIBRATION_INTERVAL_MS);
     }
-    const samples = [];
+    const samples = clockProbeHistory;
     let completed = 0;
-    const totalProbes = 5;
+    const totalProbes = 6;
     const finishProbe = () => {
       completed += 1;
-      if (samples.length > 0) {
-        samples.sort((a, b) => a.rtt - b.rtt);
-        const best = samples[0];
-        clockOffsetMs = best.serverNow - (best.t0 + best.rtt / 2);
-        hasCalibratedClock = true;
-      }
+      // Guarda as medições dos últimos minutos e usa a de menor ida e volta (a menos afetada por fila
+      // ou CPU ocupada). Uma rodada ruim não estraga mais o relógio de quem já tinha uma boa medição.
+      applyBestClockSample();
       if (completed < totalProbes) {
         setTimeout(runSingleProbe, 70);
       }
@@ -1485,11 +1516,7 @@
     if (response.resumed !== undefined || response.myPublicId !== undefined) {
       serverContractV2 = true;
     }
-    if (typeof response.serverNow === 'number') {
-      const rtt = Math.max(0, Date.now() - (joinSentAtMs || Date.now()));
-      clockOffsetMs = response.serverNow - ((joinSentAtMs || Date.now()) + rtt / 2);
-      hasCalibratedClock = true;
-    }
+    if (typeof response.serverNow === 'number') noteClockSample(joinSentAtMs || Date.now(), response.serverNow);
     joinInFlightKey = '';
     joinInFlightAt = 0;
     activeRoomCredentials = {
@@ -1589,7 +1616,15 @@
         activeRoomCredentials = cleanCreds;
         return;
       }
-      const triedWs = connectWorkerRoomWebSocket(cleanCreds, (wsAck, wsT0) => {
+      const triedWs = connectWorkerRoomWebSocket(cleanCreds, function onWsJoin(wsAck, wsT0) {
+        // Sala cheia só por lugares guardados para quem acabou de sair: espera o lugar vencer e tenta de novo.
+        if (wsAck && wsAck.error && Number(wsAck.retryAfterMs) > 0 && Number(wsAck.retryAfterMs) <= 20000 && !isSessionReplaced) {
+          try { roomWs && roomWs.close(); } catch (_) {}
+          roomWs = null;
+          if (onError) onError(`Sala cheia. Um lugar libera em ${Math.ceil(Number(wsAck.retryAfterMs) / 1000)} s, entrando em seguida...`);
+          setTimeout(() => connectWorkerRoomWebSocket(cleanCreds, onWsJoin), Number(wsAck.retryAfterMs));
+          return;
+        }
         if (wsAck && (wsAck.error || wsAck.authRequired || wsAck.code === 'auth_required' || wsAck.code === 'invite_required' || wsAck.code === 'unauthorized')) {
           const needsAuth = Boolean(wsAck.authRequired || wsAck.code === 'auth_required' || wsAck.code === 'invite_required' || wsAck.code === 'unauthorized');
           handleJoinAuthOrError(wsAck.error, needsAuth);
@@ -1706,6 +1741,9 @@
     if (drivePreviewIframe && drivePreviewIframe.src !== 'about:blank') {
       drivePreviewIframe.src = 'about:blank';
     }
+    if (typeof resetSeekPreviewCaptureState === 'function') {
+      resetSeekPreviewCaptureState();
+    }
     lastLoadedMediaSignature = '';
   }
 
@@ -1727,7 +1765,7 @@
         window.CineWatchTogether.leaveView();
       }
       document.body.classList.add('portal-active');
-      document.body.classList.remove('experience-movies', 'experience-watch-together');
+      document.body.classList.remove('experience-movies', 'experience-watch-together', 'wt-section-lives');
       document.title = 'Pompeia — O que vamos assistir hoje?';
       if (entryPortalView) entryPortalView.classList.remove('hidden');
       triggerPortalIntroOnce();
@@ -1738,6 +1776,7 @@
       navCatalogBtn.classList.remove('active');
       navCinemaRoomBtn.classList.remove('active');
       if (navWatchTogetherBtn) navWatchTogetherBtn.classList.remove('active');
+    if (navLivesBtn) navLivesBtn.classList.remove('active');
       updateBrowserRoute('/', pushUrl);
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
@@ -1747,29 +1786,31 @@
     if (entryPortalView) entryPortalView.classList.add('hidden');
     if (navPortalBtn) navPortalBtn.classList.remove('active');
 
-    if (view === 'watch-together') {
-      
+    if (view === 'watch-together' || view === 'lives') {
+      const isLives = view === 'lives';
       stopMoviePlaybackQuietly();
       document.body.classList.remove('experience-movies');
       document.body.classList.add('experience-watch-together');
-      document.title = 'Pompeia — Assistir Outros Conteúdos';
+      document.body.classList.toggle('wt-section-lives', isLives);
+      document.title = isLives ? 'Pompeia — Lives' : 'Pompeia — Assistir Outros Conteúdos';
 
       streamingHomeView.classList.add('hidden');
       cinemaRoomView.classList.add('hidden');
       navCatalogBtn.classList.remove('active');
       navCinemaRoomBtn.classList.remove('active');
-      if (navWatchTogetherBtn) navWatchTogetherBtn.classList.add('active');
+      if (navWatchTogetherBtn) navWatchTogetherBtn.classList.toggle('active', !isLives);
+      if (navLivesBtn) navLivesBtn.classList.toggle('active', isLives);
       if (lobbyModal && !lobbyModal.classList.contains('hidden')) {
         lobbyModal.classList.add('hidden');
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
       if (window.CineWatchTogether) {
-        window.CineWatchTogether.enterView({ ...options, pushUrl });
+        window.CineWatchTogether.enterView({ ...options, pushUrl, mode: isLives ? 'lives' : 'default' });
       }
       return;
     }
 
-    document.body.classList.remove('experience-watch-together');
+    document.body.classList.remove('experience-watch-together', 'wt-section-lives');
     document.body.classList.add('experience-movies');
     document.title = 'Pompeia — Filmes';
 
@@ -1777,6 +1818,7 @@
       window.CineWatchTogether.leaveView();
     }
     if (navWatchTogetherBtn) navWatchTogetherBtn.classList.remove('active');
+    if (navLivesBtn) navLivesBtn.classList.remove('active');
 
     ensureMoviesCatalogLoaded();
 
@@ -1829,6 +1871,9 @@
   if (navWatchTogetherBtn) {
     navWatchTogetherBtn.addEventListener('click', () => switchMainView('watch-together', { pushUrl: true }));
   }
+  if (navLivesBtn) {
+    navLivesBtn.addEventListener('click', () => switchMainView('lives', { pushUrl: true }));
+  }
   playerBackToCatalogBtn.addEventListener('click', () => switchMainView('catalog', { pushUrl: true }));
 
   if (portalCardMovies) {
@@ -1855,6 +1900,18 @@
     });
   }
 
+  if (portalCardLives) {
+    portalCardLives.addEventListener('click', (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+      portalCardLives.classList.add('is-activating');
+      setTimeout(() => {
+        portalCardLives.classList.remove('is-activating');
+        switchMainView('lives', { pushUrl: true });
+      }, 90);
+    });
+  }
+
   if (roomPillEl && lobbyModal) {
     roomPillEl.style.cursor = 'pointer';
     roomPillEl.addEventListener('click', () => {
@@ -1871,7 +1928,7 @@
     if (window.CineWatchTogether) {
       const wtInfo = window.CineWatchTogether.isWatchTogetherPath(pathname);
       if (wtInfo && wtInfo.isWatchTogetherRoute) {
-        switchMainView('watch-together', { roomId: wtInfo.roomId, pushUrl: false });
+        switchMainView(wtInfo.mode === 'lives' ? 'lives' : 'watch-together', { roomId: wtInfo.roomId, pushUrl: false });
         return true;
       }
     }
@@ -2936,13 +2993,52 @@
     if (heroOverview) heroOverview.textContent = hero.overview || '';
   }
 
-  function showHeroSlide(targetIndex, { instant = false } = {}) {
+  function getCineMotion() {
+    const motion = window.CineMotion;
+    return motion && motion.enabled ? motion : null;
+  }
+
+  function showHeroSlide(targetIndex, { instant = false, cause = 'auto' } = {}) {
     const total = heroCarouselSlides.length;
     if (!total || !heroBanner) return;
     const nextIdx = ((targetIndex % total) + total) % total;
     const hero = heroCarouselSlides[nextIdx];
+    const direction = targetIndex < heroSlideIndex ? -1 : 1;
     heroSlideIndex = nextIdx;
     currentHeroMovie = hero;
+
+    const motion = getCineMotion();
+    if (motion && heroSlideLayerA && heroSlideLayerB) {
+      const incoming = heroActiveLayer === 'A' ? heroSlideLayerB : heroSlideLayerA;
+      const outgoing = heroActiveLayer === 'A' ? heroSlideLayerA : heroSlideLayerB;
+      if (instant) {
+        applyHeroLayerMedia(outgoing, hero);
+        outgoing.classList.add('is-active');
+        incoming.classList.remove('is-active');
+      } else {
+        applyHeroLayerMedia(incoming, hero);
+        incoming.classList.add('is-active');
+        outgoing.classList.remove('is-active');
+        heroActiveLayer = heroActiveLayer === 'A' ? 'B' : 'A';
+      }
+      heroBanner.style.backgroundImage = 'none';
+      motion.heroChange({
+        incoming: instant ? outgoing : incoming,
+        outgoing: instant ? incoming : outgoing,
+        direction,
+        cause,
+        movie: hero,
+        instant,
+        applyText: () => applyHeroMovieText(hero)
+      });
+      updateHeroIndicatorsActive(nextIdx);
+      if (total > 1) {
+        preloadHeroImage(getHeroMediaCandidates(heroCarouselSlides[(nextIdx + 1) % total]).primary);
+        preloadHeroImage(getHeroMediaCandidates(heroCarouselSlides[(nextIdx - 1 + total) % total]).primary);
+      }
+      scheduleHeroAutoplay();
+      return;
+    }
 
     if (heroSlideLayerA && heroSlideLayerB) {
       const incoming = heroActiveLayer === 'A' ? heroSlideLayerB : heroSlideLayerA;
@@ -3037,13 +3133,13 @@
 
   if (heroPrevBtn) {
     heroPrevBtn.addEventListener('click', () => {
-      if (heroCarouselSlides.length > 1) showHeroSlide(heroSlideIndex - 1);
+      if (heroCarouselSlides.length > 1) showHeroSlide(heroSlideIndex - 1, { cause: 'user' });
     });
   }
 
   if (heroNextBtn) {
     heroNextBtn.addEventListener('click', () => {
-      if (heroCarouselSlides.length > 1) showHeroSlide(heroSlideIndex + 1);
+      if (heroCarouselSlides.length > 1) showHeroSlide(heroSlideIndex + 1, { cause: 'user' });
     });
   }
 
@@ -3053,7 +3149,7 @@
       if (!btn) return;
       const idx = Number(btn.dataset.heroIndex);
       if (Number.isInteger(idx) && idx >= 0 && idx < heroCarouselSlides.length) {
-        showHeroSlide(idx);
+        showHeroSlide(idx, { cause: 'user' });
       }
     });
   }
@@ -3104,7 +3200,7 @@
         const dx = e.changedTouches[0].clientX - heroTouchStartX;
         const dy = e.changedTouches[0].clientY - heroTouchStartY;
         if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-          showHeroSlide(dx < 0 ? heroSlideIndex + 1 : heroSlideIndex - 1);
+          showHeroSlide(dx < 0 ? heroSlideIndex + 1 : heroSlideIndex - 1, { cause: 'user' });
         } else {
           scheduleHeroAutoplay();
         }
@@ -3221,6 +3317,20 @@
     return out;
   }
 
+  // Prateleiras do catálogo (espelha shelfGenres em src/shared/genre-engine.mjs): o TMDB dá vários
+  // gêneros por filme, então cada filme entra só nas prateleiras principais. Animação fica só em
+  // Animação; os outros ficam nos dois primeiros gêneros. Gêneros travados no admin valem como estão.
+  const CATALOG_SHELF_MAX_GENRES = 2;
+  const NEW_RELEASE_DAYS = 7;
+
+  function getMovieShelfGenres(movie) {
+    const genres = getMovieGenresList(movie);
+    if (!movie || movie.genresLocked) return genres;
+    const animation = genres.find((g) => g.toLowerCase() === 'animação');
+    if (animation) return [animation];
+    return genres.slice(0, CATALOG_SHELF_MAX_GENRES);
+  }
+
   function catalogAddedAt(movie) {
     const value = movie?.addedAt;
     return typeof value === 'number' && Number.isFinite(value) ? value : Date.parse(value) || 0;
@@ -3229,7 +3339,7 @@
   function isNewReleaseMovie(movie) {
     const now = Date.now();
     const addedAt = catalogAddedAt(movie);
-    return addedAt >= now - 30 * 86400_000 && addedAt <= now;
+    return addedAt >= now - NEW_RELEASE_DAYS * 86400_000 && addedAt <= now;
   }
 
   function matchesCatalogCategory(movie, category) {
@@ -3238,7 +3348,7 @@
       return isNewReleaseMovie(movie);
     }
     const target = String(category).trim().toLowerCase();
-    return getMovieGenresList(movie).some((g) => g.toLowerCase() === target);
+    return getMovieShelfGenres(movie).some((g) => g.toLowerCase() === target);
   }
 
   function buildLocalCatalogRows(moviesList) {
@@ -3266,7 +3376,7 @@
 
     const genreMap = new Map();
     for (const m of sorted) {
-      const genres = getMovieGenresList(m);
+      const genres = getMovieShelfGenres(m);
       for (const g of genres) {
         if (!genreMap.has(g)) genreMap.set(g, []);
         const list = genreMap.get(g);
@@ -3500,18 +3610,82 @@
     persistStoredTombstones(removedTombstones);
   }
 
+  // Última resposta do catálogo guardada no navegador: a aba Filmes desenha as capas na hora a partir dela
+  // e só redesenha quando o servidor devolver algo diferente.
+  const CATALOG_SNAPSHOT_KEY = 'cine_pompeia_catalog_snapshot_v1';
+  let catalogSnapshotUsed = false;
+
+  function readCatalogSnapshot() {
+    try {
+      return localStorage.getItem(CATALOG_SNAPSHOT_KEY) || '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function writeCatalogSnapshot(rawText) {
+    try {
+      if (rawText && rawText.length < 1_500_000) localStorage.setItem(CATALOG_SNAPSHOT_KEY, rawText);
+    } catch (_) {}
+  }
+
+  function renderCatalogSnapshot(snapshotText, category, query) {
+    if (!snapshotText) return false;
+    try {
+      const data = JSON.parse(snapshotText);
+      if (!Array.isArray(data?.movies) || data.movies.length === 0) return false;
+      const list = data.movies.filter(
+        (m) => m && m.id && m.id !== 'demo_1' && m.id !== 'demo_2' && m.status !== 'unavailable'
+      );
+      if (list.length === 0) return false;
+      serverHomeRows = Array.isArray(data.homeRows) ? data.homeRows : null;
+      allDriveMovies = list;
+      try {
+        window.__pompeiaCatalogMovies = allDriveMovies;
+        window.dispatchEvent(new CustomEvent('pompeia:catalog', { detail: allDriveMovies }));
+      } catch (_) {}
+      renderCatalogFromMoviesList(allDriveMovies, category, query);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function fetchCatalogPayloadText() {
+    // index.html já disparou esta requisição no <head>, antes de baixar os scripts.
+    const early = window.__cpCatalogPrefetch;
+    const earlyFresh = Date.now() - (Number(window.__cpCatalogPrefetchAt) || 0) < 60_000;
+    // Mantém a promessa para a vitrine do portal (evita uma 2ª requisição), mas recargas futuras buscam de novo.
+    window.__cpCatalogPrefetchAt = 0;
+    if (early && earlyFresh && typeof early.then === 'function') {
+      const text = await early.catch(() => null);
+      if (text) return text;
+    }
+    const params = new URLSearchParams({ category: 'all', query: '', layout: 'ids' });
+    const res = await fetch(`/api/drive/catalog?${params}`, { cache: 'no-cache' });
+    return res && res.ok ? res.text() : '';
+  }
+
   async function loadDriveStreamingCatalog(category = 'all', query = '') {
     currentCategory = category;
     let loadedFromServer = false;
     const mergedMap = new Map();
+    let snapshotText = '';
+    let renderedFromSnapshot = false;
+    if (!catalogSnapshotUsed) {
+      catalogSnapshotUsed = true;
+      snapshotText = readCatalogSnapshot();
+      renderedFromSnapshot = renderCatalogSnapshot(snapshotText, category, query);
+    }
+    let serverRawText = '';
 
     try {
-      serverHomeRows = null;
-      const params = new URLSearchParams({ category: 'all', query: '', layout: 'ids' });
-      const res = await fetch(`/api/drive/catalog?${params}`, { cache: 'no-cache' });
-      if (res && res.ok) {
-        const rawText = await res.text();
+      if (!renderedFromSnapshot) serverHomeRows = null;
+      const rawText = await fetchCatalogPayloadText();
+      {
         if (rawText) {
+          serverRawText = rawText;
+          serverHomeRows = null;
           const data = JSON.parse(rawText);
           if (Array.isArray(data.homeRows)) {
             serverHomeRows = data.homeRows;
@@ -3546,7 +3720,7 @@
       }
     } catch (_) {}
 
-    if (!loadedFromServer) {
+    if (!loadedFromServer && !renderedFromSnapshot) {
       try {
         const staticRes = await fetch('/drive_catalog.json', { cache: 'no-store' });
         if (staticRes.ok) {
@@ -3563,7 +3737,7 @@
       } catch (_) {}
     }
 
-    if (!loadedFromServer) {
+    if (!loadedFromServer && !renderedFromSnapshot) {
       const localSaved = loadLocalMoviesBackup();
       for (const m of localSaved) {
         if (m && m.id && m.status !== 'unavailable' && !isMovieTombstonedLocally(m.id, m.driveFileId)) {
@@ -3572,9 +3746,17 @@
       }
     }
 
+    if (renderedFromSnapshot && !loadedFromServer) return;
     allDriveMovies = Array.from(mergedMap.values());
     saveLocalMoviesBackup(allDriveMovies);
-    renderCatalogFromMoviesList(allDriveMovies, category, query);
+    if (serverRawText) writeCatalogSnapshot(serverRawText);
+    try {
+      window.__pompeiaCatalogMovies = allDriveMovies;
+      window.dispatchEvent(new CustomEvent('pompeia:catalog', { detail: allDriveMovies }));
+    } catch (_) {}
+    // Mesmo conteúdo que já está na tela (vindo do cache local): não redesenha nem reinicia animações.
+    if (renderedFromSnapshot && serverRawText && serverRawText === snapshotText) return;
+    renderCatalogFromMoviesList(allDriveMovies, currentCategory, query);
   }
 
   function buildDefaultPompeiaPosterSvg(title) {
@@ -3723,7 +3905,7 @@
     streamingRowsContainer.innerHTML = rows
       .filter((r) => Array.isArray(r.items) && r.items.length > 0)
       .map((row, rowIdx) => {
-        const cardsHtml = row.items.map((item, itemIdx) => createPosterCardHtml(item, rowIdx === 0 && itemIdx < 4)).join('');
+        const cardsHtml = row.items.map((item, itemIdx) => createPosterCardHtml(item, rowIdx === 0 && itemIdx < 8)).join('');
 
         return `
           <div class="catalog-row" data-row-id="${escapeHtml(row.id || '')}" data-row-kind="${escapeHtml(row.kind || 'genre')}">
@@ -3746,15 +3928,20 @@
       const rightBtn = wrapper.querySelector('.row-arrow.right');
 
       const scrollStep = () => Math.max(380, Math.floor(track.clientWidth * 0.78));
-      leftBtn.addEventListener('click', () => track.scrollBy({ left: -scrollStep(), behavior: 'smooth' }));
-      rightBtn.addEventListener('click', () => track.scrollBy({ left: scrollStep(), behavior: 'smooth' }));
+      const scrollRow = (delta) => {
+        const motion = getCineMotion();
+        if (motion && motion.scrollTrack(track, delta)) return;
+        track.scrollBy({ left: delta, behavior: 'smooth' });
+      };
+      leftBtn.addEventListener('click', () => scrollRow(-scrollStep()));
+      rightBtn.addEventListener('click', () => scrollRow(scrollStep()));
       track.addEventListener('keydown', (e) => {
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
-          track.scrollBy({ left: -240, behavior: 'smooth' });
+          scrollRow(-240);
         } else if (e.key === 'ArrowRight') {
           e.preventDefault();
-          track.scrollBy({ left: 240, behavior: 'smooth' });
+          scrollRow(240);
         }
       });
     });
@@ -3790,7 +3977,7 @@
     const novidadesCount = list.filter((m) => isNewReleaseMovie(m)).length;
     const genreCounts = new Map();
     for (const m of list) {
-      for (const g of getMovieGenresList(m)) {
+      for (const g of getMovieShelfGenres(m)) {
         genreCounts.set(g, (genreCounts.get(g) || 0) + 1);
       }
     }
@@ -4066,6 +4253,7 @@
     if (renameDriveFileCheckbox) renameDriveFileCheckbox.checked = false;
     if (editSaveStatusRow) editSaveStatusRow.classList.add('hidden');
     setCoverPreviewState(movie.poster || '/assets/poster-placeholder.svg', 'Capa atual carregada para pré-visualização.');
+    switchAdminSection('edit');
     driveManagerModal.classList.remove('hidden');
     singleMovieTitle.focus();
   }
@@ -5086,10 +5274,8 @@
   const refreshDriveStatusBtn = document.getElementById('refreshDriveStatusBtn');
   const adminTabActiveBtn = document.getElementById('adminTabActiveBtn');
   const adminTabRemovedBtn = document.getElementById('adminTabRemovedBtn');
-  const adminTabUploadBtn = document.getElementById('adminTabUploadBtn');
   const adminActiveMoviesPanel = document.getElementById('adminActiveMoviesPanel');
   const adminRemovedMoviesPanel = document.getElementById('adminRemovedMoviesPanel');
-  const adminUploadPanel = document.getElementById('adminUploadPanel');
   const removedMoviesCountEl = document.getElementById('removedMoviesCount');
   const removedMoviesListEl = document.getElementById('removedMoviesList');
   const mgrSelectAllVisibleCheckbox = document.getElementById('mgrSelectAllVisibleCheckbox');
@@ -5154,6 +5340,175 @@
   const bulkResultsRecords = new Map();
   let activeUploadSession = null;
   let uploadRequestInFlight = false;
+  const uploadPlayNowBtn = document.getElementById('uploadPlayNowBtn');
+  const adminUploadDock = document.getElementById('adminUploadDock');
+  const adminUploadDockTitle = document.getElementById('adminUploadDockTitle');
+  const adminUploadDockTrack = document.getElementById('adminUploadDockTrack');
+  const adminUploadDockBar = document.getElementById('adminUploadDockBar');
+  const adminUploadDockText = document.getElementById('adminUploadDockText');
+  const adminUploadDockPlayBtn = document.getElementById('adminUploadDockPlayBtn');
+  const adminUploadDockOpenBtn = document.getElementById('adminUploadDockOpenBtn');
+  const adminUploadDockCloseBtn = document.getElementById('adminUploadDockCloseBtn');
+  const adminNavUploadBadge = document.getElementById('adminNavUploadBadge');
+  const adminSectionButtons = Array.from(document.querySelectorAll('[data-admin-section]'));
+  const adminSectionPanels = Array.from(document.querySelectorAll('[data-admin-section-panel]'));
+  let currentAdminSection = 'movies';
+  // Estado do envio exibido fora do painel (aviso flutuante + selo na aba "Enviar filme").
+  // phase: idle | uploading | paused | finalizing | error | done
+  let uploadDockState = { phase: 'idle', title: '', pct: 0, text: '', movieId: '', dismissed: false };
+  const UPLOAD_TITLE_PREFIX_RE = /^(?:⬆ \d+% · |✔ Enviado · )/;
+
+  function switchAdminSection(name) {
+    if (!adminSectionPanels.some((panel) => panel.dataset.adminSectionPanel === name)) name = 'movies';
+    currentAdminSection = name;
+    adminSectionButtons.forEach((btn) => {
+      const isActive = btn.dataset.adminSection === name;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+    });
+    adminSectionPanels.forEach((panel) => {
+      panel.classList.toggle('hidden', panel.dataset.adminSectionPanel !== name);
+    });
+    if (name === 'upload' && (uploadDockState.phase === 'done' || uploadDockState.phase === 'error')) {
+      uploadDockState.dismissed = true;
+    }
+    renderUploadDock();
+  }
+
+  adminSectionButtons.forEach((btn) => {
+    btn.addEventListener('click', () => switchAdminSection(btn.dataset.adminSection));
+  });
+
+  function isUploadSectionOnScreen() {
+    return Boolean(driveManagerModal && !driveManagerModal.classList.contains('hidden') && currentAdminSection === 'upload');
+  }
+
+  function setDocumentTitleUploadPrefix(prefix) {
+    const base = String(document.title || '').replace(UPLOAD_TITLE_PREFIX_RE, '');
+    document.title = prefix ? `${prefix}${base}` : base;
+  }
+
+  function renderUploadDock() {
+    const st = uploadDockState;
+    const busy = st.phase === 'uploading' || st.phase === 'paused' || st.phase === 'finalizing';
+    if (adminNavUploadBadge) {
+      let badge = '';
+      if (st.phase === 'uploading' || st.phase === 'finalizing') badge = `${st.pct}%`;
+      else if (st.phase === 'paused') badge = '⏸';
+      else if (st.phase === 'error') badge = '⚠';
+      else if (st.phase === 'done' && !st.dismissed) badge = '✔';
+      adminNavUploadBadge.textContent = badge;
+      adminNavUploadBadge.classList.toggle('hidden', !badge);
+      adminNavUploadBadge.dataset.phase = st.phase;
+    }
+    if (!adminUploadDock) return;
+    const visible = st.phase !== 'idle' && !st.dismissed && isAdminUser() && !isUploadSectionOnScreen();
+    adminUploadDock.classList.toggle('hidden', !visible);
+    adminUploadDock.dataset.phase = st.phase;
+    if (!visible) return;
+    const safeTitle = st.title || 'filme';
+    if (adminUploadDockTitle) {
+      adminUploadDockTitle.textContent =
+        st.phase === 'done' ? `✔ "${safeTitle}" está pronto!`
+          : st.phase === 'error' ? `⚠ Envio de "${safeTitle}" parou`
+            : st.phase === 'paused' ? `⏸ "${safeTitle}" pausado`
+              : st.phase === 'finalizing' ? `⏳ Finalizando "${safeTitle}"…`
+                : `⬆ Enviando "${safeTitle}"`;
+    }
+    if (adminUploadDockTrack) adminUploadDockTrack.classList.toggle('hidden', st.phase === 'done');
+    if (adminUploadDockBar) adminUploadDockBar.style.width = `${st.pct}%`;
+    if (adminUploadDockText) adminUploadDockText.textContent = st.text || '';
+    const movie = st.movieId ? allDriveMovies.find((m) => m.id === st.movieId) : null;
+    if (adminUploadDockPlayBtn) adminUploadDockPlayBtn.classList.toggle('hidden', !(st.phase === 'done' && movie));
+    if (adminUploadDockOpenBtn) {
+      adminUploadDockOpenBtn.textContent = st.phase === 'done' ? 'Ver no painel' : st.phase === 'error' ? 'Resolver' : 'Ver envio';
+    }
+    if (adminUploadDockCloseBtn) adminUploadDockCloseBtn.classList.toggle('hidden', busy);
+  }
+
+  function setUploadDockState(patch) {
+    uploadDockState = { ...uploadDockState, ...patch };
+    const st = uploadDockState;
+    if (st.phase === 'uploading' || st.phase === 'finalizing') setDocumentTitleUploadPrefix(`⬆ ${st.pct}% · `);
+    else if (st.phase === 'done' && document.hidden) setDocumentTitleUploadPrefix('✔ Enviado · ');
+    else setDocumentTitleUploadPrefix('');
+    if (uploadPlayNowBtn) {
+      const movie = st.movieId ? allDriveMovies.find((m) => m.id === st.movieId) : null;
+      uploadPlayNowBtn.classList.toggle('hidden', !(st.phase === 'done' && movie));
+    }
+    renderUploadDock();
+  }
+
+  function notifyUploadFinished(title, replaced) {
+    try {
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.hidden) {
+        const n = new Notification('Cine Pompeia — envio concluído', {
+          body: replaced ? `O arquivo de "${title}" foi substituído.` : `"${title}" foi enviado e já está no catálogo.`,
+          icon: '/favicon.svg',
+          tag: 'cine-pomp-upload'
+        });
+        n.onclick = () => { try { window.focus(); n.close(); } catch (_) {} };
+      }
+    } catch (_) {}
+  }
+
+  function requestUploadNotificationPermission() {
+    try {
+      if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+        Notification.requestPermission().catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  function playUploadedMovieNow() {
+    const movie = uploadDockState.movieId ? allDriveMovies.find((m) => m.id === uploadDockState.movieId) : null;
+    if (!movie) return;
+    uploadDockState.dismissed = true;
+    if (driveManagerModal) driveManagerModal.classList.add('hidden');
+    renderUploadDock();
+    projectDriveMovieToRoom(movie);
+  }
+
+  if (uploadPlayNowBtn) uploadPlayNowBtn.addEventListener('click', playUploadedMovieNow);
+  if (adminUploadDockPlayBtn) adminUploadDockPlayBtn.addEventListener('click', playUploadedMovieNow);
+  if (adminUploadDockCloseBtn) {
+    adminUploadDockCloseBtn.addEventListener('click', () => {
+      uploadDockState.dismissed = true;
+      setDocumentTitleUploadPrefix('');
+      renderUploadDock();
+    });
+  }
+  if (adminUploadDockOpenBtn) {
+    adminUploadDockOpenBtn.addEventListener('click', () => {
+      if (uploadDockState.phase === 'done' && uploadDockState.movieId) {
+        openDriveManager({ section: 'movies' });
+        const movie = allDriveMovies.find((m) => m.id === uploadDockState.movieId);
+        if (movie && mgrSearchFilterInput) {
+          mgrSearchFilterInput.value = movie.title || '';
+          mgrSearchFilterInput.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        uploadDockState.dismissed = true;
+        renderUploadDock();
+        return;
+      }
+      openDriveManager({ section: 'upload' });
+    });
+  }
+  if (driveManagerModal && typeof MutationObserver !== 'undefined') {
+    new MutationObserver(() => renderUploadDock()).observe(driveManagerModal, { attributes: true, attributeFilter: ['class'] });
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && uploadDockState.phase === 'done') setDocumentTitleUploadPrefix('');
+  });
+  // Fechar ou recarregar a aba do navegador interrompe o envio: pede confirmação nesse caso.
+  window.addEventListener('beforeunload', (event) => {
+    const session = activeUploadSession;
+    if (!session || !isAdminUser()) return;
+    if (session.offset >= session.file.size && !uploadRequestInFlight && uploadDockState.phase !== 'finalizing') return;
+    event.preventDefault();
+    event.returnValue = 'Um filme ainda está sendo enviado. Se sair agora, o envio será interrompido.';
+    return event.returnValue;
+  });
 
   function sanitizeClientErrorText(raw) {
     return String(raw || '')
@@ -5331,9 +5686,12 @@
   }
 
   function switchAdminCatalogTab(tabName) {
+    if (tabName === 'upload') {
+      switchAdminSection('upload');
+      return;
+    }
     const isAct = tabName === 'active';
     const isRem = tabName === 'removed';
-    const isUpl = tabName === 'upload';
     if (adminTabActiveBtn) {
       adminTabActiveBtn.classList.toggle('active', isAct);
       adminTabActiveBtn.setAttribute('aria-selected', isAct ? 'true' : 'false');
@@ -5342,19 +5700,13 @@
       adminTabRemovedBtn.classList.toggle('active', isRem);
       adminTabRemovedBtn.setAttribute('aria-selected', isRem ? 'true' : 'false');
     }
-    if (adminTabUploadBtn) {
-      adminTabUploadBtn.classList.toggle('active', isUpl);
-      adminTabUploadBtn.setAttribute('aria-selected', isUpl ? 'true' : 'false');
-    }
     if (adminActiveMoviesPanel) adminActiveMoviesPanel.classList.toggle('hidden', !isAct);
     if (adminRemovedMoviesPanel) adminRemovedMoviesPanel.classList.toggle('hidden', !isRem);
-    if (adminUploadPanel) adminUploadPanel.classList.toggle('hidden', !isUpl);
     if (isRem) renderRemovedMoviesTab();
   }
 
   if (adminTabActiveBtn) adminTabActiveBtn.addEventListener('click', () => switchAdminCatalogTab('active'));
   if (adminTabRemovedBtn) adminTabRemovedBtn.addEventListener('click', () => switchAdminCatalogTab('removed'));
-  if (adminTabUploadBtn) adminTabUploadBtn.addEventListener('click', () => switchAdminCatalogTab('upload'));
 
   document.querySelectorAll('.admin-cover-tab').forEach((tabBtn) => {
     tabBtn.addEventListener('click', () => {
@@ -6269,9 +6621,9 @@
           if (session.offset <= previousOffset) throw new Error('O Drive não confirmou o bloco enviado.');
           const pct = Math.min(100, Math.round((session.offset / total) * 100));
           if (uploadProgressBarFill) uploadProgressBarFill.style.width = `${pct}%`;
-          if (uploadProgressLabel) {
-            uploadProgressLabel.textContent = `${pct}% (${(session.offset / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB)`;
-          }
+          const progressText = `${pct}% (${(session.offset / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB)`;
+          if (uploadProgressLabel) uploadProgressLabel.textContent = progressText;
+          setUploadDockState({ phase: 'uploading', pct, text: progressText });
         } else {
           const errBody = await putRes.json().catch(() => ({}));
           throw new Error(translateAdminDriveError(putRes.status, errBody));
@@ -6279,6 +6631,7 @@
       } catch (err) {
         if (session.paused || (err && err.name === 'AbortError')) {
           if (uploadProgressLabel) uploadProgressLabel.textContent += ' • Pausado';
+          setUploadDockState({ phase: 'paused', text: 'Envio pausado. Abra o envio para retomar.' });
           return;
         }
         if (pauseUploadBtn) pauseUploadBtn.classList.add('hidden');
@@ -6289,12 +6642,18 @@
           uploadStatusMessage.style.color = '#fca5a5';
           uploadStatusMessage.textContent = `⚠ Falhou durante o envio: ${sanitizeClientErrorText(err && err.message) || 'Falha de rede.'}`;
         }
+        setUploadDockState({
+          phase: 'error',
+          dismissed: false,
+          text: 'A conexão caiu durante o envio. Clique em Resolver e depois em "Tentar de novo": ele continua de onde parou.'
+        });
         return;
       }
     }
 
     if (session.offset >= total) {
       if (pauseUploadBtn) pauseUploadBtn.classList.add('hidden');
+      setUploadDockState({ phase: 'finalizing', pct: 100, text: 'Arquivo enviado. Cadastrando no catálogo…' });
       try {
         const compRes = await fetch('/api/admin/drive/uploads/complete', {
           method: 'POST',
@@ -6313,8 +6672,10 @@
         if (!compRes.ok) {
           throw new Error(translateAdminDriveError(compRes.status, compData));
         }
+        let finishedMovieId = '';
         if (compData.movie) {
           const idx = allDriveMovies.findIndex((m) => m.id === (session.replaceMovieId || compData.movie.id));
+          finishedMovieId = idx >= 0 ? allDriveMovies[idx].id : compData.movie.id;
           if (idx >= 0) {
             const prevMovie = allDriveMovies[idx];
             allDriveMovies[idx] = {
@@ -6341,7 +6702,25 @@
         }
         activeUploadSession = null;
         clearReplaceMovieUploadMode();
+        if (uploadVideoFileInput) uploadVideoFileInput.value = '';
+        if (uploadVideoTitleInput) uploadVideoTitleInput.value = '';
+        if (uploadVideoYearInput) uploadVideoYearInput.value = '';
+        setUploadDockState({
+          phase: 'done',
+          pct: 100,
+          dismissed: false,
+          movieId: finishedMovieId,
+          text: session.replaceMovieId
+            ? 'Arquivo substituído com sucesso. Já pode testar.'
+            : 'Enviado com sucesso e já está no catálogo. Já pode testar.'
+        });
+        notifyUploadFinished(session.title, Boolean(session.replaceMovieId));
       } catch (err) {
+        setUploadDockState({
+          phase: 'error',
+          dismissed: false,
+          text: 'O arquivo chegou ao Drive, mas falhou ao cadastrar no catálogo. Clique em Resolver e tente de novo.'
+        });
         if (retryUploadBtn) retryUploadBtn.classList.remove('hidden');
         if (uploadStatusMessage) {
           uploadStatusMessage.classList.remove('hidden');
@@ -6386,6 +6765,10 @@
 
       uploadRequestInFlight = true;
       updateUploadControls();
+      requestUploadNotificationPermission();
+      setUploadDockState({ phase: 'uploading', title, pct: 0, movieId: '', dismissed: false, text: 'Preparando o envio no Google Drive…' });
+      if (uploadPlayNowBtn) uploadPlayNowBtn.classList.add('hidden');
+      let sessionStarted = false;
       try {
         const res = await fetch('/api/admin/drive/uploads/session', {
           method: 'POST',
@@ -6429,6 +6812,7 @@
           controller: null,
           uploadedDriveFileId: ''
         };
+        sessionStarted = true;
         await pumpResumableUploadSession(activeUploadSession);
       } catch (_) {
         uploadStatusMessage.style.background = 'rgba(239,68,68,0.18)';
@@ -6437,6 +6821,9 @@
       } finally {
         uploadRequestInFlight = false;
         updateUploadControls();
+        if (!sessionStarted && uploadDockState.phase === 'uploading') {
+          setUploadDockState({ phase: 'error', dismissed: false, text: 'Não foi possível iniciar o envio. Clique em Resolver para ver o motivo.' });
+        }
       }
     });
   }
@@ -6485,6 +6872,8 @@
       }
       if (activeUploadSession !== session) return;
       session.paused = false;
+      const pct = Math.min(100, Math.round((session.offset / session.file.size) * 100));
+      setUploadDockState({ phase: 'uploading', pct, dismissed: false, text: `Retomando do ponto em que parou (${pct}%)…` });
       await pumpResumableUploadSession(session);
     } catch (_) {
       if (activeUploadSession === session && uploadStatusMessage) {
@@ -6504,6 +6893,7 @@
       const session = activeUploadSession;
       if (!session || uploadRequestInFlight || session.resuming || session.transferring) return;
       activeUploadSession = null;
+      setUploadDockState({ phase: 'idle', pct: 0, text: '', movieId: '' });
       if (resumeUploadBtn) resumeUploadBtn.classList.add('hidden');
       if (retryUploadBtn) retryUploadBtn.classList.add('hidden');
       if (uploadProgressBox) uploadProgressBox.classList.add('hidden');
@@ -6517,14 +6907,18 @@
     });
   }
 
-  function openDriveManager() {
+  function openDriveManager(options = {}) {
     if (!isAdminUser()) {
       if (adminLoginModal) adminLoginModal.classList.remove('hidden');
       return;
     }
     if (syncFolderStatus) syncFolderStatus.classList.add('hidden');
-    resetSingleMovieForm();
+    // Não limpa o formulário de edição se o admin só fechou o painel no meio de uma edição.
+    if (!singleMovieIdInput || !singleMovieIdInput.value) resetSingleMovieForm();
     switchAdminCatalogTab('active');
+    const uploadBusy = Boolean(activeUploadSession || uploadRequestInFlight);
+    const requested = typeof options.section === 'string' ? options.section : '';
+    switchAdminSection(requested || (uploadBusy ? 'upload' : currentAdminSection));
     renderManagerMoviesList(allDriveMovies);
     renderRemovedMoviesTab();
     driveManagerModal.classList.remove('hidden');
@@ -6534,8 +6928,8 @@
     loadAdminMoviesHealth();
   }
 
-  openDriveManagerBtn.addEventListener('click', openDriveManager);
-  openDriveFromRoomBtn.addEventListener('click', openDriveManager);
+  openDriveManagerBtn.addEventListener('click', () => openDriveManager());
+  openDriveFromRoomBtn.addEventListener('click', () => openDriveManager());
   closeDriveManagerBtn.addEventListener('click', () => driveManagerModal.classList.add('hidden'));
 
   function renderManagerMoviesList(movies) {
@@ -7412,19 +7806,15 @@
         detailRichMeta.classList.add('hidden');
       }
     }
-    const downloadDriveMovieBtn = document.getElementById('downloadDriveMovieBtn');
-    if (downloadDriveMovieBtn) {
-      const dlFileId = movie.driveFileId || extractDriveFileId(movie.rawUrl || movie.streamUrl);
-      if (dlFileId) {
-        downloadDriveMovieBtn.href = `/api/videos/${encodeURIComponent(dlFileId)}/download`;
-        downloadDriveMovieBtn.classList.remove('hidden');
-      } else {
-        downloadDriveMovieBtn.classList.add('hidden');
-      }
-    }
     updateAdminUiVisibility();
     movieDetailModal.classList.remove('hidden');
     mountDetailModalTrailer(movie);
+    // Pré-carrega o storyboard denso (~250 KB) enquanto o usuário vê os detalhes do filme:
+    // ao clicar em Assistir Agora, o preview da barra já estará 100% pronto em 0 ms.
+    const detailFileId = movie && (movie.driveFileId || extractDriveFileId(movie.rawUrl || movie.streamUrl));
+    if (detailFileId && typeof preloadThumbnailMetaForVideo === 'function') {
+      preloadThumbnailMetaForVideo(detailFileId);
+    }
   }
 
   closeDetailModal.addEventListener('click', closeMovieDetailModal);
@@ -8585,9 +8975,32 @@
     }, 15000);
   }
 
+  // Cada requisição ao Drive espera ~1-1,5 s antes do primeiro byte. Com blocos de 8 MB o navegador só
+  // mantinha ~30 s de filme à frente e qualquer atraso do Drive virava travada. Blocos de 32 MB deixam
+  // minutos de buffer com 4x menos esperas. A prévia de cena continua com blocos pequenos (?chunkMB=4).
+  const MAIN_PLAYER_STREAM_CHUNK_MB = 32;
+
+  function withMainPlayerStreamChunk(url) {
+    if (!url || typeof url !== 'string') return url;
+    try {
+      const parsed = new URL(url, window.location.origin);
+      if (parsed.origin !== window.location.origin) return url;
+      if (!/^\/api\/(videos\/[a-zA-Z0-9_-]+\/stream|gdrive\/stream\/[a-zA-Z0-9_-]+)$/.test(parsed.pathname)) return url;
+      if (parsed.searchParams.has('chunkMB')) return url;
+      parsed.searchParams.set('chunkMB', String(MAIN_PLAYER_STREAM_CHUNK_MB));
+      return `${parsed.pathname}${parsed.search}`;
+    } catch (_) {
+      return url;
+    }
+  }
+
   function loadUrlIntoCustomPlayer(url, playbackState, preserveCurrentTime = false) {
     if (!url) return;
+    const prevCustomStreamUrl = activeCustomStreamUrl;
     activeCustomStreamUrl = url;
+    if (prevCustomStreamUrl && prevCustomStreamUrl !== url && typeof resetSeekPreviewCaptureState === 'function') {
+      resetSeekPreviewCaptureState();
+    }
     const loadToken = ++activeLoadSeq;
     isLoadSequenceActive = true;
     hideJoinSessionAutoplayOverlay();
@@ -8714,7 +9127,7 @@
     }
 
     setNativeLoading(true, '⏳ Carregando mídia no Player Personalizado...');
-    nativeVideo.src = url;
+    nativeVideo.src = withMainPlayerStreamChunk(url);
     nativeVideo.load();
     finalizeSynchronizedLoad();
   }
@@ -8874,6 +9287,13 @@
     audioTracksListContainer.querySelectorAll('button').forEach((btn) => {
       btn.addEventListener('click', () => {
         const idx = Number(btn.dataset.trackIdx) || 0;
+        if (isPortugueseTrackAwaitingConversion(diag, idx)) {
+          // Escolher PT antes da conversão não muda nada no navegador; explica em vez de ficar calado.
+          showAudioDiagBanner(PREPARING_PORTUGUESE_HTML, false);
+          if (fileId && preparedAudioWatchFileId !== fileId) startPreparedAudioWatch(fileId, null);
+          if (nativeSourcesDrawer) nativeSourcesDrawer.classList.add('hidden');
+          return;
+        }
         activeAudioTrackIndex = idx;
         const selectedTrackObj = tracks[idx] ? tracks[idx].rawTrack : null;
         saveAudioTrackForMovie(fileId, idx, selectedTrackObj);
@@ -8895,8 +9315,74 @@
     });
   }
 
+  // Enquanto o robô converte o português (AC-3/E-AC-3), o player confere a cada minuto e troca sozinho.
+  let preparedAudioWatchTimer = null;
+  let preparedAudioWatchFileId = null;
+
+  function stopPreparedAudioWatch() {
+    if (preparedAudioWatchTimer) clearTimeout(preparedAudioWatchTimer);
+    preparedAudioWatchTimer = null;
+    preparedAudioWatchFileId = null;
+  }
+
+  function startPreparedAudioWatch(fileId, abortSignal) {
+    stopPreparedAudioWatch();
+    if (!fileId) return;
+    preparedAudioWatchFileId = fileId;
+    const startedAt = Date.now();
+    const stillWatching = () =>
+      preparedAudioWatchFileId === fileId && !(abortSignal && abortSignal.aborted) && Date.now() - startedAt < 4 * 60 * 60 * 1000;
+    const tick = async () => {
+      preparedAudioWatchTimer = null;
+      if (!stillWatching()) return;
+      try {
+        const res = await fetch(`/api/videos/${encodeURIComponent(fileId)}/diagnostics?t=${Date.now()}`, { cache: 'no-store' });
+        const diag = res.ok ? await res.json() : null;
+        if (!stillWatching()) return;
+        if (diag && diag.portugueseStatus === 'prepared' && diag.requiresSidecarAudio) {
+          stopPreparedAudioWatch();
+          clientDiagnosticsCache.set(fileId, diag);
+          currentDiagnostics = diag;
+          const savedPref = getSavedAudioTrackForMovie(fileId);
+          activeAudioTrackIndex = selectPreferredAudioTrackIndex(diag, {
+            savedTrackIndex: savedPref ? savedPref.trackIndex : null,
+            savedLanguage: savedPref ? savedPref.language : null,
+            preferredLang: getPreferredAudioLang(),
+            defaultAudioTrack: null
+          });
+          renderAudioTrackOptions(diag, fileId);
+          hideAudioDiagBanner();
+          if (diag.browserVideoSupported !== false && attachCompatSidecarAudio(fileId, activeAudioTrackIndex, diag)) {
+            showAudioDiagBanner('✅ <strong>O áudio em português ficou pronto</strong> e o player já trocou para ele.', false);
+            setTimeout(() => {
+              if (nativeAudioDiagDesc && /ficou pronto/.test(nativeAudioDiagDesc.textContent || '')) hideAudioDiagBanner();
+            }, 8000);
+          }
+          return;
+        }
+      } catch (_) {}
+      if (stillWatching()) preparedAudioWatchTimer = setTimeout(tick, 60000);
+    };
+    preparedAudioWatchTimer = setTimeout(tick, 60000);
+  }
+
+  function isPortugueseTrackAwaitingConversion(diag, idx) {
+    if (!diag || diag.portugueseStatus !== 'needs_conversion' || !Array.isArray(diag.audioTracks)) return false;
+    const track = diag.audioTracks.find((t, i) => (Number.isInteger(t.trackIndex) ? t.trackIndex : i) === idx) || diag.audioTracks[idx];
+    return Boolean(
+      track &&
+        /^(pt|por)/i.test(String(track.language || '')) &&
+        track.delivery &&
+        track.delivery.mode === 'unavailable'
+    );
+  }
+
+  const PREPARING_PORTUGUESE_HTML =
+    '🔄 <strong>O áudio em português deste filme está sendo convertido.</strong> Leva uns 15 a 30 minutos depois do envio. Enquanto isso toca a faixa compatível, e o player troca para português sozinho quando ficar pronto, sem precisar recarregar.';
+
   async function probeAndApplyAudioDiagnostics(fileId, initialPlayback, abortSignal) {
     hideAudioDiagBanner();
+    stopPreparedAudioWatch();
     activeAudioTrackIndex = 0;
     if (!fileId) return;
 
@@ -8908,7 +9394,8 @@
         });
         if (!res.ok) return;
         diag = await res.json();
-        clientDiagnosticsCache.set(fileId, diag);
+        // Português ainda em conversão: não guardar, para a próxima abertura já pegar o áudio pronto.
+        if (diag && diag.portugueseStatus !== 'needs_conversion') clientDiagnosticsCache.set(fileId, diag);
       }
       if (abortSignal && abortSignal.aborted) return;
       currentDiagnostics = diag;
@@ -8942,10 +9429,8 @@
       );
       if (diag.portugueseStatus === 'needs_conversion' && !diag.requiresSidecarAudio) {
         // Português em AC-3/E-AC-3 ainda não convertido pelo robô de áudio: avisa em vez de fingir que é PT.
-        showAudioDiagBanner(
-          '🔄 <strong>O áudio em português deste filme ainda está sendo preparado.</strong> Enquanto isso, toca a faixa compatível. Volte em alguns minutos.',
-          false
-        );
+        showAudioDiagBanner(PREPARING_PORTUGUESE_HTML, false);
+        startPreparedAudioWatch(fileId, abortSignal);
       }
       if (allTracksUnsupported && !hasAnyCompatFallback) {
         showAudioDiagBanner(
@@ -9090,6 +9575,9 @@
     setNativeError('');
     hideAudioDiagBanner();
     stopCompatSidecarAudio();
+    if (typeof resetSeekPreviewCaptureState === 'function') {
+      resetSeekPreviewCaptureState();
+    }
     if (audioDecodeCheckTimer) {
       clearTimeout(audioDecodeCheckTimer);
       audioDecodeCheckTimer = null;
@@ -9582,7 +10070,7 @@
       return;
     }
 
-    const nudgeThreshold = Math.abs(nativeVideo.playbackRate - baseRate) > 0.005 ? 0.04 : SYNC_DRIFT_DEADBAND_SEC;
+    const nudgeThreshold = Math.abs(nativeVideo.playbackRate - baseRate) > 0.005 ? SYNC_FINE_STOP_SEC : SYNC_FINE_START_SEC;
     const needsHardSeek =
       (forceImmediateSeek && absDrift >= 0.04) ||
       absDrift > SYNC_DRIFT_HARD_SEEK_SEC;
@@ -9604,9 +10092,8 @@
       }
       if (token !== activeLoadSeq || (roomState?.playback && roomState.playback.status !== 'playing')) return;
     } else if (absDrift >= nudgeThreshold && absDrift <= SYNC_DRIFT_HARD_SEEK_SEC) {
-      const nudgeMultiplier = drift < 0 ? SYNC_NUDGE_FAST_MULTIPLIER : SYNC_NUDGE_SLOW_MULTIPLIER;
-      const targetRate = Number((baseRate * nudgeMultiplier).toFixed(3));
-      if (Math.abs(nativeVideo.playbackRate - targetRate) > 0.005) {
+      const targetRate = fineCorrectionRate(drift, baseRate);
+      if (Math.abs(nativeVideo.playbackRate - targetRate) > 0.004) {
         nativeVideo.playbackRate = targetRate;
       }
     } else {
@@ -9892,17 +10379,858 @@
     }
   });
 
+  const SEEK_PREVIEW_CACHE_MAX = 140;
+  const SEEK_PREVIEW_CANVAS_MAX_W = 240;
+  const SEEK_PREVIEW_CANVAS_MAX_H = 135;
+  const SEEK_PREVIEW_DEBOUNCE_MS = 120;
+  const SEEK_PREVIEW_LOAD_TIMEOUT_MS = 25000;
+  const SEEK_PREVIEW_SEEK_TIMEOUT_MS = 12000;
+  const SEEK_PREVIEW_MAX_FAILURES = 5;
+  // Nunca deixa a prévia presa em "Carregando cena...": depois deste tempo mostra o quadro mais próximo ou só o tempo.
+  const SEEK_PREVIEW_WATCHDOG_MS = 2500;
+  const SEEK_PREVIEW_PREWARM_DELAY_MS = 1000;
+  const SEEK_PREVIEW_PLAYBACK_SNAPSHOT_INTERVAL_MS = 15000;
+
   let thumbFetchDebounceTimer = null;
+  let seekPreviewPrewarmTimer = null;
+  let lastPlaybackSnapshotMs = 0;
+  let pendingThumbDebounceKey = '';
+  let seekPreviewWatchdogTimer = null;
   let lastPreviewSnappedSec = -1;
   let lastPreviewFileId = '';
+  let lastPreviewHoverTimeSec = -1;
+  let isSeekPreviewTooltipVisible = false;
+
+  let seekPreviewVideoEl = null;
+  let seekPreviewVideoSrc = '';
+  let seekPreviewVideoFileId = '';
+  let seekPreviewVideoReady = false;
+  let seekPreviewVideoLoadingPromise = null;
+  let seekPreviewVideoBusy = false;
+  let seekPreviewActiveCaptureKey = '';
+  let seekPreviewPendingJob = null;
+  let seekPreviewCaptureToken = 0;
+  let seekPreviewCanvas = null;
+  const seekPreviewFailureCountByFile = new Map();
+  const seekPreviewUnsupportedFiles = new Set();
+
+  // Prévias densas da barra (estilo Netflix): pacote com um quadro a cada 10 s gerado pelo robô de prévias.
+  // É baixado assim que o filme abre; o hover só troca a imagem, sem buscar nada no Drive.
+  const TRICKPLAY_MAX_FILES = 3;
+  const TRICKPLAY_RETRY_MISSING_MS = 5 * 60 * 1000;
+  const trickplayByFile = new Map();
+
+  function getTrickplayStore(fileId) {
+    const entry = fileId ? trickplayByFile.get(fileId) : null;
+    return entry && entry.store ? entry.store : null;
+  }
+
+  function applyTrickplayAspect(store) {
+    if (!seekPreviewTooltip || !store || !store.header) return;
+    const w = Number(store.header.width) || 0;
+    const h = Number(store.header.height) || 0;
+    if (w > 0 && h > 0) {
+      // Mantém a proporção do filme (2.39:1, 16:9...) sem cortar as laterais da cena.
+      const ratio = Math.min(2.4, Math.max(1.33, w / h));
+      seekPreviewTooltip.style.setProperty('--seek-preview-ar', String(ratio));
+    }
+  }
+
+  function refreshVisibleTrickplayPreview(fileId) {
+    if (!isSeekPreviewTooltipVisible || lastPreviewFileId !== fileId || lastPreviewHoverTimeSec < 0) return;
+    const store = getTrickplayStore(fileId);
+    if (!store) return;
+    const showingTrickplay = Boolean(seekPreviewImg && !seekPreviewImg.classList.contains('hidden') &&
+      String(seekPreviewImg.src || '').startsWith('blob:'));
+    const shownIndex = showingTrickplay ? seekPreviewImg.dataset.tileIndex : undefined;
+    const hit = store.lookup(lastPreviewHoverTimeSec);
+    if (hit && hit.url && String(hit.index) !== shownIndex) {
+      showSeekPreviewImage(hit.url, fileId, { tileIndex: hit.index, tileTimestamp: hit.time });
+    }
+  }
+
+  function ensureTrickplayForFile(fileId) {
+    const driveId = extractDriveFileId(fileId) || fileId;
+    if (!driveId || !/^[a-zA-Z0-9_-]{10,}$/.test(driveId)) return;
+    if (!window.CineTrickplay || typeof window.CineTrickplay.loadTrickplay !== 'function') return;
+    const existing = trickplayByFile.get(driveId);
+    if (existing) {
+      if (existing.status !== 'missing' && existing.status !== 'error') return;
+      if (Date.now() - existing.at < TRICKPLAY_RETRY_MISSING_MS) return;
+    }
+    const entry = { status: 'loading', store: null, at: Date.now() };
+    trickplayByFile.set(driveId, entry);
+    while (trickplayByFile.size > TRICKPLAY_MAX_FILES) {
+      const oldestKey = trickplayByFile.keys().next().value;
+      const oldest = trickplayByFile.get(oldestKey);
+      if (oldest && oldest.store) oldest.store.dispose();
+      trickplayByFile.delete(oldestKey);
+    }
+    window.CineTrickplay.loadTrickplay(`/api/videos/${encodeURIComponent(driveId)}/trickplay.bin`, {
+      onProgress: (store) => {
+        if (trickplayByFile.get(driveId) !== entry) return;
+        if (!entry.store) {
+          entry.store = store;
+          applyTrickplayAspect(store);
+        }
+        entry.status = store.complete() ? 'ready' : 'streaming';
+        refreshVisibleTrickplayPreview(driveId);
+      }
+    }).then((result) => {
+      if (!result || !result.store) {
+        entry.status = 'missing';
+        entry.at = Date.now();
+        return null;
+      }
+      return result.done.then(() => {
+        entry.status = 'ready';
+        refreshVisibleTrickplayPreview(driveId);
+      });
+    }).catch(() => {
+      // Pacote interrompido: o que já chegou continua valendo; sem nada, volta para a captura antiga.
+      entry.status = entry.store && entry.store.size() > 0 ? 'ready' : 'error';
+      entry.at = Date.now();
+    });
+  }
+
+  function tryShowTrickplayPreview(fileId, targetSec) {
+    const store = getTrickplayStore(extractDriveFileId(fileId) || fileId);
+    if (!store) return false;
+    const hit = store.lookup(targetSec);
+    if (!hit || !hit.url) return false;
+    showSeekPreviewImage(hit.url, fileId, { tileIndex: hit.index, tileTimestamp: hit.time });
+    return true;
+  }
+
+  let seekPreviewStoryboardPollTimer = null;
+
+  function isDenseStoryboardMeta(meta) {
+    if (!meta || meta.available === false || !meta.spriteUrl) return false;
+    if (meta.dense === true) return true;
+    const tilesCount = Array.isArray(meta.tiles) ? meta.tiles.length : 0;
+    const gridCount = (Number(meta.cols) || 0) * (Number(meta.rows) || 0);
+    return Math.max(tilesCount, gridCount) >= 24;
+  }
+
+  // Renderização GPU 0 ms estilo Netflix/Prime Video via CSS background-position (sem recodificar canvas).
+  function showSeekPreviewSpriteTile(fileId, targetSec, meta) {
+    if (!seekPreviewSprite || !seekPreviewPlaceholder || !meta || !meta.spriteUrl) return null;
+    const img = clientSpriteImageCache.get(fileId);
+    if (!img || img === 'loading' || img === 'error' || !img.naturalWidth || !img.naturalHeight) return null;
+
+    const cols = Math.max(1, Number(meta.cols) || 2);
+    const rows = Math.max(1, Number(meta.rows) || 2);
+    const tiles = Array.isArray(meta.tiles) ? meta.tiles : [];
+    const totalGrid = cols * rows;
+    const count = Math.min(totalGrid, Math.max(1, Number(meta.count) || (tiles.length > 0 ? tiles.length : totalGrid)));
+    const dur = Math.max(1, Number(meta.duration) || getEffectiveDuration() || 1);
+
+    let chosenIdx = 0;
+    let tileTime = 0;
+    if (tiles.length > 0) {
+      let bestTile = tiles[0];
+      let bestIdx = typeof bestTile.tileIndex === 'number' ? bestTile.tileIndex : 0;
+      let bestDelta = Math.abs((bestTile.t || 0) - targetSec);
+      for (let i = 1; i < tiles.length; i += 1) {
+        const d = Math.abs((tiles[i].t || 0) - targetSec);
+        if (d < bestDelta) {
+          bestDelta = d;
+          bestTile = tiles[i];
+          bestIdx = typeof tiles[i].tileIndex === 'number' ? tiles[i].tileIndex : i;
+        }
+      }
+      chosenIdx = Math.min(totalGrid - 1, Math.max(0, bestIdx));
+      tileTime = typeof bestTile.t === 'number' ? bestTile.t : 0;
+    } else {
+      chosenIdx = Math.min(count - 1, Math.max(0, Math.floor((targetSec / dur) * count)));
+      tileTime = Math.round(((chosenIdx + 0.5) / count) * dur);
+    }
+
+    const col = chosenIdx % cols;
+    const row = Math.floor(chosenIdx / cols);
+    const posX = cols > 1 ? (col / (cols - 1)) * 100 : 0;
+    const posY = rows > 1 ? (row / (rows - 1)) * 100 : 0;
+
+    if (seekPreviewSprite.dataset.spriteUrl !== meta.spriteUrl) {
+      seekPreviewSprite.style.backgroundImage = `url("${meta.spriteUrl.replace(/"/g, '%22')}")`;
+      seekPreviewSprite.dataset.spriteUrl = meta.spriteUrl;
+    }
+    seekPreviewSprite.style.backgroundSize = `${cols * 100}% ${rows * 100}%`;
+    seekPreviewSprite.style.backgroundPosition = `${posX}% ${posY}%`;
+    seekPreviewSprite.dataset.previewFileId = String(fileId || '');
+    seekPreviewSprite.dataset.tileIndex = String(chosenIdx);
+    seekPreviewSprite.dataset.tileTimestamp = String(tileTime);
+
+    clearSeekPreviewWatchdog();
+    seekPreviewSprite.classList.remove('hidden');
+    if (seekPreviewImg) seekPreviewImg.classList.add('hidden');
+    seekPreviewPlaceholder.classList.add('hidden');
+
+    return {
+      tileIndex: chosenIdx,
+      tileTime,
+      deltaSec: Math.abs(tileTime - targetSec),
+      dense: isDenseStoryboardMeta(meta)
+    };
+  }
+
+  function showSeekPreviewImage(srcUrl, fileId, attrs = {}) {
+    if (!seekPreviewImg || !seekPreviewPlaceholder || !srcUrl) return;
+    if (seekPreviewSprite) seekPreviewSprite.classList.add('hidden');
+    seekPreviewImg.dataset.previewFileId = String(fileId || '');
+    if (attrs.tileIndex !== undefined) {
+      seekPreviewImg.dataset.tileIndex = String(attrs.tileIndex);
+    } else {
+      delete seekPreviewImg.dataset.tileIndex;
+    }
+    if (attrs.tileTimestamp !== undefined) {
+      seekPreviewImg.dataset.tileTimestamp = String(attrs.tileTimestamp);
+    } else {
+      delete seekPreviewImg.dataset.tileTimestamp;
+    }
+    clearSeekPreviewWatchdog();
+    seekPreviewImg.src = srcUrl;
+    seekPreviewImg.classList.remove('hidden');
+    seekPreviewPlaceholder.classList.add('hidden');
+  }
+
+  function showSeekPreviewPlaceholder(text = 'Prévia da cena') {
+    if (seekPreviewSprite) {
+      seekPreviewSprite.classList.add('hidden');
+      delete seekPreviewSprite.dataset.previewFileId;
+    }
+    if (seekPreviewImg) {
+      seekPreviewImg.classList.add('hidden');
+      seekPreviewImg.removeAttribute('src');
+      delete seekPreviewImg.dataset.previewFileId;
+      delete seekPreviewImg.dataset.tileIndex;
+      delete seekPreviewImg.dataset.tileTimestamp;
+    }
+    if (seekPreviewPlaceholder) {
+      seekPreviewPlaceholder.classList.remove('hidden');
+    }
+    if (seekPreviewStatusText) {
+      seekPreviewStatusText.textContent = text;
+    }
+  }
+
+  if (seekPreviewImg && !seekPreviewImg.dataset.errorBound) {
+    seekPreviewImg.dataset.errorBound = '1';
+    seekPreviewImg.addEventListener('error', () => {
+      showSeekPreviewPlaceholder('Prévia de tempo');
+    });
+  }
+
+  function cachePreviewFrame(cacheKey, dataUrl) {
+    if (!cacheKey || !dataUrl) return;
+    if (clientThumbFrameCache.has(cacheKey)) {
+      clientThumbFrameCache.delete(cacheKey);
+    }
+    clientThumbFrameCache.set(cacheKey, dataUrl);
+    while (clientThumbFrameCache.size > SEEK_PREVIEW_CACHE_MAX) {
+      const oldestKey = clientThumbFrameCache.keys().next().value;
+      const oldestVal = clientThumbFrameCache.get(oldestKey);
+      clientThumbFrameCache.delete(oldestKey);
+      if (typeof oldestVal === 'string' && oldestVal.startsWith('blob:')) {
+        try { URL.revokeObjectURL(oldestVal); } catch (_) {}
+      }
+    }
+  }
+
+  function verifyImageUrl(url) {
+    return new Promise((resolve) => {
+      if (!url) return resolve(false);
+      const probe = new Image();
+      probe.onload = () => resolve(Boolean(probe.naturalWidth > 0 && probe.naturalHeight > 0));
+      probe.onerror = () => resolve(false);
+      probe.src = url;
+    });
+  }
+
+  function resolvePreviewStreamUrl(fileId) {
+    const driveId = extractDriveFileId(fileId);
+    const directStream = driveId ? `/api/videos/${encodeURIComponent(driveId)}/stream?chunkMB=4` : '';
+    const rawCandidate =
+      activeCustomStreamUrl ||
+      (nativeVideo && (nativeVideo.currentSrc || nativeVideo.src)) ||
+      directStream;
+    // HLS, blob: (MSE) ou outra origem não servem para capturar quadro: usa o stream do Drive na mesma origem.
+    if (!rawCandidate || /\.m3u8(\?|$)/i.test(rawCandidate) || /^blob:/i.test(rawCandidate)) return directStream;
+    try {
+      const parsed = new URL(rawCandidate, window.location.origin);
+      if (parsed.origin !== window.location.origin) return directStream;
+      if (/^\/api\/(videos\/[a-zA-Z0-9_-]+\/stream|gdrive\/stream\/[a-zA-Z0-9_-]+)$/.test(parsed.pathname)) {
+        parsed.searchParams.set('chunkMB', '4');
+      }
+      return `${parsed.pathname}${parsed.search}`;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function drawVideoFrameToDataUrl(videoEl) {
+    if (!videoEl || videoEl.readyState < 2 || !videoEl.videoWidth || !videoEl.videoHeight) {
+      return null;
+    }
+    try {
+      const vw = videoEl.videoWidth;
+      const vh = videoEl.videoHeight;
+      const scale = Math.min(SEEK_PREVIEW_CANVAS_MAX_W / vw, SEEK_PREVIEW_CANVAS_MAX_H / vh, 1);
+      const cw = Math.max(80, Math.round(vw * scale));
+      const ch = Math.max(45, Math.round(vh * scale));
+      if (!seekPreviewCanvas) {
+        seekPreviewCanvas = document.createElement('canvas');
+      }
+      if (seekPreviewCanvas.width !== cw) seekPreviewCanvas.width = cw;
+      if (seekPreviewCanvas.height !== ch) seekPreviewCanvas.height = ch;
+      const ctx = seekPreviewCanvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(videoEl, 0, 0, cw, ch);
+      const dataUrl = seekPreviewCanvas.toDataURL('image/jpeg', 0.82);
+      if (!dataUrl || !dataUrl.startsWith('data:image/jpeg;base64,') || dataUrl.length < 300) {
+        return null;
+      }
+      return dataUrl;
+    } catch (err) {
+      if (err && err.name === 'SecurityError') {
+        return 'SECURITY_ERROR';
+      }
+      return null;
+    }
+  }
+
+  function getActivePreviewFileId() {
+    return (
+      (roomState &&
+        roomState.media &&
+        (roomState.media.driveFileId ||
+          extractDriveFileId(
+            roomState.media.rawUrl ||
+              roomState.media.streamUrl ||
+              roomState.media.mediaUrl ||
+              roomState.media.recommendedCustomPlayerUrl
+          ))) ||
+      extractDriveFileId(activeCustomStreamUrl) ||
+      activeCustomStreamUrl ||
+      ''
+    );
+  }
+
+  function findNearestCachedPreviewFrame(fileId, targetSec, maxDeltaSec = 90) {
+    if (!fileId) return null;
+    const prefix = `${fileId}:`;
+    let bestDataUrl = null;
+    let bestDelta = Infinity;
+    let bestSec = -1;
+    for (const [key, val] of clientThumbFrameCache.entries()) {
+      if (!key.startsWith(prefix)) continue;
+      if (!val || val === 'loading' || val === 'error') continue;
+      const sec = Number(key.slice(prefix.length));
+      if (!Number.isFinite(sec)) continue;
+      const delta = Math.abs(sec - targetSec);
+      if (delta <= maxDeltaSec && delta < bestDelta) {
+        bestDelta = delta;
+        bestDataUrl = val;
+        bestSec = sec;
+      }
+    }
+    return bestDataUrl ? { dataUrl: bestDataUrl, tileTime: bestSec, deltaSec: bestDelta } : null;
+  }
+
+  function resetSeekPreviewCaptureState() {
+    seekPreviewCaptureToken += 1;
+    if (thumbFetchDebounceTimer) {
+      clearTimeout(thumbFetchDebounceTimer);
+      thumbFetchDebounceTimer = null;
+    }
+    if (seekPreviewPrewarmTimer) {
+      clearTimeout(seekPreviewPrewarmTimer);
+      seekPreviewPrewarmTimer = null;
+    }
+    if (seekPreviewStoryboardPollTimer) {
+      clearTimeout(seekPreviewStoryboardPollTimer);
+      seekPreviewStoryboardPollTimer = null;
+    }
+    lastPlaybackSnapshotMs = 0;
+    pendingThumbDebounceKey = '';
+    seekPreviewPendingJob = null;
+    seekPreviewActiveCaptureKey = '';
+    seekPreviewVideoBusy = false;
+    seekPreviewVideoReady = false;
+    seekPreviewVideoLoadingPromise = null;
+    lastPreviewFileId = '';
+    lastPreviewSnappedSec = -1;
+    lastPreviewHoverTimeSec = -1;
+
+    if (seekPreviewVideoEl) {
+      try {
+        seekPreviewVideoEl.pause();
+        seekPreviewVideoEl.removeAttribute('src');
+        seekPreviewVideoEl.load();
+      } catch (_) {}
+      seekPreviewVideoEl = null;
+    }
+    seekPreviewVideoSrc = '';
+    seekPreviewVideoFileId = '';
+    hideSeekPreviewTooltip();
+    showSeekPreviewPlaceholder('Prévia da cena');
+  }
+
+  function ensureSeekPreviewVideoLoaded(fileId, streamUrl, token) {
+    if (
+      seekPreviewVideoEl &&
+      seekPreviewVideoReady &&
+      !seekPreviewVideoEl.error &&
+      seekPreviewVideoFileId === fileId &&
+      seekPreviewVideoSrc === streamUrl
+    ) {
+      return Promise.resolve(seekPreviewVideoEl);
+    }
+    if (
+      seekPreviewVideoLoadingPromise &&
+      seekPreviewVideoFileId === fileId &&
+      seekPreviewVideoSrc === streamUrl
+    ) {
+      return seekPreviewVideoLoadingPromise;
+    }
+
+    if (seekPreviewVideoEl) {
+      try {
+        seekPreviewVideoEl.pause();
+        seekPreviewVideoEl.removeAttribute('src');
+        seekPreviewVideoEl.load();
+      } catch (_) {}
+    }
+
+    const v = document.createElement('video');
+    v.muted = true;
+    v.defaultMuted = true;
+    v.volume = 0;
+    v.playsInline = true;
+    v.preload = 'metadata';
+    v.setAttribute('playsinline', '');
+    v.setAttribute('muted', '');
+
+    seekPreviewVideoEl = v;
+    seekPreviewVideoFileId = fileId;
+    seekPreviewVideoSrc = streamUrl;
+    seekPreviewVideoReady = false;
+
+    const loadPromise = new Promise((resolve, reject) => {
+      let settled = false;
+      let timer = null;
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        v.removeEventListener('loadedmetadata', onReady);
+        v.removeEventListener('loadeddata', onReady);
+        v.removeEventListener('error', onError);
+      };
+      const onReady = () => {
+        if (settled) return;
+        if (token !== seekPreviewCaptureToken || seekPreviewVideoEl !== v) {
+          settled = true;
+          cleanup();
+          reject(new Error('Preview aborted'));
+          return;
+        }
+        if (v.readyState >= 1 && Number.isFinite(v.duration) && v.duration > 0) {
+          settled = true;
+          cleanup();
+          seekPreviewVideoReady = true;
+          resolve(v);
+        }
+      };
+      const onError = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        seekPreviewVideoReady = false;
+        if (seekPreviewVideoLoadingPromise === loadPromise) seekPreviewVideoLoadingPromise = null;
+        const code = v.error ? v.error.code : 0;
+        const err = new Error(`Preview video load error (${code})`);
+        err.fatalMedia = code === 3 || code === 4;
+        reject(err);
+      };
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        seekPreviewVideoReady = false;
+        if (seekPreviewVideoLoadingPromise === loadPromise) seekPreviewVideoLoadingPromise = null;
+        reject(new Error('Preview video metadata timeout'));
+      }, SEEK_PREVIEW_LOAD_TIMEOUT_MS);
+
+      v.addEventListener('loadedmetadata', onReady);
+      v.addEventListener('loadeddata', onReady);
+      v.addEventListener('error', onError);
+      v.src = streamUrl;
+      v.load();
+    });
+
+    seekPreviewVideoLoadingPromise = loadPromise;
+    return loadPromise;
+  }
+
+  function waitNextPaintOrTimeout(ms = 45) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      setTimeout(finish, ms);
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => finish());
+      }
+    });
+  }
+
+  async function seekAndCapturePreviewFrame(videoEl, targetSec, token) {
+    if (!videoEl || token !== seekPreviewCaptureToken) return null;
+    const dur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 0;
+    if (dur <= 0) return null;
+
+    const minT = Math.min(0.5, dur * 0.05);
+    const maxT = Math.max(minT, dur - 0.5);
+    const clampedTarget = Math.min(maxT, Math.max(minT, Number(targetSec) || 0));
+
+    if (
+      Math.abs((videoEl.currentTime || 0) - clampedTarget) < 0.2 &&
+      videoEl.readyState >= 2 &&
+      videoEl.videoWidth > 0
+    ) {
+      return drawVideoFrameToDataUrl(videoEl);
+    }
+
+    const seekOk = await new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        videoEl.removeEventListener('seeked', onSeeked);
+        videoEl.removeEventListener('loadeddata', onData);
+        videoEl.removeEventListener('canplay', onData);
+        videoEl.removeEventListener('error', onErr);
+      };
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(ok);
+      };
+      let seekedFired = false;
+      const tryComplete = () => {
+        if (token !== seekPreviewCaptureToken) return finish(false);
+        if (seekedFired && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+          finish(true);
+        }
+      };
+      const onSeeked = () => {
+        seekedFired = true;
+        tryComplete();
+      };
+      const onData = () => {
+        tryComplete();
+      };
+      const onErr = () => finish(false);
+
+      timer = setTimeout(() => {
+        if (token === seekPreviewCaptureToken && seekedFired && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+          finish(true);
+        } else {
+          finish(false);
+        }
+      }, SEEK_PREVIEW_SEEK_TIMEOUT_MS);
+
+      videoEl.addEventListener('seeked', onSeeked);
+      videoEl.addEventListener('loadeddata', onData);
+      videoEl.addEventListener('canplay', onData);
+      videoEl.addEventListener('error', onErr);
+
+      try {
+        // Com preload="metadata", o MultiBufferDataSource do Chromium aborta cada resposta após 128 KB,
+        // causando 10+ requisições Range sequenciais em clusters MKV. Alternar para "auto" durante o seek
+        // permite ler o bloco ?chunkMB=2 inteiro em 1 única requisição (~1.5s).
+        videoEl.preload = 'auto';
+        videoEl.currentTime = clampedTarget;
+      } catch (_) {
+        finish(false);
+      }
+    });
+
+    try {
+      videoEl.preload = 'metadata';
+    } catch (_) {}
+
+    if (!seekOk || token !== seekPreviewCaptureToken) return null;
+    await waitNextPaintOrTimeout(45);
+    if (token !== seekPreviewCaptureToken) return null;
+    return drawVideoFrameToDataUrl(videoEl);
+  }
+
+  function canPrewarmSeekPreview() {
+    return Boolean(
+      !isLoadSequenceActive &&
+        nativeVideo &&
+        nativeVideo.readyState >= 2 &&
+        !nativeVideo.seeking &&
+        playerState !== 'loading' &&
+        playerState !== 'seeking' &&
+        playerState !== 'error'
+    );
+  }
+
+  function canCaptureHoverPreview() {
+    // O vídeo oculto da prévia é independente do player principal: só espera a carga inicial do filme.
+    return !isLoadSequenceActive;
+  }
+
+  function scheduleSeekPreviewPrewarm() {
+    if (seekPreviewVideoReady || seekPreviewVideoLoadingPromise || seekPreviewPrewarmTimer) return;
+    if (!canPrewarmSeekPreview()) return;
+    const fileId = getActivePreviewFileId();
+    if (!fileId || seekPreviewUnsupportedFiles.has(fileId)) return;
+    // Se já existe storyboard denso estilo Netflix (ou ainda estamos consultando), não gasta banda abrindo um 2º <video>.
+    const existingMeta = clientThumbMetaCache.get(fileId);
+    if (isDenseStoryboardMeta(existingMeta)) return;
+    const streamUrl = resolvePreviewStreamUrl(fileId);
+    if (!streamUrl) return;
+    const token = seekPreviewCaptureToken;
+
+    seekPreviewPrewarmTimer = setTimeout(() => {
+      seekPreviewPrewarmTimer = null;
+      if (token !== seekPreviewCaptureToken) return;
+      if (seekPreviewVideoReady || seekPreviewVideoLoadingPromise) return;
+      if (!canPrewarmSeekPreview()) return;
+      const curFileId = getActivePreviewFileId();
+      if (isDenseStoryboardMeta(clientThumbMetaCache.get(curFileId))) return;
+      const curUrl = resolvePreviewStreamUrl(curFileId);
+      if (!curFileId || !curUrl || seekPreviewUnsupportedFiles.has(curFileId)) return;
+      ensureSeekPreviewVideoLoaded(curFileId, curUrl, token).catch(() => {});
+    }, SEEK_PREVIEW_PREWARM_DELAY_MS);
+  }
+
+  function maybeSnapshotCurrentPlaybackFrame() {
+    if (!nativeVideo || nativeVideo.paused || nativeVideo.seeking || nativeVideo.readyState < 2 || !nativeVideo.videoWidth) {
+      return;
+    }
+    const now = Date.now();
+    if (now - lastPlaybackSnapshotMs < SEEK_PREVIEW_PLAYBACK_SNAPSHOT_INTERVAL_MS) return;
+    const fileId = getActivePreviewFileId();
+    const dur = getEffectiveDuration();
+    if (!fileId || dur <= 0) return;
+    const meta = clientThumbMetaCache.get(fileId);
+    const step = (meta && meta.intervalSeconds) || (dur > 1800 ? 10 : 5);
+    const snapped = Math.max(0, Math.floor((nativeVideo.currentTime || 0) / step) * step);
+    const cacheKey = `${fileId}:${snapped}`;
+    const existing = clientThumbFrameCache.get(cacheKey);
+    if (existing && existing !== 'loading' && existing !== 'error') {
+      lastPlaybackSnapshotMs = now;
+      return;
+    }
+    const frame = drawVideoFrameToDataUrl(nativeVideo);
+    if (frame && frame !== 'SECURITY_ERROR') {
+      cachePreviewFrame(cacheKey, frame);
+      lastPlaybackSnapshotMs = now;
+    }
+  }
+
+  function retryVisibleSeekPreviewIfNeeded() {
+    if (!isSeekPreviewTooltipVisible || !lastPreviewFileId || lastPreviewHoverTimeSec < 0) return;
+    if (!canCaptureHoverPreview()) return;
+    const dur = getEffectiveDuration();
+    if (dur <= 0) return;
+    const meta = clientThumbMetaCache.get(lastPreviewFileId);
+    const intervalSec = (meta && meta.intervalSeconds) || (dur > 1800 ? 10 : 5);
+    requestSceneThumbnailFrame(lastPreviewFileId, lastPreviewHoverTimeSec, intervalSec);
+  }
+
+  if (nativeVideo) {
+    nativeVideo.addEventListener('loadedmetadata', () => {
+      retryVisibleSeekPreviewIfNeeded();
+    });
+    nativeVideo.addEventListener('loadeddata', () => {
+      scheduleSeekPreviewPrewarm();
+      retryVisibleSeekPreviewIfNeeded();
+    });
+    nativeVideo.addEventListener('canplay', () => {
+      scheduleSeekPreviewPrewarm();
+      retryVisibleSeekPreviewIfNeeded();
+    });
+    nativeVideo.addEventListener('playing', () => {
+      scheduleSeekPreviewPrewarm();
+      retryVisibleSeekPreviewIfNeeded();
+    });
+    nativeVideo.addEventListener('seeked', () => {
+      retryVisibleSeekPreviewIfNeeded();
+    });
+    nativeVideo.addEventListener('timeupdate', maybeSnapshotCurrentPlaybackFrame);
+  }
+
+  async function fetchServerThumbnailFallback(fileId, snapped, cacheKey, token) {
+    if (!fileId || token !== seekPreviewCaptureToken) return false;
+    const meta = clientThumbMetaCache.get(fileId);
+    if (meta && meta.available === false) return false;
+    if (clientThumbFrameCache.get(cacheKey) === 'loading' || clientThumbFrameCache.get(cacheKey) === 'error') {
+      return false;
+    }
+    clientThumbFrameCache.set(cacheKey, 'loading');
+    try {
+      const res = await fetch(`/api/videos/${encodeURIComponent(fileId)}/thumbnails/frame?t=${snapped}`);
+      if (!res.ok) throw new Error('Thumb unavailable');
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.startsWith('image/')) throw new Error('Non-image thumb response');
+      const blob = await res.blob();
+      if (!blob || blob.size < 100) throw new Error('Empty thumb');
+      const objectUrl = URL.createObjectURL(blob);
+      const valid = await verifyImageUrl(objectUrl);
+      if (!valid) {
+        try { URL.revokeObjectURL(objectUrl); } catch (_) {}
+        throw new Error('Undecodable thumb image');
+      }
+      if (token !== seekPreviewCaptureToken) {
+        try { URL.revokeObjectURL(objectUrl); } catch (_) {}
+        return false;
+      }
+      cachePreviewFrame(cacheKey, objectUrl);
+      if (isSeekPreviewTooltipVisible && lastPreviewFileId === fileId && lastPreviewSnappedSec === snapped) {
+        showSeekPreviewImage(objectUrl, fileId, { tileTimestamp: String(snapped) });
+      }
+      return true;
+    } catch (_) {
+      clientThumbFrameCache.set(cacheKey, 'error');
+      return false;
+    }
+  }
+
+  async function pumpSeekPreviewCaptureQueue() {
+    if (seekPreviewVideoBusy) return;
+    seekPreviewVideoBusy = true;
+
+    try {
+      while (seekPreviewPendingJob) {
+        const job = seekPreviewPendingJob;
+        seekPreviewPendingJob = null;
+
+        if (job.token !== seekPreviewCaptureToken) break;
+        if (!isSeekPreviewTooltipVisible) break;
+        if (!canCaptureHoverPreview()) break;
+        if (isDenseStoryboardMeta(clientThumbMetaCache.get(job.fileId))) {
+          showSeekPreviewSpriteTile(job.fileId, job.targetSec, clientThumbMetaCache.get(job.fileId));
+          continue;
+        }
+
+        const existing = clientThumbFrameCache.get(job.cacheKey);
+        if (existing && existing !== 'loading' && existing !== 'error') {
+          if (isSeekPreviewTooltipVisible && lastPreviewFileId === job.fileId && lastPreviewSnappedSec === job.snapped) {
+            showSeekPreviewImage(existing, job.fileId, { tileTimestamp: String(job.snapped) });
+          }
+          continue;
+        }
+
+        seekPreviewActiveCaptureKey = job.cacheKey;
+        let captured = null;
+
+        if (job.streamUrl && !seekPreviewUnsupportedFiles.has(job.fileId)) {
+          try {
+            const v = await ensureSeekPreviewVideoLoaded(job.fileId, job.streamUrl, job.token);
+            if (job.token !== seekPreviewCaptureToken) break;
+            // Se o usuário já moveu o cursor para outro tempo enquanto os metadados carregavam, pula direto para o alvo atual.
+            if (seekPreviewPendingJob) {
+              seekPreviewActiveCaptureKey = '';
+              continue;
+            }
+            if (!isSeekPreviewTooltipVisible) break;
+            const result = await seekAndCapturePreviewFrame(v, job.snapped, job.token);
+            if (result === 'SECURITY_ERROR') {
+              seekPreviewUnsupportedFiles.add(job.fileId);
+            } else if (result) {
+              captured = result;
+              seekPreviewFailureCountByFile.set(job.fileId, 0);
+            } else {
+              const fails = (seekPreviewFailureCountByFile.get(job.fileId) || 0) + 1;
+              seekPreviewFailureCountByFile.set(job.fileId, fails);
+              if (fails >= SEEK_PREVIEW_MAX_FAILURES) seekPreviewUnsupportedFiles.add(job.fileId);
+            }
+          } catch (err) {
+            if (job.token !== seekPreviewCaptureToken) break;
+            if (err && err.fatalMedia) {
+              seekPreviewUnsupportedFiles.add(job.fileId);
+            } else {
+              const fails = (seekPreviewFailureCountByFile.get(job.fileId) || 0) + 1;
+              seekPreviewFailureCountByFile.set(job.fileId, fails);
+              if (fails >= SEEK_PREVIEW_MAX_FAILURES) seekPreviewUnsupportedFiles.add(job.fileId);
+            }
+          }
+        }
+
+        if (captured && job.token === seekPreviewCaptureToken) {
+          cachePreviewFrame(job.cacheKey, captured);
+          const stillShowingPlaceholder = Boolean(
+            seekPreviewImg &&
+              (seekPreviewImg.classList.contains('hidden') || seekPreviewImg.dataset.previewFileId !== job.fileId)
+          );
+          if (
+            isSeekPreviewTooltipVisible &&
+            lastPreviewFileId === job.fileId &&
+            (lastPreviewSnappedSec === job.snapped || stillShowingPlaceholder)
+          ) {
+            showSeekPreviewImage(captured, job.fileId, { tileTimestamp: String(job.snapped) });
+          }
+        } else if (job.token === seekPreviewCaptureToken) {
+          const fallbackOk = await fetchServerThumbnailFallback(job.fileId, job.snapped, job.cacheKey, job.token);
+          if (!fallbackOk && isSeekPreviewTooltipVisible && lastPreviewFileId === job.fileId) {
+            showSeekPreviewFallback(job.fileId, lastPreviewHoverTimeSec);
+          }
+        }
+
+        seekPreviewActiveCaptureKey = '';
+      }
+    } finally {
+      seekPreviewActiveCaptureKey = '';
+      seekPreviewVideoBusy = false;
+      if (seekPreviewPendingJob && isSeekPreviewTooltipVisible && canCaptureHoverPreview()) {
+        pumpSeekPreviewCaptureQueue();
+      }
+    }
+  }
 
   function preloadSpriteImageForFile(fileId, spriteUrl) {
-    if (!fileId || !spriteUrl || clientSpriteImageCache.has(fileId)) return;
+    if (!fileId || !spriteUrl) return;
+    const cur = clientSpriteImageCache.get(fileId);
+    if (cur && cur !== 'error' && (cur === 'loading' || cur.dataset?.spriteUrl === spriteUrl)) return;
     clientSpriteImageCache.set(fileId, 'loading');
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    img.dataset.spriteUrl = spriteUrl;
+    try {
+      const resolved = new URL(spriteUrl, window.location.origin);
+      if (resolved.origin !== window.location.origin) {
+        img.crossOrigin = 'anonymous';
+      }
+    } catch (_) {}
     img.onload = () => {
-      clientSpriteImageCache.set(fileId, img);
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        clientSpriteImageCache.set(fileId, img);
+        if (
+          isSeekPreviewTooltipVisible &&
+          lastPreviewFileId === fileId &&
+          lastPreviewHoverTimeSec >= 0
+        ) {
+          const meta = clientThumbMetaCache.get(fileId);
+          if (isDenseStoryboardMeta(meta)) {
+            showSeekPreviewSpriteTile(fileId, lastPreviewHoverTimeSec, meta);
+          } else if (
+            seekPreviewImg &&
+            seekPreviewImg.classList.contains('hidden') &&
+            (!seekPreviewSprite || seekPreviewSprite.classList.contains('hidden'))
+          ) {
+            showSeekPreviewSpriteTile(fileId, lastPreviewHoverTimeSec, meta);
+          }
+        }
+      } else {
+        clientSpriteImageCache.set(fileId, 'error');
+      }
     };
     img.onerror = () => {
       clientSpriteImageCache.set(fileId, 'error');
@@ -9910,26 +11238,92 @@
     img.src = spriteUrl;
   }
 
-  async function preloadThumbnailMetaForVideo(fileId) {
+  function scheduleStoryboardUpgradePoll(fileId) {
+    if (!fileId || seekPreviewStoryboardPollTimer) return;
+    const token = seekPreviewCaptureToken;
+    seekPreviewStoryboardPollTimer = setTimeout(async () => {
+      seekPreviewStoryboardPollTimer = null;
+      if (token !== seekPreviewCaptureToken || getActivePreviewFileId() !== fileId) return;
+      if (isDenseStoryboardMeta(clientThumbMetaCache.get(fileId))) return;
+      await preloadThumbnailMetaForVideo(fileId, { forceRefresh: true });
+    }, 75000);
+  }
+
+  async function preloadThumbnailMetaForVideo(fileId, { forceRefresh = false } = {}) {
     if (!fileId) return;
+    ensureTrickplayForFile(fileId);
     const existing = clientThumbMetaCache.get(fileId);
-    if (existing) {
-      if (existing.spriteUrl) preloadSpriteImageForFile(fileId, existing.spriteUrl);
+    if (existing && !forceRefresh) {
+      if (existing.available !== false && existing.spriteUrl) {
+        preloadSpriteImageForFile(fileId, existing.spriteUrl);
+      }
       return;
     }
     try {
-      const res = await fetch(`/api/videos/${encodeURIComponent(fileId)}/thumbnails/meta`);
-      if (res.ok) {
+      const res = await fetch(`/api/videos/${encodeURIComponent(fileId)}/thumbnails/meta`, {
+        cache: forceRefresh ? 'no-store' : 'default'
+      });
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && contentType.includes('application/json')) {
         const meta = await res.json();
         clientThumbMetaCache.set(fileId, meta);
-        if (meta && meta.spriteUrl) {
+        if (meta && meta.available !== false && meta.spriteUrl) {
           preloadSpriteImageForFile(fileId, meta.spriteUrl);
+        }
+        if (isDenseStoryboardMeta(meta)) {
+          if (seekPreviewPrewarmTimer) {
+            clearTimeout(seekPreviewPrewarmTimer);
+            seekPreviewPrewarmTimer = null;
+          }
+          if (seekPreviewPendingJob && seekPreviewPendingJob.fileId === fileId) {
+            seekPreviewPendingJob = null;
+          }
+        } else if (meta?.previewRobot?.autoTrigger) {
+          scheduleStoryboardUpgradePoll(fileId);
         }
       }
     } catch (_) {}
   }
 
+  function clearSeekPreviewWatchdog() {
+    if (seekPreviewWatchdogTimer) {
+      clearTimeout(seekPreviewWatchdogTimer);
+      seekPreviewWatchdogTimer = null;
+    }
+  }
+
+  // Mostra o melhor substituto disponível: quadro já capturado mais próximo, bloco do sprite ou só o tempo.
+  function showSeekPreviewFallback(fileId, targetSec) {
+    if (!isSeekPreviewTooltipVisible || !seekPreviewImg || lastPreviewFileId !== fileId) return;
+    if (seekPreviewSprite && !seekPreviewSprite.classList.contains('hidden') && seekPreviewSprite.dataset.previewFileId === fileId) return;
+    if (!seekPreviewImg.classList.contains('hidden') && seekPreviewImg.dataset.previewFileId === fileId) return;
+    const meta = clientThumbMetaCache.get(fileId);
+    if (showSeekPreviewSpriteTile(fileId, targetSec, meta)) return;
+    const spriteMatch = renderSpriteTileForTimestamp(fileId, targetSec, meta);
+    if (spriteMatch && spriteMatch.dataUrl) {
+      showSeekPreviewImage(spriteMatch.dataUrl, fileId, { tileIndex: spriteMatch.tileIndex, tileTimestamp: spriteMatch.tileTime });
+      return;
+    }
+    const nearby = findNearestCachedPreviewFrame(fileId, targetSec, Infinity);
+    if (nearby && nearby.dataUrl) {
+      showSeekPreviewImage(nearby.dataUrl, fileId, { tileTimestamp: nearby.tileTime });
+      return;
+    }
+    showSeekPreviewPlaceholder('Prévia de tempo');
+  }
+
+  function armSeekPreviewWatchdog(fileId) {
+    clearSeekPreviewWatchdog();
+    seekPreviewWatchdogTimer = setTimeout(() => {
+      seekPreviewWatchdogTimer = null;
+      showSeekPreviewFallback(fileId, lastPreviewHoverTimeSec);
+    }, SEEK_PREVIEW_WATCHDOG_MS);
+  }
+
   function hideSeekPreviewTooltip() {
+    isSeekPreviewTooltipVisible = false;
+    clearSeekPreviewWatchdog();
+    seekPreviewPendingJob = null;
     if (seekPreviewTooltip) {
       seekPreviewTooltip.classList.add('hidden');
       seekPreviewTooltip.setAttribute('aria-hidden', 'true');
@@ -9938,6 +11332,7 @@
       clearTimeout(thumbFetchDebounceTimer);
       thumbFetchDebounceTimer = null;
     }
+    pendingThumbDebounceKey = '';
   }
 
   function renderSpriteTileForTimestamp(fileId, targetSec, meta) {
@@ -9972,9 +11367,11 @@
       canvas.height = tile.h || tileH;
       const ctx = canvas.getContext('2d');
       ctx.drawImage(img, tile.x || 0, tile.y || 0, tile.w || tileW, tile.h || tileH, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      if (!dataUrl || !dataUrl.startsWith('data:image/jpeg;base64,') || dataUrl.length < 300) return null;
       const tileTime = typeof tile.t === 'number' ? tile.t : 0;
       return {
-        dataUrl: canvas.toDataURL('image/jpeg', 0.85),
+        dataUrl,
         tileIndex: chosenIdx,
         tileTime,
         deltaSec: Math.abs(tileTime - targetSec)
@@ -9986,75 +11383,119 @@
 
   function requestSceneThumbnailFrame(fileId, targetSec, intervalSec) {
     if (!fileId || !seekPreviewImg || !seekPreviewPlaceholder) return;
+    if (!clientThumbMetaCache.has(fileId)) {
+      preloadThumbnailMetaForVideo(fileId);
+    }
+    const meta = clientThumbMetaCache.get(fileId);
+    if (meta && meta.available !== false && meta.spriteUrl) {
+      preloadSpriteImageForFile(fileId, meta.spriteUrl);
+    }
+
     const step = intervalSec || (getEffectiveDuration() > 1800 ? 10 : 5);
     const snapped = Math.max(0, Math.floor(targetSec / step) * step);
     const cacheKey = `${fileId}:${snapped}`;
 
-    if (lastPreviewFileId === fileId && lastPreviewSnappedSec === snapped) {
-      return;
-    }
     lastPreviewFileId = fileId;
     lastPreviewSnappedSec = snapped;
+    lastPreviewHoverTimeSec = targetSec;
 
-    const cached = clientThumbFrameCache.get(cacheKey);
-    if (cached && cached !== 'loading' && cached !== 'error') {
-      seekPreviewImg.src = cached;
-      seekPreviewImg.dataset.tileTimestamp = String(snapped);
-      seekPreviewImg.classList.remove('hidden');
-      seekPreviewPlaceholder.classList.add('hidden');
+    // Tier P: prévias densas do robô (0 ms). Enquanto o pacote ainda chega, mostra o quadro mais próximo
+    // e a troca para o exato acontece sozinha quando ele baixar (refreshVisibleTrickplayPreview).
+    const trickEntry = trickplayByFile.get(extractDriveFileId(fileId) || fileId);
+    if (tryShowTrickplayPreview(fileId, targetSec)) {
       return;
     }
+    if (!trickEntry) ensureTrickplayForFile(fileId);
 
-    const meta = clientThumbMetaCache.get(fileId);
-    if (meta && meta.spriteUrl && !clientSpriteImageCache.has(fileId)) {
-      preloadSpriteImageForFile(fileId, meta.spriteUrl);
-    }
-    const spriteMatch = renderSpriteTileForTimestamp(fileId, targetSec, meta);
-    if (spriteMatch && spriteMatch.dataUrl) {
-      seekPreviewImg.src = spriteMatch.dataUrl;
-      seekPreviewImg.dataset.tileIndex = String(spriteMatch.tileIndex);
-      seekPreviewImg.dataset.tileTimestamp = String(spriteMatch.tileTime);
-      seekPreviewImg.classList.remove('hidden');
-      seekPreviewPlaceholder.classList.add('hidden');
-      const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-      if (spriteMatch.deltaSec <= 180 || !isLocal) {
-        clientThumbFrameCache.set(cacheKey, spriteMatch.dataUrl);
+    // Storyboard leve do robô de previews (até 144 cenas, 0 ms via CSS): reserva enquanto o trickplay denso não chega
+    if (isDenseStoryboardMeta(meta)) {
+      const shown = showSeekPreviewSpriteTile(fileId, targetSec, meta);
+      if (shown) return;
+      // Storyboard ainda terminando de baixar (~200 ms): aguarda onload sem abrir 2º vídeo pesado
+      if (clientSpriteImageCache.get(fileId) === 'loading') {
+        if (
+          (!seekPreviewSprite || seekPreviewSprite.dataset.previewFileId !== fileId) &&
+          seekPreviewImg.dataset.previewFileId !== fileId
+        ) {
+          showSeekPreviewPlaceholder('Carregando cena...');
+          armSeekPreviewWatchdog(fileId);
+        }
         return;
       }
     }
 
-    if (thumbFetchDebounceTimer) clearTimeout(thumbFetchDebounceTimer);
-    
-    if (playerState === 'loading' || playerState === 'buffering' || playerState === 'processing') {
+    // Tier 0: quadro exato já em cache (0 ms)
+    const cached = clientThumbFrameCache.get(cacheKey);
+    if (cached && cached !== 'loading' && cached !== 'error') {
+      showSeekPreviewImage(cached, fileId, { tileTimestamp: String(snapped) });
       return;
     }
-    thumbFetchDebounceTimer = setTimeout(async () => {
-      if (clientThumbFrameCache.get(cacheKey) === 'loading') return;
-      clientThumbFrameCache.set(cacheKey, 'loading');
-      if (seekPreviewStatusText) seekPreviewStatusText.textContent = 'Carregando cena...';
 
-      try {
-        const res = await fetch(`/api/videos/${encodeURIComponent(fileId)}/thumbnails/frame?t=${snapped}`);
-        if (!res.ok) throw new Error('Thumb unavailable');
-        const blob = await res.blob();
-        if (!blob || blob.size < 100) throw new Error('Empty thumb');
-        const objectUrl = URL.createObjectURL(blob);
-        clientThumbFrameCache.set(cacheKey, objectUrl);
-
-        if (lastPreviewFileId === fileId && lastPreviewSnappedSec === snapped) {
-          seekPreviewImg.src = objectUrl;
-          seekPreviewImg.classList.remove('hidden');
-          seekPreviewPlaceholder.classList.add('hidden');
-        }
-      } catch (_) {
-        clientThumbFrameCache.set(cacheKey, 'error');
-        if (lastPreviewFileId === fileId && lastPreviewSnappedSec === snapped) {
-          seekPreviewImg.classList.add('hidden');
-          seekPreviewPlaceholder.classList.remove('hidden');
-          if (seekPreviewStatusText) seekPreviewStatusText.textContent = 'Prévia de tempo';
-        }
+    // Tier 1: se o tempo sob o cursor está próximo do quadro atual do player, captura direta em 0 ms
+    if (
+      nativeVideo &&
+      nativeVideo.readyState >= 2 &&
+      nativeVideo.videoWidth > 0 &&
+      Math.abs((nativeVideo.currentTime || 0) - targetSec) <= 2
+    ) {
+      const liveFrame = drawVideoFrameToDataUrl(nativeVideo);
+      if (liveFrame && liveFrame !== 'SECURITY_ERROR') {
+        cachePreviewFrame(cacheKey, liveFrame);
+        showSeekPreviewImage(liveFrame, fileId, { tileTimestamp: String(snapped) });
+        return;
       }
-    }, 55);
+    }
+
+    // Tier 2: sprite estático antigo (4 quadros) ou quadro vizinho em cache enquanto decodifica o quadro exato
+    const gpuSprite = showSeekPreviewSpriteTile(fileId, targetSec, meta);
+    if (gpuSprite) {
+      if (gpuSprite.deltaSec <= step) return;
+    } else {
+      const nearbyCached = findNearestCachedPreviewFrame(fileId, targetSec, 900);
+      if (nearbyCached && nearbyCached.dataUrl) {
+        showSeekPreviewImage(nearbyCached.dataUrl, fileId, {
+          tileTimestamp: nearbyCached.tileTime
+        });
+      } else if (seekPreviewImg.dataset.previewFileId !== fileId) {
+        showSeekPreviewPlaceholder('Carregando cena...');
+        armSeekPreviewWatchdog(fileId);
+      }
+    }
+
+    if (!canCaptureHoverPreview()) {
+      return;
+    }
+
+    // Não reinicia o debounce se mousemove + pointermove dispararem juntos no mesmo bloco de tempo
+    if (pendingThumbDebounceKey === cacheKey || seekPreviewActiveCaptureKey === cacheKey) {
+      return;
+    }
+
+    if (thumbFetchDebounceTimer) {
+      clearTimeout(thumbFetchDebounceTimer);
+      thumbFetchDebounceTimer = null;
+    }
+    pendingThumbDebounceKey = cacheKey;
+    const captureToken = seekPreviewCaptureToken;
+    const streamUrl = resolvePreviewStreamUrl(fileId);
+
+    thumbFetchDebounceTimer = setTimeout(() => {
+      thumbFetchDebounceTimer = null;
+      pendingThumbDebounceKey = '';
+      if (captureToken !== seekPreviewCaptureToken || !isSeekPreviewTooltipVisible) return;
+      if (lastPreviewFileId !== fileId || lastPreviewSnappedSec !== snapped) return;
+      if (!canCaptureHoverPreview()) return;
+
+      seekPreviewPendingJob = {
+        fileId,
+        cacheKey,
+        streamUrl,
+        snapped,
+        targetSec,
+        token: captureToken
+      };
+      pumpSeekPreviewCaptureQueue();
+    }, SEEK_PREVIEW_DEBOUNCE_MS);
   }
 
   function updateSeekPreviewFromEvent(clientX) {
@@ -10067,29 +11508,25 @@
     const dur = getEffectiveDuration();
     const targetSec = dur > 0 ? ratio * dur : 0;
 
-    const halfTooltip = 88;
+    const halfTooltip = Math.max(60, (seekPreviewTooltip.offsetWidth || 176) / 2);
     const minX = Math.min(halfTooltip, rect.width / 2);
     const maxX = Math.max(rect.width - halfTooltip, rect.width / 2);
     const clampedX = Math.min(maxX, Math.max(minX, rawX));
 
     seekPreviewTooltip.style.left = `${clampedX}px`;
     seekPreviewTime.textContent = formatSeconds(targetSec);
+    isSeekPreviewTooltipVisible = true;
     seekPreviewTooltip.classList.remove('hidden');
     seekPreviewTooltip.setAttribute('aria-hidden', 'false');
 
-    const fileId =
-      roomState &&
-      roomState.media &&
-      (roomState.media.driveFileId || extractDriveFileId(roomState.media.rawUrl || roomState.media.streamUrl));
+    const fileId = getActivePreviewFileId();
 
     if (fileId && dur > 0) {
       const meta = clientThumbMetaCache.get(fileId);
       const intervalSec = meta && meta.intervalSeconds ? meta.intervalSeconds : dur > 1800 ? 10 : 5;
       requestSceneThumbnailFrame(fileId, targetSec, intervalSec);
     } else {
-      if (seekPreviewImg) seekPreviewImg.classList.add('hidden');
-      if (seekPreviewPlaceholder) seekPreviewPlaceholder.classList.remove('hidden');
-      if (seekPreviewStatusText) seekPreviewStatusText.textContent = 'Prévia da cena';
+      showSeekPreviewPlaceholder('Prévia da cena');
     }
   }
 
@@ -10441,6 +11878,14 @@
       }
     } catch (_) {}
   }
+
+  // Login/cadastro (account.js): o nome e o personagem da conta valem para a sala de filmes.
+  window.addEventListener('cp:account', (ev) => {
+    const user = ev && ev.detail && ev.detail.user;
+    if (!user) return;
+    userNameInput.value = user.displayName;
+    selectedAvatar = user.avatar || selectedAvatar;
+  });
 
   avatarPicker.querySelectorAll('.avatar-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -10971,11 +12416,7 @@
       'request_sync',
       { roomId: roomState.id },
       (ack) => {
-        if (ack && typeof ack.serverNow === 'number') {
-          const rtt = Math.max(0, Date.now() - reqSentAt);
-          clockOffsetMs = ack.serverNow - (reqSentAt + rtt / 2);
-          hasCalibratedClock = true;
-        }
+        if (ack && typeof ack.serverNow === 'number') noteClockSample(reqSentAt, ack.serverNow);
         const pb = (ack && ack.playback) || (ack && ack.room && ack.room.playback) || roomState.playback;
         const md = (ack && ack.media) || (ack && ack.room && ack.room.media) || roomState.media;
         applyRequestedSync(md, pb);
@@ -11251,6 +12692,8 @@
 
   function observeCatalogRowEntrances(container) {
     if (!container) return;
+    const motion = getCineMotion();
+    if (motion && motion.revealRows(container)) return;
     const rows = Array.from(container.querySelectorAll('.catalog-row'));
     if (rows.length === 0) return;
 

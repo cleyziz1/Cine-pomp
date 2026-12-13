@@ -34,8 +34,8 @@ async function assertGenresBeforeDelete(call, admin) {
   assert.equal(compact.movies[0].id, video.id);
   assert.equal(Object.hasOwn(compact, 'rows'), false);
   const artwork = '/api/catalog/artwork/' + id + '/poster';
-  assert.equal(compact.movies[0].poster, artwork);
-  const image = await call(artwork);
+  assert.match(compact.movies[0].poster, new RegExp('^' + artwork + '\\?v=[0-9a-z]+$'));
+  const image = await call(compact.movies[0].poster);
   assert.equal(image.headers.get('Content-Type'), 'image/jpeg');
   assert.deepEqual(new Uint8Array(await image.arrayBuffer()), jpeg);
   assert.equal((await call('/api/catalog/artwork/' + id + '/rawUrl')).status, 404);
