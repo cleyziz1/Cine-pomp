@@ -25,3 +25,9 @@ test('qualidade do YouTube vem do tamanho do iframe (caixa escalada), padrão 10
   assert.match(js, /onPlaybackQualityChange:/);
   assert.match(css, /\.wt-player-mount > \.wt-yt-scale-box \{[\s\S]*?transform-origin: 0 0/);
 });
+
+test('avisa quando o YouTube fica preso em qualidade baixa salva no navegador', () => {
+  assert.match(js, /function checkYtQualityStuck\(\)/);
+  assert.match(js, /setInterval\(checkYtQualityStuck, 5000\)/);
+  assert.match(js, /tocando \$\{active\}/);
+});
