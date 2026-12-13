@@ -169,7 +169,13 @@ test('Worker Drive sync handles ETag 304, transient 503 retry, add, dedupe, rena
 
     // Add + transient 503 retry
     failOnce503 = true;
-    mockEntries = [{ id: 'TEST_SYNC_FILE_0000001', name: 'Duna.2021.1080p.mp4' }, ...baseEntries];
+    // As subpastas dos robôs aparecem na listagem pública da pasta e não podem virar filmes.
+    mockEntries = [
+      { id: 'TEST_SYNC_FILE_0000001', name: 'Duna.2021.1080p.mp4' },
+      { id: 'TEST_ROBOT_FOLDER_00001', name: '_Vídeo compatível Cine Pompeia' },
+      { id: 'TEST_ROBOT_FOLDER_00002', name: '_Áudio Cine Pompeia' },
+      ...baseEntries
+    ];
     const rAdd = await worker.fetch(
       new Request('https://cine-pomp.workers.dev/api/drive/sync-folder', {
         method: 'POST',
@@ -181,6 +187,8 @@ test('Worker Drive sync handles ETag 304, transient 503 retry, add, dedupe, rena
     );
     const dAdd = await rAdd.json();
     assert.equal(dAdd.addedCount, 1);
+    const afterAdd = await (await worker.fetch(new Request('https://cine-pomp.workers.dev/drive_catalog.json'), env, { waitUntil() {} })).json();
+    assert.equal(afterAdd.movies.some((m) => /^TEST_ROBOT_FOLDER/.test(m.driveFileId)), false, 'pastas dos robôs não entram no catálogo');
 
     // Duplicate protection
     const rDup = await worker.fetch(

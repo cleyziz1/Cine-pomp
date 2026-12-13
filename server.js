@@ -1550,7 +1550,8 @@ async function fetchDriveFolderFiles(folderId) {
         .replace(/&#39;/g, "'")
         .replace(/&quot;/gi, '"')
         .trim();
-      if (!/\.(jpg|jpeg|png|gif|srt|vtt|txt|nfo|pdf|zip|rar)$/i.test(fileName)) {
+      // Subpastas dos robôs ("_Áudio Cine Pompeia" etc.) também aparecem nesta listagem e não são filmes.
+      if (!/\.(jpg|jpeg|png|gif|srt|vtt|txt|nfo|pdf|zip|rar)$/i.test(fileName) && !/^_.+ Cine Pompeia$/i.test(fileName)) {
         discoveredFiles.push({ fileId, fileName });
       }
     }
