@@ -36,6 +36,10 @@ import { driveCatalogOperations } from './shared/drive-catalog-ops.mjs';
 import { parseMkvTracks, planMkvAudio } from './shared/mkv-tracks.mjs';
 import { applyPreparedAudioToDiagnostics, findPreparedAudio, handleAudioRobotUploadSession, handlePreparedAudioStream } from './shared/prepared-audio.mjs';
 import { audioRobotToken, requestAudioRobotRun } from './shared/audio-robot-dispatch.mjs';
+import {
+  applyCompatVideoToDiagnostics, detectVideoCodecs, findCompatVideo, handleCompatRobotUploadSession, handleCompatVideoStream,
+  videoNeedsCompat, COMPAT_ROBOT_WORKFLOW_FILE
+} from './shared/compat-video.mjs';
 import { handleTrickplayStream, handleTrickplayRobotUploadSession, TRICKPLAY_ROBOT_WORKFLOW_FILE } from './shared/trickplay.mjs';
 import {
   buildStoryboardVtt,
@@ -105,6 +109,13 @@ async function loadStoredDriveToken(env, force = false) {
 function requestTrickplayRobotRun(env, fileId, reason) {
   return requestAudioRobotRun(env, {
     fileId, reason, workflow: TRICKPLAY_ROBOT_WORKFLOW_FILE, inputs: { max: '4', prefer: fileId || '' }
+  }).catch(() => {});
+}
+
+// Pede o robô de vídeo compatível (HEVC → H.264 1080p) para o filme que alguém abriu.
+function requestCompatRobotRun(env, fileId, reason) {
+  return requestAudioRobotRun(env, {
+    fileId, reason, workflow: COMPAT_ROBOT_WORKFLOW_FILE, inputs: { max: '1', prefer: fileId || '' }
   }).catch(() => {});
 }
 
@@ -1074,7 +1085,16 @@ async function probeMediaCodecsWorker(fileId, env, requestUrl) {
     container = 'avi';
   }
 
-  const videoCodecs = ['H.264 (AVC)'];
+  let mkvTrackList = null;
+  if (container === 'mkv' || container === 'webm') {
+    const headBytes = new Uint8Array(ascii.length);
+    for (let i = 0; i < ascii.length; i += 1) headBytes[i] = ascii.charCodeAt(i) & 0xff;
+    const parsedTracks = parseMkvTracks(headBytes);
+    if (parsedTracks.ok) mkvTrackList = parsedTracks.tracks;
+  }
+  // Codec real do vídeo (antes ficava sempre "H.264"): HEVC/H.265 dá tela preta em muitos navegadores.
+  const videoCodecs = detectVideoCodecs({ mkvTracks: mkvTrackList, ascii: mkvTrackList ? '' : ascii.slice(0, 65536) });
+  const needsCompatVideo = videoNeedsCompat(videoCodecs);
   const audioCodecs = [];
   const ac3Pos = ascii.indexOf('A_AC3');
   const eac3Pos = ascii.indexOf('A_EAC3');
@@ -1094,6 +1114,7 @@ async function probeMediaCodecsWorker(fileId, env, requestUrl) {
       duration: 0,
       container,
       videoCodecs,
+      videoNeedsCompat: needsCompatVideo,
       browserVideoSupported: container !== 'avi',
       requiresAudioFallbackOrRemux: false,
       recommendedCustomPlayerUrl: `/api/videos/${fileId}/stream`,
@@ -1109,6 +1130,7 @@ async function probeMediaCodecsWorker(fileId, env, requestUrl) {
     duration: 0,
     container,
     videoCodecs,
+    videoNeedsCompat: needsCompatVideo,
     audioCodecs,
     audioTrackCount: isEbmlDual ? 2 : 1,
     isDualAudio: isEbmlDual,
@@ -2239,8 +2261,8 @@ export default {
   async _handleRequest(request, env, ctx, requestId) {
     const url = new URL(request.url);
     const path = url.pathname;
-    if (path.startsWith('/api/admin/') || path.startsWith('/api/drive/') || path.startsWith('/api/audio-robot/') || path.startsWith('/api/preview-robot/') || path.startsWith('/api/trickplay-robot/') ||
-        /^\/api\/(videos\/[a-zA-Z0-9_-]+\/(diagnostics|audio-pt\.m4a|stream|trickplay\.bin|storyboard\.jpg|thumbnails\/meta|thumbnails\.vtt)|gdrive\/stream\/[a-zA-Z0-9_-]+)$/.test(path)) {
+    if (path.startsWith('/api/admin/') || path.startsWith('/api/drive/') || path.startsWith('/api/audio-robot/') || path.startsWith('/api/preview-robot/') || path.startsWith('/api/trickplay-robot/') || path.startsWith('/api/compat-robot/') ||
+        /^\/api\/(videos\/[a-zA-Z0-9_-]+\/(diagnostics|audio-pt\.m4a|compat\.mp4|stream|trickplay\.bin|storyboard\.jpg|thumbnails\/meta|thumbnails\.vtt)|gdrive\/stream\/[a-zA-Z0-9_-]+)$/.test(path)) {
       // Rotas do áudio em português e storyboards de preview também usam a conta Google conectada no painel (cache de 60 s).
       await loadStoredDriveToken(env);
     }
@@ -2446,8 +2468,19 @@ export default {
       if (!isValidDriveFileId(diagMatch[1])) {
         return jsonResponse({ error: 'ID de arquivo inválido.' }, 400);
       }
-      const diag = await probeMediaCodecsWorker(diagMatch[1], env, request.url);
+      let diag = await probeMediaCodecsWorker(diagMatch[1], env, request.url);
       if (diag.errorStatus) return jsonResponse({ error: diag.error }, diag.errorStatus);
+      // Vídeo em HEVC/H.265 (ex.: 4K HDR): usa a versão H.264 1080p do robô de vídeo compatível, ou pede o robô.
+      if (diag.videoNeedsCompat) {
+        const compat = await findCompatVideo(diagMatch[1], adminDriveClient(env));
+        if (compat) return jsonResponse(applyCompatVideoToDiagnostics(diag, compat));
+        const autoTrigger = Boolean(audioRobotToken(env));
+        // O próprio robô consulta com ?robot=1 e não deve se disparar de novo.
+        if (autoTrigger && url.searchParams.get('robot') !== '1' && ctx && typeof ctx.waitUntil === 'function') {
+          ctx.waitUntil(requestCompatRobotRun(env, diagMatch[1], 'diagnostics_needs_compat'));
+        }
+        diag = { ...diag, compatVideo: { status: 'pending', autoTrigger } };
+      }
       // Áudio em português convertido pelo robô (.m4a privado no Drive), quando existir.
       const prepared = await findPreparedAudio(diagMatch[1], adminDriveClient(env));
       if (prepared) return jsonResponse(applyPreparedAudioToDiagnostics(diag, prepared));
@@ -2492,6 +2525,25 @@ export default {
             ctx.waitUntil(requestTrickplayRobotRun(env, id, 'player_missing_trickplay'));
           }
         }
+      });
+    }
+
+    // 2b-2v. Versão compatível (H.264 1080p) de filmes em HEVC, gerada pelo robô de vídeo compatível
+    const compatMatch = path.match(/^\/api\/videos\/([a-zA-Z0-9_-]+)\/compat\.mp4$/);
+    if (compatMatch && (request.method === 'GET' || request.method === 'HEAD')) {
+      if (!isValidDriveFileId(compatMatch[1])) return jsonResponse({ error: 'ID de arquivo inválido.' }, 400);
+      return handleCompatVideoStream(request, compatMatch[1], { client: adminDriveClient(env) });
+    }
+
+    // 2b-2w. Robô de vídeo compatível (GitHub Actions via OIDC) abre o upload do MP4 no Drive
+    const compatRobotMatch = path.match(/^\/api\/compat-robot\/([a-zA-Z0-9_-]+)\/upload-session$/);
+    if (compatRobotMatch && request.method === 'POST') {
+      const catalog = await getCatalog(env, request.url);
+      return handleCompatRobotUploadSession(request, compatRobotMatch[1], {
+        env,
+        client: adminDriveClient(env),
+        catalogFolderIds: driveFolders(catalog, env),
+        isCatalogMovie: async (id) => (catalog.movies || []).some((m) => m && m.driveFileId === id)
       });
     }
 

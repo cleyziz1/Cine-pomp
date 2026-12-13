@@ -1,0 +1,71 @@
+name: Robô de vídeo compatível (HEVC → H.264)
+
+# Filmes em H.265/HEVC (ex.: 4K HDR) tocam só o áudio, com tela preta, em muitos navegadores.
+# Este robô gera uma versão H.264 1080p SDR com o áudio em português e guarda o MP4 no
+# Google Drive do dono; o site passa a tocar essa versão sozinho.
+# Não usa segredos: o Worker confere o token OIDC deste workflow (branch main).
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      file_id:
+        description: 'ID do arquivo no Drive (vazio = todos os pendentes)'
+        required: false
+        default: ''
+      prefer:
+        description: 'ID de um filme para processar primeiro (usado pelo site)'
+        required: false
+        default: ''
+      max:
+        description: 'Máximo de filmes convertidos nesta execução (cada 4K leva horas)'
+        required: false
+        default: '1'
+      fresh:
+        description: 'Refazer a versão compatível mesmo dos filmes que já têm'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: compat-video-robot
+  cancel-in-progress: false
+
+jobs:
+  compat:
+    name: Gerar versão compatível pendente
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Instalar FFmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Restaurar falhas anteriores do robô
+        uses: actions/cache/restore@v4
+        with:
+          path: .compat-robot-state.json
+          key: compat-robot-state-${{ github.run_id }}
+          restore-keys: compat-robot-state-
+      - name: Converter vídeos incompatíveis
+        env:
+          COMPAT_ROBOT_FILE_ID: ${{ inputs.file_id }}
+          COMPAT_ROBOT_PREFER: ${{ inputs.prefer }}
+          COMPAT_ROBOT_MAX: ${{ inputs.max || '1' }}
+          COMPAT_ROBOT_FRESH: ${{ inputs.fresh && '1' || '' }}
+        run: node scripts/compat-video-robot.mjs
+      - name: Salvar falhas do robô
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .compat-robot-state.json
+          key: compat-robot-state-${{ github.run_id }}

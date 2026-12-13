@@ -9377,12 +9377,81 @@
     );
   }
 
+  function isCompatVideoPending(diag) {
+    return Boolean(diag && diag.videoNeedsCompat && !(diag.compatVideo && diag.compatVideo.status === 'ready'));
+  }
+
+  const PREPARING_COMPAT_VIDEO_HTML =
+    '🎞️ <strong>Este filme está em 4K HEVC, formato que alguns navegadores não mostram (só o áudio).</strong> Uma versão compatível em 1080p está sendo preparada (leva algumas horas depois do envio). O player troca para ela sozinho quando ficar pronta.';
+
+  let compatVideoWatchTimer = null;
+  let compatVideoWatchFileId = null;
+
+  function stopCompatVideoWatch() {
+    if (compatVideoWatchTimer) clearTimeout(compatVideoWatchTimer);
+    compatVideoWatchTimer = null;
+    compatVideoWatchFileId = null;
+  }
+
+  function warnIfVideoNotDecoded(fileId, abortSignal) {
+    const check = () => {
+      if (abortSignal && abortSignal.aborted) return;
+      if (compatVideoWatchFileId !== fileId) return;
+      // Áudio carregou mas nenhum quadro de vídeo: o navegador não decodifica este codec.
+      if (nativeVideo.readyState >= 1 && !nativeVideo.videoWidth) {
+        showAudioDiagBanner(PREPARING_COMPAT_VIDEO_HTML, false);
+      }
+    };
+    if (nativeVideo.readyState >= 1) check();
+    else nativeVideo.addEventListener('loadedmetadata', check, { once: true });
+  }
+
+  function startCompatVideoWatch(fileId, abortSignal) {
+    stopCompatVideoWatch();
+    if (!fileId) return;
+    compatVideoWatchFileId = fileId;
+    const startedAt = Date.now();
+    const stillWatching = () =>
+      compatVideoWatchFileId === fileId && !(abortSignal && abortSignal.aborted) && Date.now() - startedAt < 8 * 60 * 60 * 1000;
+    const tick = async () => {
+      compatVideoWatchTimer = null;
+      if (!stillWatching()) return;
+      try {
+        const res = await fetch(`/api/videos/${encodeURIComponent(fileId)}/diagnostics?t=${Date.now()}`, { cache: 'no-store' });
+        const diag = res.ok ? await res.json() : null;
+        if (!stillWatching()) return;
+        if (diag && diag.compatVideo && diag.compatVideo.status === 'ready' && diag.recommendedCustomPlayerUrl) {
+          stopCompatVideoWatch();
+          clientDiagnosticsCache.set(fileId, diag);
+          currentDiagnostics = diag;
+          activeAudioTrackIndex = 0;
+          renderAudioTrackOptions(diag, fileId);
+          hideAudioDiagBanner();
+          const hasStarted = (nativeVideo.currentTime || 0) > 0.5;
+          loadUrlIntoCustomPlayer(
+            diag.recommendedCustomPlayerUrl,
+            roomState ? roomState.playback : { status: 'paused', currentTime: 0, playbackRate: 1 },
+            hasStarted
+          );
+          showAudioDiagBanner('✅ <strong>A versão compatível ficou pronta</strong> e o player já trocou para ela.', false);
+          setTimeout(() => {
+            if (nativeAudioDiagDesc && /versão compatível ficou pronta/.test(nativeAudioDiagDesc.textContent || '')) hideAudioDiagBanner();
+          }, 8000);
+          return;
+        }
+      } catch (_) {}
+      if (stillWatching()) compatVideoWatchTimer = setTimeout(tick, 120000);
+    };
+    compatVideoWatchTimer = setTimeout(tick, 120000);
+  }
+
   const PREPARING_PORTUGUESE_HTML =
     '🔄 <strong>O áudio em português deste filme está sendo convertido.</strong> Leva uns 15 a 30 minutos depois do envio. Enquanto isso toca a faixa compatível, e o player troca para português sozinho quando ficar pronto, sem precisar recarregar.';
 
   async function probeAndApplyAudioDiagnostics(fileId, initialPlayback, abortSignal) {
     hideAudioDiagBanner();
     stopPreparedAudioWatch();
+    stopCompatVideoWatch();
     activeAudioTrackIndex = 0;
     if (!fileId) return;
 
@@ -9394,8 +9463,9 @@
         });
         if (!res.ok) return;
         diag = await res.json();
-        // Português ainda em conversão: não guardar, para a próxima abertura já pegar o áudio pronto.
-        if (diag && diag.portugueseStatus !== 'needs_conversion') clientDiagnosticsCache.set(fileId, diag);
+        // Português ainda em conversão (ou vídeo compatível ainda sendo gerado): não guardar,
+        // para a próxima abertura já pegar a versão pronta.
+        if (diag && diag.portugueseStatus !== 'needs_conversion' && !isCompatVideoPending(diag)) clientDiagnosticsCache.set(fileId, diag);
       }
       if (abortSignal && abortSignal.aborted) return;
       currentDiagnostics = diag;
@@ -9427,6 +9497,12 @@
           diag.requiresSidecarAudio ||
           audioTrackList.some((t) => t && (t.streamUrl || (t.delivery && t.delivery.url)))
       );
+      if (isCompatVideoPending(diag)) {
+        // Vídeo em HEVC/H.265 (ex.: 4K HDR): muitos navegadores tocam só o áudio, com tela preta.
+        // O robô gera uma versão H.264; avisamos se a imagem não aparecer e trocamos sozinhos quando ficar pronta.
+        startCompatVideoWatch(fileId, abortSignal);
+        warnIfVideoNotDecoded(fileId, abortSignal);
+      }
       if (diag.portugueseStatus === 'needs_conversion' && !diag.requiresSidecarAudio) {
         // Português em AC-3/E-AC-3 ainda não convertido pelo robô de áudio: avisa em vez de fingir que é PT.
         showAudioDiagBanner(PREPARING_PORTUGUESE_HTML, false);
