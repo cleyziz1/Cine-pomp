@@ -2236,6 +2236,38 @@
 }
 
 /* Qualidade da live (player próprio do Kick) */
-#wtLiveQualityWrap.hidden { display: none !important; }
+#wtLiveQualityWrap.hidden,
+#wtYtQualityWrap.hidden { display: none !important; }
+
+/* YouTube: iframe renderizado no tamanho da qualidade escolhida e reduzido para caber
+   (o YouTube decide a resolução pelo tamanho do iframe). */
+.wt-player-mount:has(> .wt-yt-scale-box) {
+  position: relative;
+  overflow: hidden;
+}
+.wt-player-mount > .wt-yt-scale-box {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  transform-origin: 0 0;
+}
+.wt-player-mount > .wt-yt-scale-box iframe {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+}
+
+/* Player clássico em tela cheia: a barra de progresso e o tempo já aparecem nos
+   controles do YouTube; a nossa linha do tempo sairia como uma segunda barra. */
+.wt-player-shell.wt-classic-yt:fullscreen .wt-timeline-row,
+.wt-player-shell.wt-classic-yt.wt-is-fullscreen .wt-timeline-row {
+  display: none !important;
+}
+.wt-player-shell.wt-classic-yt:-webkit-full-screen .wt-timeline-row {
+  display: none !important;
+}
 .wt-quality-menu { min-width: 150px; }
 .wt-quality-menu .wt-menu-item[aria-checked='true'] { color: #f5c518; }

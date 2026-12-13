@@ -423,6 +423,29 @@
   // SISTEMA DE ADAPTADORES POR PROVEDOR
   // Interface: load(), play(), pause(), seek(), getCurrentTime(), getDuration(), getPlaybackState(), destroy()
   // ============================================================================
+  const YT_QUALITY_KEY = 'wt_yt_quality_v1';
+  // Automático = pelo menos 1080p (o YouTube ainda desce sozinho se a internet não aguentar).
+  const YT_AUTO_TARGET_HEIGHT = 1080;
+  const YT_CLASSIC_AUTO_MAX_SCALE = 1.5;
+  const YT_QUALITY_HEIGHTS = {
+    highres: 4320,
+    hd2160: 2160,
+    hd1440: 1440,
+    hd1080: 1080,
+    hd720: 720,
+    large: 480,
+    medium: 360,
+    small: 240,
+    tiny: 144
+  };
+  function ytQualityLabel(height) {
+    if (height >= 4320) return '8K';
+    if (height >= 2160) return '2160p 4K';
+    if (height >= 1080) return `${height}p HD`;
+    if (height >= 720) return '720p HD';
+    return `${height}p`;
+  }
+
   class YouTubePlayerAdapter {
     constructor(mountEl, callbacks = {}) {
       this.provider = 'youtube';
@@ -508,9 +531,19 @@
       this.currentPlaylistIndex = playlistIndex;
       this.currentVideoId = hasValid11CharVideoId ? videoId : '';
       this.mountEl.innerHTML = '';
+      // O YouTube escolhe a qualidade pelo TAMANHO do iframe (setPlaybackQuality não faz
+      // mais nada). O iframe é montado numa "caixa de qualidade" do tamanho da resolução
+      // desejada e reduzido com transform para caber na sala: o vídeo sai em HD mesmo
+      // numa janela pequena, e a qualidade escolhida no menu ⚙ vale nos dois players.
+      const scaleBox = document.createElement('div');
+      scaleBox.className = 'wt-yt-scale-box';
+      this.scaleBox = scaleBox;
       const hostNode = document.createElement('div');
       hostNode.id = `wtYtIframe_${Date.now()}`;
-      this.mountEl.appendChild(hostNode);
+      scaleBox.appendChild(hostNode);
+      this.mountEl.appendChild(scaleBox);
+      this._watchMountSize();
+      this.applyRenderScale();
 
       const playerVars = {
         enablejsapi: 1,
@@ -622,6 +655,11 @@
             }
 
             if (this.callbacks.onStateChange) this.callbacks.onStateChange(this.lastState, code);
+            if (code === 1 && this.callbacks.onQualitiesChange) this.callbacks.onQualitiesChange();
+          },
+          onPlaybackQualityChange: () => {
+            if (this.destroyed) return;
+            if (this.callbacks.onQualitiesChange) this.callbacks.onQualitiesChange();
           },
           onError: (ev) => {
             if (this.destroyed) return;
@@ -898,10 +936,113 @@
       }
     }
 
+    // ---- Qualidade (tamanho de renderização do iframe) ----
+    _watchMountSize() {
+      if (this.resizeObserver || !this.mountEl) return;
+      const onResize = () => this.applyRenderScale();
+      if (typeof ResizeObserver === 'function') {
+        this.resizeObserver = new ResizeObserver(onResize);
+        this.resizeObserver.observe(this.mountEl);
+      } else {
+        this._onWinResize = onResize;
+        window.addEventListener('resize', onResize);
+      }
+    }
+
+    readSavedQuality() {
+      try {
+        const n = Number(localStorage.getItem(YT_QUALITY_KEY));
+        return Number.isFinite(n) && n > 0 ? n : 0;
+      } catch (_) {
+        return 0;
+      }
+    }
+
+    applyRenderScale() {
+      const box = this.scaleBox;
+      if (!box || !this.mountEl) return;
+      const w = this.mountEl.clientWidth;
+      const h = this.mountEl.clientHeight;
+      if (!w || !h) return;
+      const chosen = this.readSavedQuality();
+      const videoH = Math.min(h, (w * 9) / 16); // altura real do vídeo dentro da sala
+      let k = (chosen > 0 ? chosen : YT_AUTO_TARGET_HEIGHT) / videoH;
+      if (!(chosen > 0)) {
+        k = Math.max(1, k);
+        // Player clássico: os controles nativos do YouTube encolhem junto com o iframe,
+        // então no automático o aumento é limitado para não deixá-los minúsculos.
+        if (!this.customPlayerMode) k = Math.min(k, YT_CLASSIC_AUTO_MAX_SCALE);
+      }
+      k = Math.min(4, Math.max(0.25, k));
+      if (Math.abs(k - 1) < 0.02) k = 1;
+      if (this.renderScale === k && box.dataset.w === String(w) && box.dataset.h === String(h)) return;
+      this.renderScale = k;
+      box.dataset.w = String(w);
+      box.dataset.h = String(h);
+      box.style.width = `${Math.round(w * k)}px`;
+      box.style.height = `${Math.round(h * k)}px`;
+      box.style.transform = k === 1 ? 'none' : `scale(${1 / k})`;
+    }
+
+    getQualityLevels() {
+      if (!this.ready || !this.player || typeof this.player.getAvailableQualityLevels !== 'function') return [];
+      let raw = [];
+      try {
+        raw = this.player.getAvailableQualityLevels() || [];
+      } catch (_) {
+        raw = [];
+      }
+      const list = [];
+      raw.forEach((code) => {
+        const height = YT_QUALITY_HEIGHTS[code];
+        if (height && !list.some((l) => l.height === height)) list.push({ index: height, height, label: ytQualityLabel(height) });
+      });
+      list.sort((a, b) => b.height - a.height);
+      if (!list.length) return [];
+      return [{ index: -1, height: 0, label: 'Automática (HD)' }, ...list];
+    }
+
+    getQualityIndex() {
+      const saved = this.readSavedQuality();
+      return saved > 0 ? saved : -1;
+    }
+
+    getActiveQualityLabel() {
+      if (!this.ready || !this.player || typeof this.player.getPlaybackQuality !== 'function') return '';
+      try {
+        const height = YT_QUALITY_HEIGHTS[this.player.getPlaybackQuality()];
+        return height ? ytQualityLabel(height) : '';
+      } catch (_) {
+        return '';
+      }
+    }
+
+    // index = altura (1080, 720…) ou -1 para automática. Preferência local de cada pessoa.
+    setQuality(index) {
+      const height = Number(index) > 0 ? Number(index) : 0;
+      try {
+        localStorage.setItem(YT_QUALITY_KEY, String(height));
+      } catch (_) {}
+      this.renderScale = null;
+      this.applyRenderScale();
+      if (this.callbacks.onQualitiesChange) this.callbacks.onQualitiesChange();
+    }
+
     destroy() {
       this.destroyed = true;
       this.ready = false;
       this.pendingActions = [];
+      if (this.resizeObserver) {
+        try {
+          this.resizeObserver.disconnect();
+        } catch (_) {}
+        this.resizeObserver = null;
+      }
+      if (this._onWinResize) {
+        window.removeEventListener('resize', this._onWinResize);
+        this._onWinResize = null;
+      }
+      this.scaleBox = null;
       if (this.player) {
         try {
           this.player.destroy();
@@ -3013,7 +3154,69 @@
       if (liveQualityBtn) liveQualityBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
     }
 
+    // ---- Qualidade do YouTube (vale no player próprio e no clássico) ----
+    const ytQualityWrap = document.getElementById('wtYtQualityWrap');
+    const ytQualityBtn = document.getElementById('wtYtQualityBtn');
+    const ytQualityMenu = document.getElementById('wtYtQualityMenu');
+
+    function setYtQualityMenuOpen(open) {
+      if (!ytQualityMenu) return;
+      ytQualityMenu.classList.toggle('hidden', !open);
+      if (ytQualityBtn) ytQualityBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+
+    function renderYtQualityControls() {
+      if (!ytQualityWrap) return;
+      const levels =
+        adapter && adapter.ready && adapter.provider === 'youtube' && typeof adapter.getQualityLevels === 'function'
+          ? adapter.getQualityLevels()
+          : [];
+      const show = levels.length > 2;
+      ytQualityWrap.classList.toggle('hidden', !show);
+      if (!show) {
+        setYtQualityMenuOpen(false);
+        return;
+      }
+      const current = adapter.getQualityIndex();
+      const active = adapter.getActiveQualityLabel();
+      const chosen = levels.find((l) => l.index === current);
+      const label = current < 0 || !chosen ? `Auto${active ? ` (${active})` : ''}` : chosen.label;
+      const lbl = ytQualityBtn && ytQualityBtn.querySelector('.wt-btn-label');
+      if (lbl) lbl.textContent = ` ${label}`;
+      if (!ytQualityMenu) return;
+      ytQualityMenu.innerHTML = '';
+      levels.forEach((level) => {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'wt-menu-item';
+        item.setAttribute('role', 'menuitemradio');
+        const selected = level.index === current || (level.index === -1 && current < 0);
+        item.setAttribute('aria-checked', selected ? 'true' : 'false');
+        item.textContent = `${selected ? '✓ ' : ''}${level.label}`;
+        item.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (adapter && adapter.provider === 'youtube') adapter.setQuality(level.index);
+          setYtQualityMenuOpen(false);
+          renderYtQualityControls();
+        });
+        ytQualityMenu.appendChild(item);
+      });
+    }
+
+    if (ytQualityBtn) {
+      ytQualityBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const willOpen = ytQualityMenu ? ytQualityMenu.classList.contains('hidden') : false;
+        renderYtQualityControls();
+        setYtQualityMenuOpen(willOpen);
+      });
+      document.addEventListener('click', (e) => {
+        if (ytQualityWrap && !ytQualityWrap.contains(e.target)) setYtQualityMenuOpen(false);
+      });
+    }
+
     function renderLiveQualityControls() {
+      renderYtQualityControls();
       if (!liveQualityWrap) return;
       const levels =
         adapter && adapter.ready && adapter.capabilities && adapter.capabilities.qualities && typeof adapter.getQualityLevels === 'function'
