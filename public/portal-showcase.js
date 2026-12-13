@@ -10,7 +10,7 @@
 
   const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const FILM_INTERVAL = reduceMotion ? 7000 : 4600;
-  const LIVE_INTERVAL = reduceMotion ? 6000 : 3200;
+  const LIVE_INTERVAL = 2200; // logos trocam rápido mesmo com "reduzir movimento" (só muda o efeito)
   const MAX_FILMS = 30;
 
   const portalVisible = () =>
@@ -30,9 +30,18 @@
   const filmsHost = document.getElementById('portalFilmsShowcase');
   const films = { list: [], idx: -1, front: 0, timer: null, busy: false };
 
+  // Cena "de verdade": nada de quadro do ffmpeg (/media_cache), nem a própria capa em pé repetida.
+  const usableScene = (m) => (url) => {
+    const u = String(url || '').trim();
+    if (!usable(u) || u.startsWith('/media_cache/') || u.includes('poster_fallback')) return false;
+    if (u === String(m.poster || '').trim() || u === String(m.posterUrl || '').trim()) return false;
+    return !/^https:\/\/image\.tmdb\.org\/t\/p\/w(?:92|154|185|342|500)\//.test(u);
+  };
+  const sceneOf = (m) => [m.backdrop, m.backdropUrl, m.backdropLocal].find(usableScene(m));
+
   function filmCandidates(m) {
     const out = [];
-    const backdrop = [m.backdrop, m.backdropUrl, m.backdropLocal].find(usable);
+    const backdrop = sceneOf(m);
     if (backdrop) out.push({ src: tmdbSize(backdrop, 'w780'), kind: 'scene' });
     const poster = [m.posterLocal, m.poster, m.posterUrl].find(usable);
     if (poster) out.push({ src: tmdbSize(poster, 'w500'), kind: 'poster' });
@@ -56,7 +65,8 @@
         const c = cands[i++];
         const img = new Image();
         img.decoding = 'async';
-        img.onload = () => resolve(c);
+        // Imagem em pé no lugar da cena: mostra como capa (não estica nem corta).
+        img.onload = () => resolve(c.kind === 'scene' && img.naturalHeight > img.naturalWidth ? { ...c, kind: 'poster' } : c);
         img.onerror = next;
         img.src = c.src;
       };
@@ -71,7 +81,8 @@
       for (let tries = 0; tries < films.list.length; tries++) {
         films.idx = (films.idx + step + films.list.length) % films.list.length;
         const movie = films.list[films.idx];
-        const pick = await loadFirst(filmCandidates(movie));
+        const cands = filmCandidates(movie);
+        const pick = await loadFirst(films.scenesOnly ? cands.filter((c) => c.kind === 'scene') : cands);
         if (!pick) continue;
         const layers = filmsHost.querySelectorAll('.portal-films-layer');
         const back = layers[1 - films.front];
@@ -97,11 +108,12 @@
     if (!filmsHost || !Array.isArray(list)) return;
     const pool = list.filter((m) => m && m.id && m.status !== 'unavailable' && filmCandidates(m).length);
     if (!pool.length) return;
-    // Prioriza filmes com cena (backdrop); capas entram depois.
-    const scenes = shuffle(pool.filter((m) => [m.backdrop, m.backdropUrl, m.backdropLocal].some(usable)));
+    // Só cenas bonitas (backdrop de verdade); capas em pé só se quase não houver cenas.
+    const scenes = shuffle(pool.filter((m) => sceneOf(m)));
     const posters = shuffle(pool.filter((m) => !scenes.includes(m)));
     const hadList = films.list.length > 0;
-    films.list = scenes.concat(posters).slice(0, MAX_FILMS);
+    films.scenesOnly = scenes.length >= 6;
+    films.list = (scenes.length >= 6 ? scenes : scenes.concat(posters)).slice(0, MAX_FILMS);
     if (!hadList) {
       films.idx = -1;
       showFilm(1);

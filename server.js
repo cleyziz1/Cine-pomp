@@ -44,7 +44,8 @@ const {
 } = require('./src/shared/watch-together-providers.mjs');
 const {
   WatchTogetherManager,
-  normalizeWatchTogetherRoomId
+  normalizeWatchTogetherRoomId,
+  PARTICIPANT_SOCKET_GONE_MS
 } = require('./src/shared/watch-together-engine.mjs');
 const {
   IDENTIFICATION_STATUS,
@@ -5369,8 +5370,14 @@ wtIo.on('connection', (socket) => {
 
   socket.on('disconnect', () => {
     if (!boundRoomId || !boundParticipantId) return;
-    const state = watchTogether.markSocketState(boundRoomId, boundParticipantId, false);
-    if (state) broadcastWtRoomState(boundRoomId, state);
+    const roomId = boundRoomId;
+    const state = watchTogether.markSocketState(roomId, boundParticipantId, false);
+    if (state) broadcastWtRoomState(roomId, state);
+    // Fechou o site: sai da lista se não reconectar em PARTICIPANT_SOCKET_GONE_MS.
+    setTimeout(() => {
+      const membership = watchTogether.takeMembershipChange(roomId);
+      if (membership) broadcastWtRoomState(roomId, membership);
+    }, PARTICIPANT_SOCKET_GONE_MS + 60);
   });
 });
 

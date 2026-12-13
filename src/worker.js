@@ -4,7 +4,7 @@ import { RELEASE } from './generated/release.mjs';
 import { ACCOUNT_SESSION_HEADER, createAuthRateLimiter, createD1AccountStore, handleAccountRequest, isAccountPath } from './shared/user-accounts.mjs';
 import { getTmdbAuthEnv, withTmdbEnv } from './shared/tmdb-env.mjs';
 import { fetchKickPlaylist, KICK_PLAYLIST_HEADERS } from './shared/kick-live.mjs';
-import { applyCatalogTmdbBackfill, fillLockedMovieMetadata, lookupCatalogTmdb, needsLockedMetadata, tmdbVote, verifyCatalogSelection } from './shared/catalog-tmdb.mjs';
+import { applyCatalogTmdbBackfill, fillLockedMovieMetadata, fillMovieBackdrop, lookupCatalogTmdb, needsBackdropRepair, needsLockedMetadata, tmdbVote, verifyCatalogSelection } from './shared/catalog-tmdb.mjs';
 import { catalogArtwork, catalogArtworkHeaders, catalogArtworkImmutableHeaders, compactCatalogArtwork } from './shared/catalog-artwork.mjs';
 import { createTrailerLimiter, handleTrailers, isTrailerRoute, makeTrailers, publicTrailerMovie, queueStaleTrailers,
   queueTrailer, runTrailerJobs, trailerHealth } from './shared/trailer-catalog.mjs';
@@ -64,7 +64,8 @@ import {
 import {
   WatchTogetherManager,
   normalizeWatchTogetherRoomId,
-  generateWatchTogetherRoomId
+  generateWatchTogetherRoomId,
+  PARTICIPANT_SOCKET_GONE_MS
 } from './shared/watch-together-engine.mjs';
 import {
   IDENTIFICATION_STATUS,
@@ -2026,6 +2027,23 @@ async function fillLockedCatalogMetadata(env, baseUrl, tmdbKey) {
   return updates.size;
 }
 
+// Troca cenas de fundo quebradas (quadro do ffmpeg / capa repetida) pela cena oficial do TMDB (até 25 por execução).
+async function repairCatalogBackdrops(env, baseUrl, tmdbKey) {
+  const cat = await getCatalog(env, baseUrl, { bypassMemoryCache: true });
+  const pending = (cat?.movies || []).filter(needsBackdropRepair).slice(0, 25);
+  const updates = new Map();
+  for (const movie of pending) {
+    const patch = await fillMovieBackdrop(movie, tmdbKey).catch(() => null);
+    if (patch) updates.set(movie.id, patch);
+  }
+  if (!updates.size) return 0;
+  const fresh = await getCatalog(env, baseUrl, { bypassMemoryCache: true });
+  fresh.movies = fresh.movies.map(movie => updates.has(movie.id) && needsBackdropRepair(movie)
+    ? { ...movie, ...updates.get(movie.id) } : movie);
+  await persistCatalogToDO(env, fresh);
+  return updates.size;
+}
+
 async function createWorkerDriveMovie(env, requestUrl, ctx, body) {
   const genreInput = newMovieGenres(body);
   if (!genreInput) return jsonResponse({ code: 'invalid_genres' }, 400);
@@ -2127,6 +2145,7 @@ export default {
           ).catch(() => {});
         }
         await fillLockedCatalogMetadata(env, baseUrl, tmdbKey).catch(() => {});
+        await repairCatalogBackdrops(env, baseUrl, tmdbKey).catch(() => {});
       }
 
       if (!persisted && env.YOUTUBE_API_KEY) {
@@ -3182,6 +3201,9 @@ export default {
         manualOverride: manualPosterEdited ? true : Boolean(updates.manualOverride ?? prev.manualOverride),
         posterLocked: manualPosterEdited ? true : Boolean(updates.posterLocked ?? prev.posterLocked),
         identificationStatus: manualPosterEdited ? IDENTIFICATION_STATUS.MANUAL_LOCKED : prev.identificationStatus,
+        // Trocou o TMDB ou a cena: o cron confere de novo se a cena de fundo presta.
+        backdropCheckedAt: (updates.tmdbId !== undefined && String(updates.tmdbId) !== String(prev.tmdbId ?? '')) ||
+          (updates.backdrop !== undefined && updates.backdrop !== prev.backdrop) ? null : prev.backdropCheckedAt ?? null,
         lastMetadataUpdatedAt: new Date().toISOString()
       };
       await persistCatalogToDO(env, current);
@@ -3667,10 +3689,15 @@ export default {
       });
 
       const onClose = () => {
+        if (!peers.has(peerRecord)) return;
         peers.delete(peerRecord);
-        if (peerRecord.participantId) {
+        if (peerRecord.participantId && !Array.from(peers).some((other) => other.participantId === peerRecord.participantId)) {
           const st = watchTogether.markSocketState(normId, peerRecord.participantId, false);
           if (st) broadcastWorkerWtState(normId, st);
+          setTimeout(() => {
+            const membership = watchTogether.takeMembershipChange(normId);
+            if (membership) broadcastWorkerWtState(normId, membership);
+          }, PARTICIPANT_SOCKET_GONE_MS + 60);
         }
         if (peers.size === 0) wtRoomSockets.delete(normId);
       };
@@ -4091,14 +4118,20 @@ export class WatchTogetherRoomDO {
       });
 
       const onDisconnect = async () => {
+        if (!this.sockets.has(peer)) return; // close + error do mesmo socket
         this.sockets.delete(peer);
-        if (peer.participantId && this.roomId) {
-          const st = this.manager.markSocketState(this.roomId, peer.participantId, false);
-          if (st) {
-            await this.persistRoom();
-            this.broadcastState(st);
-          }
+        if (!peer.participantId || !this.roomId) return;
+        // Outra aba do mesmo participante continua conectada: ele não saiu.
+        if (Array.from(this.sockets).some((other) => other.participantId === peer.participantId)) return;
+        const st = this.manager.markSocketState(this.roomId, peer.participantId, false);
+        if (st) {
+          await this.persistRoom();
+          this.broadcastState(st);
         }
+        // Fechou o site: se não reconectar em PARTICIPANT_SOCKET_GONE_MS, sai da lista e a sala é avisada.
+        setTimeout(() => {
+          this.state.blockConcurrencyWhile(() => this.flushMembership()).catch(() => {});
+        }, PARTICIPANT_SOCKET_GONE_MS + 60);
       };
       serverSock.addEventListener('close', onDisconnect);
       serverSock.addEventListener('error', onDisconnect);

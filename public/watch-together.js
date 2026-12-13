@@ -2186,6 +2186,18 @@
     let adapter = null;
     let wtSocket = null;
     let wtWebSocket = null;
+    let pageIsUnloading = false;
+    // Fechou a aba/site: fecha a conexão na hora para a sala tirar a pessoa da lista em ~2 s.
+    window.addEventListener('pagehide', (event) => {
+      if (event.persisted) return; // foi para o cache de voltar/avançar, pode voltar
+      pageIsUnloading = true;
+      try {
+        if (wtWebSocket && wtWebSocket.readyState <= 1) wtWebSocket.close(1000, 'page_closed');
+      } catch (_) {}
+      try {
+        if (wtSocket && wtSocket.connected) wtSocket.disconnect();
+      } catch (_) {}
+    });
     let pollTimer = null;
     let heartbeatTimer = null;
     let hostSyncTimer = null;
@@ -5133,6 +5145,8 @@
       const wsBase = envBackend.replace(/^http/i, 'ws').replace(/\/+$/, '');
       const wsUrl = `${wsBase}/api/watch-together/rooms/${encodeURIComponent(roomId)}/ws`;
 
+      // Quem caiu e continua com o site aberto volta logo: a sala tira da lista quem some por ~2 s.
+      let wsRetries = 0;
       const openWs = () => {
         if (!activeRoomId || activeRoomId !== roomId) return;
         try {
@@ -5140,6 +5154,7 @@
           wtWebSocket = ws;
 
           ws.addEventListener('open', () => {
+            wsRetries = 0;
             setSyncBadge('connected', 'Sincronizado');
             runClockCalibrationBurst(5);
             ws.send(
@@ -5188,8 +5203,11 @@
           ws.addEventListener('close', () => {
             if (activeRoomId !== roomId || roomClosedPermanently) return;
             setSyncBadge('reconnecting', 'Reconectando...');
+            if (pageIsUnloading) return;
             startHttpPollingFallback();
-            reconnectTimer = setTimeout(openWs, 3500);
+            const delay = [300, 1200, 2500][wsRetries] ?? 3500;
+            wsRetries += 1;
+            reconnectTimer = setTimeout(openWs, delay);
           });
 
           ws.addEventListener('error', () => {

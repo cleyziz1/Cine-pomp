@@ -154,3 +154,25 @@ export async function fillLockedMovieMetadata(movie, tmdbKey, fetchImpl = fetch,
   if (!movie.genresLocked && record.genres?.length) Object.assign(next, genreFields({ genres: record.genres, genresSource: 'tmdb' }));
   return next;
 }
+
+// Cena de fundo (backdrop) quebrada: quadro do ffmpeg em /media_cache (não existe em produção),
+// vazia, ou a própria capa em pé repetida. Some no card Filmes/hero e mostra a capa pequena no lugar.
+export function hasBrokenBackdrop(movie) {
+  const backdrop = String(movie?.backdrop || '').trim();
+  if (!backdrop || backdrop.startsWith('/media_cache/') || backdrop.includes('poster_fallback')) return true;
+  if (backdrop === String(movie.poster || '').trim() || backdrop === String(movie.posterUrl || '').trim()) return true;
+  return /^https:\/\/image\.tmdb\.org\/t\/p\/w(?:92|154|185|342|500)\//.test(backdrop);
+}
+
+export function needsBackdropRepair(movie) {
+  return Boolean(movie && !movie.trashed && !movie.backdropCheckedAt &&
+    /^\d+$/.test(String(movie.tmdbId ?? '')) && Number(movie.tmdbId) > 0 && hasBrokenBackdrop(movie));
+}
+
+export async function fillMovieBackdrop(movie, tmdbKey, fetchImpl = fetch, now = new Date().toISOString()) {
+  if (!needsBackdropRepair(movie)) return null;
+  const mediaType = movie.mediaType === 'tv' ? 'tv' : 'movie';
+  const details = await tmdbFetchJson('/' + mediaType + '/' + Number(movie.tmdbId), { language: 'pt-BR' }, tmdbKey, { fetchImpl });
+  const path = details?.backdrop_path;
+  return { backdrop: path ? 'https://image.tmdb.org/t/p/w1280' + path : movie.backdrop, backdropCheckedAt: now };
+}

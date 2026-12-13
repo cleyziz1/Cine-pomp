@@ -33,3 +33,21 @@ test('catalog lookup checks year and title ahead of result order and retains all
   assert.equal(edited.rating, '7.4');
   assert.deepEqual(edited.genres, result.genres);
 });
+
+test('broken backdrops (ffmpeg frame / repeated poster) are repaired from TMDB once', async () => {
+  const { hasBrokenBackdrop, needsBackdropRepair, fillMovieBackdrop } = await import('../src/shared/catalog-tmdb.mjs');
+  const broken = { id: 'a', tmdbId: 870360, poster: '/api/catalog/artwork/x/poster', backdrop: '/media_cache/x/poster_fallback.jpg' };
+  const samePoster = { id: 'b', tmdbId: 72720, poster: 'https://image.tmdb.org/t/p/w500/h.jpg', backdrop: 'https://image.tmdb.org/t/p/w500/h.jpg' };
+  const fine = { id: 'c', tmdbId: 1, poster: 'p', backdrop: 'https://image.tmdb.org/t/p/w1280/ok.jpg' };
+  assert.equal(hasBrokenBackdrop(broken), true);
+  assert.equal(hasBrokenBackdrop(samePoster), true);
+  assert.equal(needsBackdropRepair(fine), false);
+  assert.equal(needsBackdropRepair({ ...broken, tmdbId: null }), false);
+  const fetchImpl = async () => new Response(JSON.stringify({ id: 870360, backdrop_path: '/scene.jpg' }), { status: 200, headers: { 'content-type': 'application/json' } });
+  const patch = await fillMovieBackdrop(broken, 'key123', fetchImpl, 'now');
+  assert.deepEqual(patch, { backdrop: 'https://image.tmdb.org/t/p/w1280/scene.jpg', backdropCheckedAt: 'now' });
+  assert.equal(needsBackdropRepair({ ...broken, ...patch }), false);
+  const none = await fillMovieBackdrop(samePoster, 'key123', async () => new Response('{"id":1,"backdrop_path":null}', { status: 200 }), 'now');
+  assert.equal(none.backdrop, samePoster.backdrop);
+  assert.equal(needsBackdropRepair({ ...samePoster, ...none }), false, 'não pergunta de novo a cada cron');
+});
