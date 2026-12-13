@@ -334,14 +334,16 @@ const SYNC_HARD_SEEK_SEC = readNumericConst('SYNC_HARD_SEEK_SEC');
  * Retorna `tick(actualSec, { atMs })`, que roda uma iteração do intervalo de correção de drift.
  */
 function loadDriftHarness({ rates = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2], hasSetRate = true, expectedSec = 100 } = {}) {
-  const constNames = [
-    'SYNC_DEADBAND_SEC', 'SYNC_RELEASE_BAND_SEC', 'SYNC_HARD_SEEK_SEC', 'HARD_SEEK_COOLDOWN_MS',
-    'DRIFT_CHECK_INTERVAL_MS', 'HOST_SYNC_HEARTBEAT_MS', 'CLOCK_RECALIBRATION_INTERVAL_MS', 'HEARTBEAT_INTERVAL_MS'
-  ];
-  const constsSrc = constNames.map((n) => `const ${n} = ${readNumericConst(n)};`).join('\n');
+  // Todas as constantes numéricas de topo (SYNC_*, *_MS...), para o loop real enxergar as que usar.
+  const constsSrc = [...WT_SRC.matchAll(/^  const ([A-Z][A-Z0-9_]+) = ([\d.]+);/gm)]
+    .map(([, name, value]) => `const ${name} = ${value};`)
+    .join('\n');
   const startSyncLoopsSrc = extractBlock(WT_SRC, 'function startSyncLoops() {');
   const pickRateSrc = extractBlock(WT_SRC, 'function pickSmoothCorrectionRate(');
   const resetRateSrc = extractBlock(WT_SRC, 'function resetPlaybackRateToBase() {');
+  const fineRateSrc = WT_SRC.includes('function supportsFineRateCorrection()')
+    ? extractBlock(WT_SRC, 'function supportsFineRateCorrection() {')
+    : '';
 
   const log = [];
   let nowMs = 1_000_000;
@@ -399,6 +401,7 @@ function loadDriftHarness({ rates = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2], ha
       'let lastHardSeekAt = 0;',
       'let isNudgingPlaybackRate = false;',
       resetRateSrc,
+      fineRateSrc,
       pickRateSrc,
       startSyncLoopsSrc,
       'startSyncLoops();',
