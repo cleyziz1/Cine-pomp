@@ -9,4 +9,6 @@ scripts/generate-full-audio-cache.js
 .env
 .env.local
 .git/
+.worktrees/
+.local/
 node_modules/

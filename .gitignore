@@ -16,3 +16,7 @@ public/dist/
 .dev.vars
 .wrangler/
 .cine-users.json
+
+# Worktrees isoladas de tarefas e artefatos locais fora do repositório
+.worktrees/
+.local/
