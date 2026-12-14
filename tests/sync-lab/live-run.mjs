@@ -3,6 +3,7 @@
 //  - Twitch: uma página que avisa a hora em que carregou (cada recarga = entrar no ponto ao vivo).
 //  - YouTube ao vivo: uma API IFrame falsa com relógio de transmissão compartilhado e atraso diferente por pessoa.
 // O resto (botões, sala, Durable Object, relógio do servidor) é o código real.
+// Duas abas no mesmo perfil local: node live-run.mjs --provider=youtube --bots=2
 // Uso: node live-run.mjs --url=http://cine.test:8787 --host-map=cine.test --bots=20 --provider=youtube|twitch
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -19,7 +20,7 @@ const { values: args } = parseArgs({ options: {
 const base = new URL(args.url);
 const count = Number(args.bots);
 const provider = args.provider;
-assert.ok(Number.isInteger(count) && count >= 3 && count <= 20, 'Use entre 3 e 20 bots');
+assert.ok(Number.isInteger(count) && (count >= 3 || (count === 2 && provider === 'youtube')) && count <= 20, 'Use 3 a 20 bots ou 2 abas no YouTube');
 assert.ok(['twitch', 'kick', 'youtube'].includes(provider));
 const LIVE_URL = {
   twitch: 'https://www.twitch.tv/gaules',
@@ -98,6 +99,12 @@ async function newBot(id) {
   await context.route('https://player.kick.com/**', r => r.fulfill({ contentType: 'text/html', body: EMBED_STUB }));
   await context.route('https://www.youtube.com/iframe_api', r => r.fulfill({ contentType: 'text/javascript', body: FAKE_YT_API }));
   await context.route(/https:\/\/(i\.ytimg\.com|www\.youtube\.com\/oembed|static-cdn\.jtvnw\.net)\/.*/, r => r.abort());
+  if (count === 2 && ['localhost', '127.0.0.1'].includes(base.hostname)) {
+    await context.addInitScript(() => localStorage.setItem('cp_account_token', 'local-lab'));
+    await context.route(base.origin + '/api/account/me', route => route.fulfill({
+      json: { ok: true, user: { username: 'lab', displayName: 'Lab', character: 'luna' } }
+    }));
+  }
   const page = await context.newPage();
   const bot = { id, name: 'Bot ' + id, context, page, lag };
   bots.set(id, bot);
@@ -164,6 +171,41 @@ async function measureEmbedSync(label, sinceMs, { timeout = 12_000 } = {}) {
   return spread;
 }
 
+async function checkTwoTabs(host, roomUrl) {
+  // Mesmo perfil e mesma sessão do anfitrião. Só uma aba pode definir o relógio.
+  await host.page.waitForFunction(() => window.__ytPlayers.at(-1).playing);
+  await click(host, 'wtLiveAutoBtn');
+  await host.page.waitForSelector('#wtLiveAutoBtn.is-on', { state: 'attached' });
+  await sleep(2000);
+  const second = await host.context.newPage();
+  await second.goto(roomUrl, { waitUntil: 'domcontentloaded' });
+  await second.waitForFunction(playerReady);
+  await second.waitForSelector('#wtLiveAutoBtn.is-on', { state: 'attached' });
+  await second.waitForFunction(() => window.__ytPlayers.at(-1).playing);
+  assert.equal(await second.evaluate(() => window.__cineWatchTogetherLive().clockLeader), false);
+  const sample = page => page.evaluate(() => {
+    const p = window.__ytPlayers.at(-1);
+    return { time: p.getCurrentTime(), seeks: p.seeks || 0, players: window.__ytPlayers.length };
+  });
+  const initial = await sample(host.page);
+  await second.evaluate(() => { window.__ytPlayers.at(-1).p0 -= 6; });
+  await sleep(8500);
+  const [a, b] = await Promise.all([sample(host.page), sample(second)]);
+  report.metrics.gapSec = Math.abs(a.time - b.time);
+  assert.ok(report.metrics.gapSec < 0.5, 'a segunda aba deve recuperar 6 s de atraso');
+  assert.equal(a.seeks, initial.seeks);
+  assert.equal(b.seeks, 1);
+  await sleep(6500);
+  for (const [page, before] of [[host.page, a], [second, b]]) {
+    const after = await sample(page);
+    assert.equal(after.players, 1);
+    assert.equal(after.seeks, before.seeks, 'sem novos saltos em sincronia');
+    assert.ok(after.time > before.time + 6);
+  }
+  await host.page.close();
+  await second.waitForFunction(() => window.__cineWatchTogetherLive().clockLeader, {}, { timeout: 6000 });
+}
+
 try {
   const host = await newBot(1);
   await host.page.goto(new URL('/lives', base).href, { waitUntil: 'domcontentloaded' });
@@ -175,11 +217,27 @@ try {
   await host.page.waitForFunction(() => document.getElementById('watchTogetherView')?.classList.contains('wt-live-room'), {}, { timeout: 10_000 });
   await host.context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const roomUrl = host.page.url();
-  log('Sala de live criada · ' + provider + ' · ' + roomUrl);
+  log('Sala de live criada · ' + provider + ' · ' + new URL(roomUrl).pathname);
 
   assert.equal(await visible(host, 'wtLiveSyncBtn'), true, 'anfitrião vê "Sincronizar live"');
   assert.equal(await visible(host, 'wtLiveAutoBtn'), true, 'anfitrião vê "Tempo real"');
 
+  if (count === 2) await checkTwoTabs(host, roomUrl);
+  else await checkGroup(host);
+} catch (error) {
+  log('Cenário: ' + error.message, true);
+} finally {
+  console.log('Métricas', JSON.stringify(report.metrics));
+  const dir = new URL('./reports/', import.meta.url);
+  await mkdir(dir, { recursive: true });
+  const file = new URL('live-' + provider + '-' + report.startedAt.replace(/[:.]/g, '-') + '.json', dir);
+  await writeFile(file, JSON.stringify(report, null, 1));
+  console.log(report.failures.length ? 'FALHOU' : 'PASSOU', file.pathname);
+  await browser.close();
+  process.exitCode = report.failures.length ? 1 : 0;
+}
+
+async function checkGroup(host) {
   // Convite rotativo: o anfitrião pede um código novo pela API do próprio cliente
   const inviteUrl = await host.page.evaluate(async () => {
     document.getElementById('wtCopyInviteBtn').click();
@@ -285,23 +343,13 @@ try {
     await g.page.waitForFunction(() => document.getElementById('wtLiveAutoBtn').classList.contains('is-on'), {}, { timeout: 8000 });
     log('Anfitrião · Tempo real ligado');
     await sleep(4000);
-    // Entrada tardia com tempo real: o anfitrião ressincroniza todos ~4 s depois
+    // Uma entrada tardia não deve interromper os players já abertos.
     since = Date.now();
     const late = await newBot(count);
     await joinAsGuest(late, inviteUrl);
-    await sleep(500);
-    since = Date.now();
-    await measureEmbedSync('Entrada tardia com tempo real', since, { timeout: 15_000 });
+    await sleep(7000);
+    for (const item of await embedLoads()) {
+      if (item.id !== count) assert.ok(item.loads.every(t => t < since));
+    }
   }
-} catch (error) {
-  log('Cenário: ' + error.message, true);
-} finally {
-  console.log('Métricas', JSON.stringify(report.metrics));
-  const dir = new URL('./reports/', import.meta.url);
-  await mkdir(dir, { recursive: true });
-  const file = new URL('live-' + provider + '-' + report.startedAt.replace(/[:.]/g, '-') + '.json', dir);
-  await writeFile(file, JSON.stringify(report, null, 1));
-  console.log(report.failures.length ? 'FALHOU' : 'PASSOU', file.pathname);
-  await browser.close();
-  process.exitCode = report.failures.length ? 1 : 0;
 }
