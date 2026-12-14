@@ -2565,6 +2565,7 @@
       provider: adapter ? adapter.provider : null,
       mode: adapter && adapter.mode ? adapter.mode : null,
       liveClock: hasLiveClock(),
+      clockLeader: liveClockLeader,
       clockSec: adapter && adapter.ready ? adapter.getCurrentTime() : 0,
       edgeSec: adapter && adapter.ready ? adapter.getDuration() : 0,
       rate: adapter && typeof adapter.getPlaybackRate === 'function' ? adapter.getPlaybackRate() : 1,
@@ -4087,6 +4088,7 @@
       }
 
       renderRoomMetadataAndSocial(state);
+      if (mediaChanged) stopLiveSyncTimers();
       handleLiveSyncState(state);
 
       const expectedSec = computeServerExpectedSec(state.playback);
@@ -4312,29 +4314,23 @@
     // ============================================================================
     // SINCRONIA DE LIVES (Twitch / Kick / YouTube ao vivo)
     // "Sincronizar live": o servidor marca um instante (applyAtMs) e todos ajustam o player juntos.
-    //  - YouTube ao vivo: vai para a posição do anfitrião (anchorSec) — alinhamento ao segundo.
-    //  - Twitch / Kick: o embed não expõe tempo, então todos recarregam o player no mesmo instante
-    //    e entram juntos no ponto ao vivo.
-    // "Tempo real" (auto): YouTube corrige quem se afastar mais de 1,5 s do anfitrião; Twitch/Kick
-    //  sincronizam de novo quando alguém entra na sala e a cada 10 minutos.
-    // ============================================================================
+    // Tempo real acompanha o relógio do anfitrião (YouTube/Kick HLS) ou o atraso local
+    // da Twitch. Sem relógio, a recarga coletiva fica a cargo do botão manual.
     const LIVE_AUTO_TICK_MS = 2000;
     const LIVE_AUTO_DRIFT_SEC = 1.5;
     const LIVE_AUTO_SEEK_COOLDOWN_MS = 5000;
     const LIVE_HOST_ANCHOR_MS = 3000;
-    const LIVE_EMBED_AUTO_RESYNC_MS = 10 * 60 * 1000;
-    const LIVE_EMBED_JOIN_RESYNC_DELAY_MS = 4000;
     const LIVE_SYNC_STALE_MS = 5000;
     let liveSyncRoomId = '';
     let lastLiveSyncSeq = null;
     let liveSyncApplyTimer = null;
     let liveAutoTimer = null;
-    let liveJoinResyncTimer = null;
+    let liveClockLeader = false;
+    let liveClockLock = null;
+    let liveDriftDirection = 0;
     let liveNoticeTimer = null;
     let liveLastAutoSeekAt = 0;
     let liveLastHostAnchorAt = 0;
-    let liveLastEmbedSyncAt = 0;
-    let liveKnownParticipantIds = null;
 
     function isLiveState(state) {
       const media = state && state.media;
@@ -4478,10 +4474,11 @@
         clearInterval(liveAutoTimer);
         liveAutoTimer = null;
       }
-      if (liveJoinResyncTimer) {
-        clearTimeout(liveJoinResyncTimer);
-        liveJoinResyncTimer = null;
-      }
+      releaseLiveClock();
+      liveLag = null;
+      liveLastAutoSeekAt = 0;
+      liveLastHostAnchorAt = 0;
+      lastLiveSyncSeq = null;
     }
 
     function renderLiveSyncControls(state) {
@@ -4515,6 +4512,7 @@
       if (!adapter || !adapter.ready || roomClosedPermanently) return false;
       if (!adapter.capabilities || !adapter.capabilities.live) return false;
       if (hasLiveClock()) {
+        resetLiveCorrection();
         const target = liveAnchorTargetSec(ls);
         const edge = adapter.getDuration();
         const goal = target !== null ? (edge > 0 ? Math.min(target, edge) : target) : edge;
@@ -4525,7 +4523,6 @@
         startLivePlayback();
         return true;
       }
-      liveLastEmbedSyncAt = Date.now();
       resetLiveLagTracker();
       // Twitch: volta ao ponto ao vivo sem recarregar a página do player (mais rápido e sem novo anúncio)
       if (typeof adapter.jumpToLive === 'function' && adapter.capabilities.liveEdge) return adapter.jumpToLive();
@@ -4536,7 +4533,7 @@
     function handleLiveSyncState(state) {
       renderLiveSyncControls(state);
       const ls = state && state.liveSync;
-      if (!ls || state.closed) {
+      if (!ls || state.closed || viewEl.classList.contains('hidden')) {
         stopLiveSyncTimers();
         return;
       }
@@ -4544,8 +4541,6 @@
         stopLiveSyncTimers();
         liveSyncRoomId = state.roomId;
         lastLiveSyncSeq = null;
-        liveKnownParticipantIds = null;
-        liveLastEmbedSyncAt = Date.now();
       }
       const seq = Number(ls.seq) || 0;
       if (lastLiveSyncSeq === null || seq < lastLiveSyncSeq) {
@@ -4568,45 +4563,55 @@
       ensureLiveAutoLoop(state);
     }
 
+    function resetLiveCorrection() {
+      liveDriftDirection = 0;
+      if (adapter && adapter.provider === 'kick' && hasLiveClock() && adapter.getPlaybackRate() !== 1) {
+        adapter.setPlaybackRate(1);
+      }
+    }
+
+    function releaseLiveClock() {
+      resetLiveCorrection();
+      liveClockLeader = false;
+      if (!liveClockLock) return;
+      liveClockLock.controller.abort();
+      liveClockLock.release?.();
+      liveClockLock = null;
+    }
+
+    // Duas abas podem restaurar o mesmo participante. A primeira publica o tempo,
+    // as demais seguem a sala e aguardam sua vez se a primeira fechar.
+    function claimLiveClock(roomId) {
+      if (liveClockLock || liveClockLeader) return;
+      if (!navigator.locks) {
+        liveClockLeader = true;
+        return;
+      }
+      const lock = { controller: new AbortController() };
+      liveClockLock = lock;
+      navigator.locks.request('cine-live:' + roomId, { signal: lock.controller.signal }, async () => {
+        if (liveClockLock !== lock) return;
+        resetLiveCorrection();
+        liveClockLeader = true;
+        await new Promise(resolve => { lock.release = resolve; });
+      }).catch(() => {
+        if (liveClockLock === lock) liveClockLeader = true;
+      });
+    }
+
     function ensureLiveAutoLoop(state) {
-      const wantLoop = isLiveState(state) && Boolean(state.liveSync && state.liveSync.auto);
-      if (!wantLoop) {
+      if (!isLiveState(state) || !state.liveSync?.auto) {
         if (liveAutoTimer) {
           clearInterval(liveAutoTimer);
           liveAutoTimer = null;
+          releaseLiveClock();
+          liveLag = null;
         }
-        liveKnownParticipantIds = null;
         return;
       }
-      if (!liveAutoTimer) {
-        liveLastEmbedSyncAt = Math.max(liveLastEmbedSyncAt, Date.now());
-        liveAutoTimer = setInterval(liveAutoTick, LIVE_AUTO_TICK_MS);
-      }
-      // Twitch/Kick: quem entra depois carrega o player em outro instante — o anfitrião ressincroniza todos
-      const ids = new Set(((state && state.participants) || []).map(p => p.participantId));
-      if (liveKnownParticipantIds) {
-        let someoneJoined = false;
-        ids.forEach(id => {
-          if (!liveKnownParticipantIds.has(id)) someoneJoined = true;
-        });
-        // Só o player oficial sem relógio (Kick no modo de reserva) precisa recarregar todos; Twitch e Kick
-        // próprio corrigem cada um sozinho no tempo real
-        if (someoneJoined && iAmHost() && adapter && !hasLiveClock() && !(adapter.capabilities && adapter.capabilities.liveEdge)) {
-          if (liveJoinResyncTimer) clearTimeout(liveJoinResyncTimer);
-          liveJoinResyncTimer = setTimeout(() => {
-            liveJoinResyncTimer = null;
-            requestAutomaticLiveSync();
-          }, LIVE_EMBED_JOIN_RESYNC_DELAY_MS);
-        }
-      }
-      liveKnownParticipantIds = ids;
-    }
-
-    function requestAutomaticLiveSync() {
-      if (!roomState || roomState.closed || !isLiveState(roomState)) return;
-      if (!roomState.liveSync || !roomState.liveSync.auto || !iAmHost()) return;
-      liveLastEmbedSyncAt = Date.now();
-      sendRoomCommand('live_sync', { automatic: true, liveTime: readMyLiveTime() });
+      if (iAmHost()) claimLiveClock(state.roomId);
+      else if (liveClockLock || liveClockLeader) releaseLiveClock();
+      if (!liveAutoTimer) liveAutoTimer = setInterval(liveAutoTick, LIVE_AUTO_TICK_MS);
     }
 
     // ---- Twitch: perceber que esta pessoa ficou para trás do ao vivo (anúncio, travada) ----
@@ -4668,6 +4673,9 @@
       if (!(cur > 0)) return;
       const diff = goal - cur; // > 0: estou atrás
       const abs = Math.abs(diff);
+      const direction = Math.sign(diff);
+      const confirmed = liveDriftDirection === direction;
+      liveDriftDirection = abs >= LIVE_CLOCK_DRIFT_SEC ? direction : 0;
       const canRate = typeof adapter.setPlaybackRate === 'function' && adapter.provider === 'kick';
       if (canRate && abs <= LIVE_CLOCK_RATE_BAND_SEC) {
         // Diferença pequena: acelera/desacelera de leve, sem travar a imagem
@@ -4680,7 +4688,9 @@
         }
         return;
       }
-      if (abs > (canRate ? LIVE_CLOCK_RATE_BAND_SEC : LIVE_AUTO_DRIFT_SEC) && now - liveLastAutoSeekAt >= LIVE_AUTO_SEEK_COOLDOWN_MS) {
+      // Uma única leitura imprecisa não deve interromper a reprodução.
+      const threshold = canRate ? LIVE_CLOCK_RATE_BAND_SEC : LIVE_AUTO_DRIFT_SEC;
+      if (confirmed && abs > threshold && now - liveLastAutoSeekAt >= LIVE_AUTO_SEEK_COOLDOWN_MS) {
         liveLastAutoSeekAt = now;
         if (canRate) adapter.setPlaybackRate(1);
         adapter.seek(goal);
@@ -4696,7 +4706,7 @@
       if (liveSyncApplyTimer) return; // sincronia em andamento
       const now = Date.now();
       if (hasLiveClock()) {
-        if (iAmHost()) {
+        if (iAmHost() && liveClockLeader) {
           // Anfitrião é a referência: envia a posição dele; o servidor só repassa se mudou
           if (now - liveLastHostAnchorAt >= LIVE_HOST_ANCHOR_MS && adapter.getPlaybackState() === 'playing') {
             liveLastHostAnchorAt = now;
@@ -4708,28 +4718,17 @@
         const target = liveAnchorTargetSec(ls);
         if (target === null) return;
         const st = adapter.getPlaybackState();
-        if (st === 'buffering') return;
-        const edge = adapter.getDuration();
-        const goal = edge > 0 ? Math.min(target, edge) : target;
-        if (adapter.provider === 'kick') {
-          correctLiveClockDrift(goal, now);
+        if (st === 'buffering') {
+          liveDriftDirection = 0;
           return;
         }
-        if (now - liveLastAutoSeekAt < LIVE_AUTO_SEEK_COOLDOWN_MS) return;
-        const cur = adapter.getCurrentTime();
-        if (cur > 0 && Math.abs(cur - goal) > LIVE_AUTO_DRIFT_SEC) {
-          liveLastAutoSeekAt = now;
-          adapter.seek(goal);
-          if (st !== 'playing') startLivePlayback();
-        }
+        const edge = adapter.getDuration();
+        const goal = edge > 0 ? Math.min(target, edge) : target;
+        correctLiveClockDrift(goal, now);
         return;
       }
       if (adapter.provider === 'twitch' && adapter.capabilities.liveEdge) {
         trackTwitchLiveLag(now);
-        return;
-      }
-      if (iAmHost() && now - liveLastEmbedSyncAt >= LIVE_EMBED_AUTO_RESYNC_MS) {
-        requestAutomaticLiveSync();
       }
     }
 
@@ -6394,6 +6393,7 @@
         if (targetRoomId) {
           if (activeRoomId === targetRoomId && roomState) {
             if (adapter && typeof adapter.resume === 'function') adapter.resume();
+            if (isLiveState(roomState)) handleLiveSyncState(roomState);
             renderStageVisibility('room');
             if (pushUrl) updateUrlPath(targetRoomId);
             return;
@@ -6421,6 +6421,7 @@
         }
       },
       leaveView() {
+        if (isLiveState(roomState)) stopLiveSyncTimers();
         // Pausa reprodução externa ao navegar de volta para Catálogo ou Sala de Filmes (evita áudio duplo)
         if (adapter && adapter.ready) {
           try {

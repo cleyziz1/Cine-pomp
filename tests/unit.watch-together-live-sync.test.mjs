@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
 import {
   WatchTogetherManager,
   buildNormalizedRoomMedia,
@@ -161,4 +162,29 @@ test('cliente: botões de sincronia só em sala de live e Twitch/Kick recarregam
   assert.match(js, /resyncLive\(\)/);
   assert.match(js, /sendRoomCommand\('live_sync'/);
   assert.match(js, /sendRoomCommand\('live_sync_mode'/);
+});
+
+test('Tempo real: ignora oscilações isoladas, confirma atraso e respeita o intervalo entre saltos', () => {
+  const js = fs.readFileSync(new URL('../public/watch-together.js', import.meta.url), 'utf8');
+  const constants = js.slice(js.indexOf('const LIVE_AUTO_TICK_MS'), js.indexOf('function isLiveState'));
+  const correction = js.slice(js.indexOf('const LIVE_CLOCK_RATE_BAND_SEC'), js.indexOf('function liveAutoTick'));
+  const seeks = [];
+  const adapter = {
+    provider: 'youtube',
+    getCurrentTime: () => 100,
+    getPlaybackState: () => 'playing',
+    seek: goal => seeks.push(goal)
+  };
+  const correct = vm.runInNewContext(constants + correction + 'correctLiveClockDrift', { adapter });
+  correct(106, 10000);
+  correct(100.1, 12000);
+  correct(95, 14000);
+  correct(106, 16000);
+  assert.deepEqual(seeks, []);
+  correct(107, 18000);
+  correct(108, 20000);
+  correct(109, 22000);
+  assert.deepEqual(seeks, [107]);
+  correct(100.2, 24000);
+  assert.deepEqual(seeks, [107]);
 });
