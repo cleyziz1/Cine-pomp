@@ -446,6 +446,8 @@
     return `${height}p`;
   }
 
+  const YOUTUBE_DEFAULT_VOLUME = 50;
+
   class YouTubePlayerAdapter {
     constructor(mountEl, callbacks = {}) {
       this.provider = 'youtube';
@@ -579,6 +581,10 @@
           onReady: () => {
             if (this.destroyed) return;
             this.ready = true;
+            // Antes de qualquer play (inclusive playlist), substitui o áudio herdado do iframe.
+            this.setVolume(options.volume ?? YOUTUBE_DEFAULT_VOLUME);
+            if (options.muted) this.mute();
+            else this.unmute();
             try {
               const iframe = typeof this.player.getIframe === 'function' ? this.player.getIframe() : null;
               if (iframe) {
@@ -613,6 +619,9 @@
             }
             if (this.callbacks.onReady) this.callbacks.onReady();
             resolvePromise();
+          },
+          onAutoplayBlocked: () => {
+            if (!this.destroyed) this.callbacks.onAutoplayBlocked?.();
           },
           onStateChange: (ev) => {
             if (this.destroyed) return;
@@ -2650,7 +2659,7 @@
 
     function syncCustomVolumeUi() {
       if (!customMuteBtn || !customVolumeSlider) return;
-      let vol = savedPlayerVolume !== null ? savedPlayerVolume : 100;
+      let vol = savedPlayerVolume !== null ? savedPlayerVolume : YOUTUBE_DEFAULT_VOLUME;
       let muted = savedPlayerMuted;
       if (adapter && adapter.ready) {
         if (typeof adapter.getVolume === 'function') {
@@ -4114,6 +4123,11 @@
           }
         }
 
+        if (state.media.provider === 'youtube' && prevProvider !== 'youtube') {
+          savedPlayerVolume = YOUTUBE_DEFAULT_VOLUME;
+          savedPlayerMuted = false;
+        }
+
         // Reutiliza o iframe YouTube pronto na troca de vídeo/fila (preserva Fullscreen e evita tela preta!)
         const desiredCustomMode = isCustomPlayerActiveForCurrentMedia(state);
         if (
@@ -4158,6 +4172,12 @@
           adapter = createProviderAdapter(state.media.provider, playerMount, {
             onQualitiesChange: () => renderLiveQualityControls(),
             onModeChange: () => renderLiveQualityControls(),
+            onAutoplayBlocked: () => {
+              if (roomClosedPermanently || roomState?.closed) return;
+              if (adapter?.capabilities?.live || roomState?.playback?.status === 'playing') {
+                unmuteSyncBtn?.classList.remove('hidden');
+              }
+            },
             onAutoplayMuted: () => {
               if (unmuteSyncBtn) unmuteSyncBtn.classList.remove('hidden');
             },
@@ -4165,10 +4185,10 @@
               if (loadId !== mediaLoadSeq) return;
               showPlayerLoading(false);
               renderLiveQualityControls();
-              if (savedPlayerVolume !== null && typeof adapter.setVolume === 'function') {
+              if (adapter.provider !== 'youtube' && savedPlayerVolume !== null && typeof adapter.setVolume === 'function') {
                 adapter.setVolume(savedPlayerVolume);
               }
-              if (savedPlayerMuted && typeof adapter.mute === 'function') {
+              if (adapter.provider !== 'youtube' && savedPlayerMuted && typeof adapter.mute === 'function') {
                 adapter.mute();
               }
               syncCustomVolumeUi();
@@ -4291,6 +4311,8 @@
           await adapter.load(state.media, {
             startSeconds: expectedSec,
             playlistIndex: nextPlaylistIndex,
+            volume: savedPlayerVolume,
+            muted: savedPlayerMuted,
             autoplay: state.playback && state.playback.status === 'playing',
             customPlayerMode: isCustomPlayerActiveForCurrentMedia(state)
           });
@@ -4739,8 +4761,11 @@
       enforcePausedUntil = 0;
       adapter.play();
       if (autoplayCheckTimer) clearTimeout(autoplayCheckTimer);
+      // O YouTube sinaliza o bloqueio real. Uma demora na rede não deve silenciar o vídeo.
+      const player = adapter;
+      if (player.provider === 'youtube') return;
       autoplayCheckTimer = setTimeout(() => {
-        if (!adapter || !adapter.ready || roomClosedPermanently) return;
+        if (adapter !== player || !adapter.ready || roomClosedPermanently) return;
         const st = adapter.getPlaybackState();
         if (st !== 'playing' && st !== 'buffering') {
           adapter.mute();
@@ -4760,8 +4785,11 @@
 
       // Detecta restrição de autoplay do navegador (se após 1.15s não iniciou e AINDA estiver em PLAYING, tenta play mutado + banner)
       if (autoplayCheckTimer) clearTimeout(autoplayCheckTimer);
+      // O YouTube sinaliza o bloqueio real. Uma demora na rede não deve silenciar o vídeo.
+      const player = adapter;
+      if (player.provider === 'youtube') return;
       autoplayCheckTimer = setTimeout(() => {
-        if (!adapter || !adapter.ready || roomClosedPermanently) return;
+        if (adapter !== player || !adapter.ready || roomClosedPermanently) return;
         if (!roomState || roomState.closed || roomState.playback.status !== 'playing' || sessionState !== 'PLAYING') {
           return;
         }
@@ -4785,6 +4813,7 @@
       const drift = Math.abs(currentSec - expectedSec);
 
       if (playback.status === 'paused') {
+        if (adapter.provider === 'youtube') unmuteSyncBtn?.classList.add('hidden');
         sessionState = 'PAUSED';
         resetPlaybackRateToBase();
         // Cancela qualquer tentativa de autoplay pendente ANTES de mexer no player
@@ -4865,6 +4894,9 @@
       if (!roomState || roomState.closed || roomClosedPermanently) {
         if (nextState === 'playing' && adapter && adapter.ready) adapter.pause();
         return;
+      }
+      if (nextState === 'playing' && adapter?.provider === 'youtube') {
+        unmuteSyncBtn?.classList.add('hidden');
       }
       if (adapter && adapter.capabilities && adapter.capabilities.sync === false) return;
 
@@ -5918,7 +5950,7 @@
         if (currentlyMuted) {
           savedPlayerMuted = false;
           if (typeof adapter.unmute === 'function') adapter.unmute();
-          const restoreVol = savedPlayerVolume !== null && savedPlayerVolume > 0 ? savedPlayerVolume : 100;
+          const restoreVol = savedPlayerVolume !== null && savedPlayerVolume > 0 ? savedPlayerVolume : YOUTUBE_DEFAULT_VOLUME;
           if (typeof adapter.setVolume === 'function') adapter.setVolume(restoreVol);
         } else {
           if (typeof adapter.getVolume === 'function') {
@@ -6038,7 +6070,7 @@
     if (unmuteSyncBtn) {
       unmuteSyncBtn.addEventListener('click', () => {
         if (adapter) {
-          adapter.unmute();
+          if (adapter.provider !== 'youtube' || !savedPlayerMuted) adapter.unmute();
           adapter.play();
         }
         unmuteSyncBtn.classList.add('hidden');
