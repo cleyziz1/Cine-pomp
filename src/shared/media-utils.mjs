@@ -215,6 +215,9 @@ export function parseMovieFilename(filename) {
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\(\s*(?:SeriesZoiudo|Dublado|Legendado|Dual|1080p|720p|2160p|4k|WEB-?DL|BluRay)[^)]*\)/gi, ' ')
     .replace(/www\.[a-z0-9.-]+\.[a-z]{2,}/gi, ' ')
+    // Remove a assinatura do lançamento após uma tag técnica e em títulos antigos já limpos.
+    .replace(/\b(dublado|legendado|dual|x26[45]|h26[45]|bluray|webrip|1080p|720p|2160p)-[a-z0-9]{2,24}\s*$/i, '$1')
+    .replace(/\s+-\s*lapumia\s*$/i, ' ')
     .replace(/[._]/g, ' ')
     .replace(/^\s*\d{1,3}\s*[-.]\s*/, '');
 

@@ -57,6 +57,31 @@ function makeTmdbMockFetch(fixtures) {
   return fetchImpl;
 }
 
+test('Busca automática recupera a capa de 1917 sem confundir título, ano e grupo', async () => {
+  const movie = { id: 'drive_test', title: '1917 -LAPUMiA', year: '2019',
+    fileName: '1917.2019.720p.BluRay.6CH.x264.DUBLADO-LAPUMiA.mp4',
+    posterSource: 'ffmpeg_frame_fallback', identificationStatus: 'pending' };
+  assert.deepEqual(parseMovieFilename(movie.fileName), { title: '1917', year: '2019' });
+  assert.deepEqual(buildSearchQueries(movie).queries, ['1917']);
+  assert.equal(parseMovieFilename('Outro.2022.1080p-GRUPO.mkv').title, 'Outro');
+  assert.equal(parseMovieFilename('Homem-Aranha.2002.mp4').title, 'Homem-Aranha');
+  const film = { id: 530915, title: '1917', release_date: '2019-12-25', poster_path: '/1917.jpg' };
+  const fetchImpl = makeTmdbMockFetch({
+    searchMovie: q => q === '1917' ? [film] : [],
+    details: { [film.id]: film }
+  });
+  let updates;
+  await runBatchIdentificationJob(createIdentificationBatchManager(),
+    () => [movie, { ...movie, id: 'locked', posterLocked: true }],
+    map => { updates = map; }, { tmdbKey: 'mock', fetchImpl });
+  assert.equal(updates.size, 1);
+  const updated = updates.get(movie.id);
+  assert.equal(updated.tmdbId, film.id);
+  assert.equal(updated.title, '1917');
+  assert.match(updated.poster, /1917.jpg$/);
+  assert.equal(updated.needsReview, false);
+});
+
 test('1-6. Normalização inteligente de nomes técnicos, acentos, com/sem ano', () => {
   const f1 = parseMovieFilename('Robo.Selvagem.2024.1080p.BluRay.mkv');
   assert.equal(f1.year, '2024');

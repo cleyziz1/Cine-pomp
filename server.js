@@ -29,6 +29,7 @@ const { CatalogError, catalogRevision, normalizeTombstones, hiddenDriveIds,
 const {
   SECURITY_HEADERS,
   generateRequestId,
+  parseMovieFilename: parseSharedMovieFilename,
   patchEbmlHeaderForUnsupportedAudio
 } = require('./src/shared/media-utils.mjs');
 const {
@@ -838,6 +839,8 @@ function buildStreamUrl(rawUrl) {
 
 // Limpa o nome de um arquivo de vídeo (ex: "Interestelar.2014.1080p.Dublado.mkv" -> { title: "Interestelar", year: "2014" })
 function parseMovieFilename(filename) {
+  // Um número inicial pode ser o título e o ano de lançamento vir depois.
+  if (/^\s*(?:19|20)\d{2}\b/.test(filename)) return parseSharedMovieFilename(filename);
   let clean = String(filename || '')
     .replace(/&amp;/gi, '&')
     .replace(/&#39;/g, "'")
